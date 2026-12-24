@@ -5,3 +5,5 @@ apple/ShedFFI/Sources/ShedFFI/shed_ui_ffi.swift
 apple/**/.build/
 apple/**/.swiftpm/
 apple/App/ShedUI.xcodeproj/
+dist/
+apple/App/Info.plist

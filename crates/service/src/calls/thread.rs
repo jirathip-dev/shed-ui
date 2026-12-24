@@ -1,0 +1,207 @@
+use std::path::Path;
+use std::sync::Arc;
+
+use shed_client::Calls as _;
+use shed_client::proto::{Applied, Method, SetParams, Setting};
+use shed_ui_core::{Access, Defaults, Event, Reply, Status, ThreadCall};
+
+use super::turn::policy;
+use crate::hub::{Hub, Seat};
+use crate::marks::Marks;
+use crate::{Error, fail};
+use shed_ui_forge::git;
+
+impl Hub {
+    pub(super) fn thread_call(self: &Arc<Self>, call: ThreadCall) -> Result<Reply, Error> {
+        match call {
+            ThreadCall::Start(start) => match start.beside.clone() {
+                Some(parent) => self.aside(&parent, start),
+                None => self.start_on(start, Seat::New),
+            },
+            ThreadCall::Open { thread } => self.open_thread(&thread),
+            ThreadCall::Seen { thread } => self.edit(&thread, |r| r.thread.unread = false),
+            ThreadCall::Send {
+                thread,
+                text,
+                files,
+                now,
+            } => self.send_call(&thread, text, files, now),
+            ThreadCall::Hurry { thread, index } => self.hurry(&thread, index),
+            ThreadCall::Resume { thread } => self.resume(&thread),
+            ThreadCall::Unqueue { thread, index } => self.unqueue(&thread, index),
+            ThreadCall::Stop { thread } => self.stop(&thread),
+            ThreadCall::Answer {
+                thread,
+                approval,
+                choice,
+            } => self.answer(&thread, &approval, &choice),
+            ThreadCall::SetModel { thread, model } => self.set_model(&thread, model),
+            ThreadCall::SetEffort { thread, effort } => self.set_effort(&thread, effort),
+            ThreadCall::SetMode { thread, mode } => self.set_mode(&thread, mode),
+            ThreadCall::SetAccess { thread, access } => self.set_access(&thread, access),
+            ThreadCall::Fork { thread, item } => self.fork(&thread, item),
+            ThreadCall::Clear { thread } => self.clear(&thread),
+            ThreadCall::Restart { thread } => self.rest(&thread),
+            ThreadCall::Rename { thread, title } => self.rename_thread(&thread, title.trim()),
+            ThreadCall::Settle { thread, settled } => self.edit(&thread, |r| {
+                r.thread.settled = settled;
+                r.thread.unread &= !settled;
+            }),
+            ThreadCall::Pin { thread, pinned } => self.edit(&thread, |r| r.thread.pinned = pinned),
+            ThreadCall::Snooze { thread, until } => self.snooze(&thread, until),
+            ThreadCall::Archive { thread, archived } => {
+                if archived && self.world().thread(&thread)?.status.busy() {
+                    return fail("Stop the agent first, then archive the thread");
+                }
+                for aside in self.asides(&thread) {
+                    self.archive(&aside, archived)?;
+                }
+                self.archive(&thread, archived)
+            }
+            ThreadCall::Delete {
+                thread,
+                remove_worktree,
+            } => {
+                for aside in self.asides(&thread) {
+                    self.delete_thread(&aside, remove_worktree)?;
+                }
+                self.delete_thread(&thread, remove_worktree)
+            }
+            ThreadCall::SetDefaults { defaults } => self.set_defaults(defaults),
+        }
+    }
+
+    fn answer(&self, thread: &str, approval: &str, choice: &str) -> Result<Reply, Error> {
+        if let Some(reply) = self.answer_ask(thread, approval, choice)? {
+            return Ok(reply);
+        }
+        let name = self.terminal(thread)?;
+        self.shed().approve(&name, choice, Some(approval))?;
+        Ok(Reply::Done)
+    }
+
+    fn set_model(&self, thread: &str, model: String) -> Result<Reply, Error> {
+        if let Some(name) = self.running(thread)? {
+            self.shed().model(&name, &model)?;
+        }
+        self.edit(thread, |r| r.thread.model = Some(model))
+    }
+
+    fn set_effort(&self, thread: &str, effort: String) -> Result<Reply, Error> {
+        let to = Setting {
+            effort: Some(effort.clone()),
+            policy: None,
+        };
+        self.apply(thread, to)?;
+        self.edit(thread, |r| r.thread.effort = Some(effort))
+    }
+
+    fn set_mode(&self, thread: &str, mode: String) -> Result<Reply, Error> {
+        let Some(name) = self.running(thread)? else {
+            return fail("Send a message first, then change the mode");
+        };
+        self.shed().mode(&name, &mode)?;
+        self.world().live(thread)?.mode = Some(mode.clone());
+        self.edit(thread, |r| r.mode = Some(mode))
+    }
+
+    fn set_access(&self, thread: &str, access: Access) -> Result<Reply, Error> {
+        self.apply(
+            thread,
+            Setting {
+                effort: None,
+                policy: Some(policy(access)),
+            },
+        )?;
+        self.edit(thread, |r| (r.thread.access, r.mode) = (access, None))?;
+        if let Some(name) = self.running(thread)? {
+            let session = self.shed().get(&name)?.session.unwrap_or_default();
+            self.keep_mode(thread, &name, &session)?;
+        }
+        self.edit(thread, |_| ())
+    }
+
+    fn apply(&self, id: &str, to: Setting) -> Result<(), Error> {
+        let Some(name) = self.running(id)? else { return Ok(()) };
+        if self.world().thread(id)?.status.busy() {
+            return fail("Wait for the turn to end, then change this");
+        }
+        let params = serde_json::to_value(SetParams {
+            name,
+            to,
+            confirm: true,
+        })?;
+        let applied: Applied = serde_json::from_value(self.shed().call_raw(Method::Set, params)?)?;
+        if applied == Applied::RestartNeeded {
+            fail("The agent must restart to change this")
+        } else {
+            Ok(())
+        }
+    }
+
+    fn rename_thread(&self, thread: &str, title: &str) -> Result<Reply, Error> {
+        if title.is_empty() {
+            return fail("A thread needs a title");
+        }
+        self.edit(thread, |r| title.clone_into(&mut r.thread.title))
+    }
+
+    fn snooze(&self, thread: &str, until: Option<u64>) -> Result<Reply, Error> {
+        if self.world().thread(thread)?.status == Status::Approval {
+            return fail("It waits for your answer, so it cannot be snoozed");
+        }
+        self.edit(thread, |r| (r.thread.snoozed, r.thread.unread) = (until, false))
+    }
+
+    fn set_defaults(&self, defaults: Defaults) -> Result<Reply, Error> {
+        let mut world = self.world();
+        world.db.set("defaults", &defaults)?;
+        world.defaults = defaults.clone();
+        self.emit(Event::Defaults { defaults });
+        Ok(Reply::Done)
+    }
+
+    fn open_thread(&self, id: &str) -> Result<Reply, Error> {
+        let folder = self.folder(id)?;
+        let branch = git::branch(&folder);
+        let mut world = self.world();
+        let thread = world.thread(id)?;
+        if thread.unread || (thread.branch != branch && folder.exists()) {
+            world.edit(id, &|e| self.emit(e), |r| {
+                (r.thread.unread, r.thread.branch) = (false, branch);
+            })?;
+        }
+        let mut detail = Box::new(world.detail(id)?);
+        detail.at = *self.told();
+        Ok(Reply::Detail { detail })
+    }
+
+    pub fn delete_thread(&self, id: &str, remove_worktree: bool) -> Result<Reply, Error> {
+        let mut world = self.world();
+        let live = world.live(id)?;
+        let (record, shells) = (live.record.clone(), live.shells.clone());
+        drop(world);
+        Marks::of(Path::new(&record.thread.cwd), id)
+            .and_then(|m| m.forget())
+            .ok();
+        if remove_worktree
+            && record.thread.worktree
+            && Path::new(&record.thread.cwd).exists()
+            && let Some(repo) = &record.repo
+        {
+            git::remove_worktree(Path::new(repo), Path::new(&record.thread.cwd))?;
+        }
+        let shed = self.shed();
+        for name in shells.iter().chain([&record.terminal]) {
+            shed.close(name).ok();
+        }
+        std::fs::remove_file(self.transcript(id)).ok();
+        self.forget_secrets(id);
+        let mut world = self.world();
+        world.hide(record.thread.session)?;
+        world.db.remove_thread(id)?;
+        world.threads.remove(id);
+        self.emit(Event::ThreadRemoved { id: id.to_owned() });
+        Ok(Reply::Done)
+    }
+}

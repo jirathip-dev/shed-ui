@@ -1,0 +1,268 @@
+use serde_json::json;
+use shed_client::fake::Server;
+use shed_client::proto::{ErrorCode, EventKind, Method, RpcError, RunParams};
+use shed_ui_client::{Link, Session};
+use shed_ui_core::call::StartThread;
+use shed_ui_core::{
+    Arg, Block, Body, Command, Detail, Outcome, Page, PageCall, Project, ProjectCall, Reply, Row, Status, Thread,
+    ThreadCall,
+};
+use shed_ui_service::{Config, Hub, router};
+use std::path::Path;
+use std::process::Command as Shell;
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::Duration;
+
+pub const WAIT: Duration = Duration::from_secs(15);
+
+pub struct Rig {
+    pub shed: Server,
+    pub dir: tempfile::TempDir,
+    pub hub: Arc<Hub>,
+    pub url: String,
+    pub session: Session,
+    pub runtime: tokio::runtime::Runtime,
+}
+
+pub static BELL: (Mutex<u64>, Condvar) = (Mutex::new(0), Condvar::new());
+
+pub fn ring() {
+    *BELL.0.lock().unwrap() += 1;
+    BELL.1.notify_all();
+}
+
+pub fn until<T>(what: &str, mut check: impl FnMut() -> Option<T>) -> T {
+    loop {
+        let heard = *BELL.0.lock().unwrap();
+        if let Some(found) = check() {
+            return found;
+        }
+        let rings = BELL.0.lock().unwrap();
+        let (_rings, wait) = BELL.1.wait_timeout_while(rings, WAIT, |now| *now == heard).unwrap();
+        assert!(!wait.timed_out(), "timed out: {what}");
+    }
+}
+
+pub fn fake() -> Server {
+    let shed = Server::start().unwrap();
+    shed.answer(
+        Method::Agents,
+        json!([{"id": "claude-acp", "name": "Claude", "source": "built-in", "provider": null, "installed": {"id": "claude-acp",
+            "version": "1.0.0", "distribution": "binary", "cmd": ["claude"], "name": "Claude"}}]),
+    );
+    shed.answer(Method::ModelsLs, json!([]));
+    shed.answer(Method::ToolsCheck, json!({"servers": [], "missing": []}));
+    shed.answer(Method::SessionsLs, json!([]));
+    shed.handle(Method::Mode, |w, p| {
+        let info = w.terminal(p["name"].as_str().unwrap())?;
+        if let Some(session) = &mut info.session {
+            session.mode = p["mode"].as_str().map(Into::into);
+        }
+        Ok(json!({}))
+    });
+    shed.handle(Method::Send, |_, _| {
+        ring();
+        Ok(json!({}))
+    });
+    let session = json!({"id": "s1", "models": [["m1", "Model"]], "mode": "auto", "effort": "default", "modes": [["default", "Manual", ""], ["auto", "Auto", ""]], "commands": []});
+    shed.handle(Method::Run, move |w, p| {
+        let mut params: RunParams = serde_json::from_value(p).unwrap();
+        if params.fork.is_some() {
+            assert!(!params.replace && params.resume.is_none());
+            params.labels.insert("lineage.kind".into(), "fork".into());
+        }
+        if params.effort.as_deref() == Some("default") {
+            return Err(RpcError::new(
+                ErrorCode::InvalidParams,
+                "claude-acp takes no effort default",
+            ));
+        }
+        let name = w.run(params)?.name;
+        w.write(&name, "ACP session ready\n");
+        let info = w.terminal(&name)?;
+        info.session = Some(serde_json::from_value(session.clone()).unwrap());
+        let info = info.clone();
+        w.emit(
+            &name,
+            serde_json::from_value(merge(json!({"event": "session"}), &session)).unwrap(),
+        );
+        Ok(json!(info))
+    });
+    shed
+}
+
+pub fn merge(mut a: serde_json::Value, b: &serde_json::Value) -> serde_json::Value {
+    let extra = b.as_object().unwrap().clone();
+    a.as_object_mut().unwrap().extend(extra);
+    a
+}
+
+pub fn serve(shed: &Server, data: &Path) -> (Arc<Hub>, String, Session, tokio::runtime::Runtime) {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let listener = runtime.block_on(tokio::net::TcpListener::bind("127.0.0.1:0")).unwrap();
+    let address = listener.local_addr().unwrap();
+    let hub = Hub::open(Config {
+        data: data.to_owned(),
+        shed: shed.socket().to_owned(),
+        gh: data.with_file_name("gh"),
+        port: Some(address.port()),
+    })
+    .unwrap();
+    Arc::clone(&hub).follow();
+    let url = format!("http://{address}");
+    let app = router(Arc::clone(&hub));
+    runtime.spawn(async move { axum::serve(listener, app).await });
+    let token = std::fs::read_to_string(data.join("token")).unwrap();
+    let session = Session::open(&url, &token, ring).unwrap();
+    until("online", || {
+        (session.link() == Link::Online && session.store().snapshot.shed.is_some()).then_some(())
+    });
+    (hub, url, session, runtime)
+}
+
+pub fn kept(rig: &Rig) -> std::path::PathBuf {
+    let data = rig.dir.path().join("again");
+    std::fs::create_dir(&data).unwrap();
+    for file in std::fs::read_dir(rig.dir.path().join("data")).unwrap().flatten() {
+        std::fs::copy(file.path(), data.join(file.file_name())).ok();
+    }
+    data
+}
+
+pub fn rig() -> Rig {
+    let (shed, dir) = (fake(), tempfile::tempdir().unwrap());
+    let (hub, url, session, runtime) = serve(&shed, &dir.path().join("data"));
+    Rig {
+        shed,
+        dir,
+        hub,
+        url,
+        session,
+        runtime,
+    }
+}
+
+impl Rig {
+    pub fn project(&self, repo: bool) -> Project {
+        let path = self.dir.path().join("repo");
+        std::fs::create_dir_all(&path).unwrap();
+        if repo {
+            let script = "git init -qb main && git config user.email t@example.com && git config user.name t \
+                && echo one > a.txt && git add . && git commit -qm one";
+            assert!(
+                Shell::new("sh")
+                    .args(["-c", script])
+                    .current_dir(&path)
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        }
+        let path = path.display().to_string();
+        let Reply::Project { project } = self.call(ProjectCall::Add { path }) else {
+            panic!()
+        };
+        project
+    }
+
+    pub fn call(&self, command: impl Into<Command>) -> Reply {
+        self.session.call(command).unwrap()
+    }
+
+    pub fn start(&self, project: &Project, worktree: bool) -> Thread {
+        let start = StartThread {
+            project: project.id.clone(),
+            text: "Fix the login page".into(),
+            agent: "claude-acp".into(),
+            worktree,
+            ..StartThread::default()
+        };
+        let Reply::Thread { thread } = self.call(ThreadCall::Start(start)) else {
+            panic!()
+        };
+        self.call(ThreadCall::Open {
+            thread: thread.id.clone(),
+        });
+        thread
+    }
+
+    pub fn detail(&self, id: &str) -> Detail {
+        self.session.store().details[id].clone()
+    }
+
+    pub fn emit(&self, id: &str, kind: serde_json::Value) {
+        let kind: EventKind = serde_json::from_value(kind).unwrap();
+        let name = format!("ui-{id}");
+        until("the agent", || {
+            let ready = self.shed.with(|w| w.terminal(&name).is_ok_and(|t| t.session.is_some()));
+            ready.then_some(())
+        });
+        self.shed.with(|w| w.emit(&name, kind));
+    }
+
+    pub fn prompts(&self) -> Vec<String> {
+        let sent = self.shed.seen().into_iter().filter(|(m, _)| *m == Method::Send);
+        sent.map(|(_, p)| p["text"].as_str().unwrap().to_owned()).collect()
+    }
+
+    pub fn turn(&self, id: &str, prompt: &str, reply: &str) {
+        self.emit(id, json!({"event": "turn", "prompt": prompt, "agent": []}));
+        self.emit(id, json!({"event": "text", "text": reply}));
+        self.emit(id, json!({"event": "reply", "text": reply, "stop_reason": "end_turn"}));
+    }
+
+    pub fn page(&self, place: &str) -> Page {
+        match self.call(PageCall::Show { place: place.into() }) {
+            Reply::Page { page } => *page,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    pub fn act(&self, act: &str, args: &[(&str, &str)]) -> Result<Outcome, shed_ui_client::Error> {
+        let args = args.iter().map(|(key, value)| Arg {
+            key: (*key).into(),
+            value: (*value).into(),
+        });
+        let command = PageCall::Act {
+            act: act.into(),
+            args: args.collect(),
+        };
+        match self.session.call(command)? {
+            Reply::Outcome { outcome } => Ok(outcome),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    pub fn gh(&self, script: &str) {
+        use std::os::unix::fs::PermissionsExt as _;
+        let at = self.dir.path().join("gh");
+        let log = self.dir.path().join("gh.log");
+        std::fs::write(&at, format!("#!/bin/sh\necho \"$*\" >>'{}'\n{script}\n", log.display())).unwrap();
+        std::fs::set_permissions(&at, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    pub fn asked(&self) -> String {
+        std::fs::read_to_string(self.dir.path().join("gh.log")).unwrap_or_default()
+    }
+
+    pub fn finish(&self, id: &str, prompt: &str, reply: &str) {
+        self.turn(id, prompt, reply);
+        until("idle", || {
+            let store = self.session.store();
+            store.thread(id).is_some_and(|t| t.status == Status::Idle).then_some(())
+        });
+    }
+}
+
+pub fn texts(detail: &Detail) -> Vec<String> {
+    let text = |b: &Body| match b {
+        Body::User { text, .. } | Body::Assistant { text } | Body::Note { text } => Some(text.clone()),
+        _ => None,
+    };
+    detail.items.iter().filter_map(|i| text(&i.body)).collect()
+}
+
+pub fn rows<'a>(page: &'a Page) -> Vec<&'a Row> {
+    let row = |b: &'a Block| if let Block::Row(row) = b { Some(row) } else { None };
+    page.blocks.iter().filter_map(row).collect()
+}

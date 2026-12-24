@@ -1,0 +1,302 @@
+use std::path::{Path, PathBuf};
+
+use shed_ui_core::{Action, Block, Glyph, Outcome, Page, Row, Thread, Tone, fmt};
+
+use super::{Args, done, empty, line, section, sure, switch, tabs, unknown};
+use crate::hub::Hub;
+use crate::rules::Rules;
+use crate::{Error, fail, now};
+use shed_ui_forge::git;
+
+fn weigh(dir: &Path) -> u64 {
+    let at = dir.display().to_string();
+    let out = git::run(Path::new("/"), "du", &["-sk", &at]);
+    let kb = out.map_or(0, |(_, out, _)| {
+        out.split_whitespace().next().and_then(|n| n.parse().ok()).unwrap_or(0)
+    });
+    kb * 1_024
+}
+
+fn away(thread: &Thread, project: Option<&String>) -> Row {
+    let mut row = Row::new(Glyph::Chat, &thread.title)
+        .about(project.cloned().unwrap_or_else(|| thread.cwd.clone()))
+        .side(fmt::ago(now(), thread.updated));
+    row.thread = Some(thread.id.clone());
+    row
+}
+
+fn every(days: u64) -> String {
+    match days {
+        0 => "Never".into(),
+        1 => "After a day".into(),
+        n => format!("After {n} days"),
+    }
+}
+
+fn ruled(rules: &Rules) -> Vec<Block> {
+    let fact = |name: &str, about: &str, value: String| Row::new(Glyph::None, name).about(about).side(value).into();
+    let yes = |on: bool| if on { "Yes" } else { "No" }.to_owned();
+    vec![
+        fact(
+            "Settle quiet threads",
+            "Move them to Settled once nothing happened",
+            every(rules.settle_days),
+        ),
+        fact(
+            "Settle merged work",
+            "When its pull request is merged",
+            yes(rules.settle_merged),
+        ),
+        fact(
+            "Archive settled threads",
+            "Out of the sidebar, still kept",
+            every(rules.archive_days),
+        ),
+        fact(
+            "Clean up worktrees",
+            "Remove one with nothing uncommitted when its thread is archived",
+            yes(rules.clean),
+        ),
+    ]
+}
+
+fn rule_form(rules: &Rules) -> Action {
+    Action::new("Change", "threads.rules")
+        .input(
+            line("settle_days", "Settle after this many quiet days, 0 for never").value(rules.settle_days.to_string()),
+        )
+        .input(switch(
+            "settle_merged",
+            "Settle when the pull request is merged",
+            rules.settle_merged,
+        ))
+        .input(
+            line("archive_days", "Archive this many days after that, 0 for never")
+                .value(rules.archive_days.to_string()),
+        )
+        .input(switch(
+            "clean",
+            "Remove the clean worktree of an archived thread",
+            rules.clean,
+        ))
+}
+
+struct Tree {
+    path: PathBuf,
+    thread: Option<Thread>,
+    repo: Option<String>,
+}
+
+impl Hub {
+    pub(super) fn threads_page(&self, tab: &str) -> Page {
+        let tab = if tab.is_empty() { "rules" } else { tab };
+        let rules = self.rules();
+        let mut blocks = if tab == "rules" {
+            ruled(&rules)
+        } else {
+            self.put_away(tab == "archived")
+        };
+        if blocks.is_empty() {
+            blocks.push(empty("Nothing here"));
+        }
+        Page {
+            title: "Threads".into(),
+            tabs: tabs(
+                "threads",
+                tab,
+                &[("rules", "Rules"), ("snoozed", "Snoozed"), ("archived", "Archived")],
+            ),
+            actions: (tab == "rules").then(|| rule_form(&rules)).into_iter().collect(),
+            blocks,
+            ..Page::default()
+        }
+    }
+
+    fn put_away(&self, archived: bool) -> Vec<Block> {
+        let world = self.world();
+        let mut threads: Vec<&Thread> = world.threads.values().map(|l| &l.record.thread).collect();
+        threads.sort_by_key(|t| std::cmp::Reverse(t.updated));
+        let row = |t: &&Thread| {
+            let project = t.project.as_deref().and_then(|id| world.project(id).ok());
+            let act = |name: &str, verb: &str| Action::new(name, format!("threads.{verb}")).arg("id", &t.id);
+            let row = away(t, project.map(|p| &p.name));
+            if archived {
+                let gone = sure("Delete", "threads.delete", "Delete this thread and its messages?").arg("id", &t.id);
+                return t
+                    .archived
+                    .then(|| row.act(act("Bring back", "restore")).act(gone).into());
+            }
+            let left = fmt::duration(t.snoozed?.saturating_sub(now()));
+            Some(row.side(format!("wakes in {left}")).act(act("Wake now", "wake")).into())
+        };
+        threads.iter().filter_map(row).collect()
+    }
+
+    pub(super) fn threads_act(&self, verb: &str, args: &Args) -> Result<Outcome, Error> {
+        match verb {
+            "rules" => {
+                let rules = Rules {
+                    settle_days: args.number("settle_days")?,
+                    settle_merged: args.on("settle_merged"),
+                    archive_days: args.number("archive_days")?,
+                    clean: args.on("clean"),
+                };
+                self.world().db.set("rules", &rules)?;
+                Ok(done("Saved"))
+            }
+            "restore" => self
+                .archive(args.need("id")?, false)
+                .map(|_| done("It is back in the sidebar")),
+            "wake" => self
+                .edit(args.need("id")?, |r| r.thread.snoozed = None)
+                .map(|_| done("It is back in the sidebar")),
+            "delete" => self.delete_thread(args.need("id")?, false).map(|_| done("Deleted")),
+            "tree" => {
+                self.delete_tree(args.need("path")?, args.on("force"))?;
+                Ok(done("Removed"))
+            }
+            _ => unknown(),
+        }
+    }
+
+    fn trees(&self) -> Vec<Tree> {
+        let world = self.world();
+        let mut out: Vec<Tree> = world
+            .threads
+            .values()
+            .map(|l| &l.record)
+            .filter(|r| r.thread.worktree && Path::new(&r.thread.cwd).exists())
+            .map(|r| Tree {
+                path: PathBuf::from(&r.thread.cwd),
+                thread: Some(r.thread.clone()),
+                repo: r.repo.clone(),
+            })
+            .collect();
+        drop(world);
+        let folders = |at: &Path| {
+            let found = std::fs::read_dir(at).into_iter().flatten().flatten();
+            found.map(|e| e.path()).filter(|p| p.is_dir()).collect::<Vec<_>>()
+        };
+        for path in folders(&self.config.data.join("worktrees"))
+            .iter()
+            .flat_map(|p| folders(p))
+        {
+            if !out.iter().any(|t| t.path == path) {
+                out.push(Tree {
+                    repo: git::main_folder(&path),
+                    path,
+                    thread: None,
+                });
+            }
+        }
+        out
+    }
+
+    pub(super) fn worktrees_page(&self) -> Page {
+        let mut blocks: Vec<Block> = Vec::new();
+        let trees = self.trees();
+        let weights: Vec<(u64, usize)> = std::thread::scope(|scope| {
+            let work: Vec<_> = trees
+                .iter()
+                .map(|t| scope.spawn(|| (weigh(&t.path), git::status(&t.path).files.len())))
+                .collect();
+            work.into_iter().map(|w| w.join().unwrap_or_default()).collect()
+        });
+        for (tree, (bytes, changed)) in trees.iter().zip(weights) {
+            let name = tree
+                .path
+                .file_name()
+                .map_or_default(|n| n.to_string_lossy().into_owned());
+            let title = tree.thread.as_ref().map_or(name, |t| t.title.clone());
+            let mut row = Row::new(Glyph::Tree, title)
+                .about(git::branch(&tree.path).unwrap_or_default())
+                .side(fmt::size(bytes));
+            row.thread = tree.thread.as_ref().map(|t| t.id.clone());
+            row = match (changed, &tree.thread) {
+                (0, None) => row.tag("No thread", Tone::Warn),
+                (0, Some(_)) => row.tag("Clean", Tone::Good),
+                (n, _) => row.tag(format!("{n} changed"), Tone::Warn),
+            };
+            let question = if changed == 0 {
+                "Remove this worktree? Its branch stays.".to_owned()
+            } else {
+                format!("Remove this worktree and lose its {changed} uncommitted files?")
+            };
+            let remove = sure("Remove", "threads.tree", question)
+                .arg("path", tree.path.display().to_string())
+                .arg("force", (changed > 0).to_string());
+            let busy = tree.thread.as_ref().is_some_and(|t| t.status.busy());
+            blocks.push(if busy { row } else { row.act(remove) }.into());
+        }
+        if blocks.is_empty() {
+            blocks.push(empty("No thread has its own worktree"));
+        }
+        Page {
+            title: "Worktrees".into(),
+            about: "Separate checkouts, so threads do not get in each other's way.".into(),
+            blocks,
+            ..Page::default()
+        }
+    }
+
+    fn delete_tree(&self, path: &str, force: bool) -> Result<(), Error> {
+        let trees = self.trees();
+        let Some(tree) = trees.iter().find(|t| t.path == Path::new(path)) else {
+            return fail("That worktree is gone");
+        };
+        if tree.thread.as_ref().is_some_and(|t| t.status.busy()) {
+            return fail("Its thread is still working");
+        }
+        match &tree.repo {
+            Some(repo) if force => git::drop_worktree(Path::new(repo), &tree.path)?,
+            Some(repo) => git::remove_worktree(Path::new(repo), &tree.path)?,
+            None => return fail("The repository this worktree belongs to is gone. Remove the folder by hand."),
+        }
+        Ok(())
+    }
+
+    pub(super) fn storage_page(&self) -> Result<Page, Error> {
+        let data = &self.config.data;
+        let file = |name: &str| std::fs::metadata(data.join(name)).map_or(0, |m| m.len());
+        let database = ["shed-ui.sqlite", "shed-ui.sqlite-wal"].map(file).iter().sum();
+        let row =
+            |glyph, name: &str, about: &str, bytes: u64| Row::new(glyph, name).about(about).side(fmt::size(bytes));
+        let uploads = weigh(&data.join("uploads"));
+        let messages = self.world().db.count()?;
+        let blocks = vec![
+            row(Glyph::Chat, "Messages", &format!("{messages} entries"), database)
+                .act(Action::new("Compact", "storage.compact"))
+                .into(),
+            row(Glyph::Archive, "Attachments", "Files sent with prompts", uploads)
+                .act(sure(
+                    "Clear",
+                    "storage.uploads",
+                    "Delete every file sent with a prompt? Agents keep their own copies.",
+                ))
+                .into(),
+            row(Glyph::Tree, "Worktrees", "", weigh(&data.join("worktrees")))
+                .to("worktrees")
+                .into(),
+            section("Where", data.display().to_string()),
+        ];
+        Ok(Page {
+            title: "Storage".into(),
+            blocks,
+            ..Page::default()
+        })
+    }
+
+    pub(super) fn storage_act(&self, verb: &str, _: &Args) -> Result<Outcome, Error> {
+        match verb {
+            "compact" => self.world().db.compact()?,
+            "uploads" => {
+                let at = self.config.data.join("uploads");
+                if at.exists() {
+                    std::fs::remove_dir_all(at)?;
+                }
+            }
+            _ => return unknown(),
+        }
+        Ok(done("Done"))
+    }
+}

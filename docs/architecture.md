@@ -1,0 +1,93 @@
+# Architecture
+
+```text
+ macOS app (GPUI) ──┐
+                    ├─ client ── HTTP + event stream ── service ── Unix socket ── shed ── agents
+ iOS app (SwiftUI) ─┘                                     │
+        via ffi                                           └─ SQLite, git, worktrees
+```
+
+**The service decides, the apps show.** Every change is a `Command` the service carries out, and every result comes back
+as an `Event` on one stream. An app holds a `Store` that adds events up, so two open apps always agree.
+
+**Rules live once.** What a sidebar section holds, how a turn folds and how Markdown, diffs and code are read is all in
+`core`. The desktop calls it directly and iOS calls it through `ffi`. A renderer only decides how things look.
+
+**Pages come from the service.** Pull requests, issues, tasks, workflows, usage and every settings screen are a `Page`:
+rows, text, charts, diffs and the actions with the fields they ask for. Each app has one renderer for all of them. A new
+screen is a file in `crates/service/src/pages` and no code in either app.
+
+**Every site looks the same.** `crates/forge` has one trait for sites with pull requests and issues. A new site is one
+file there and an entry in `KINDS`.
+
+**Commands are grouped by area.** Thread, git, files, terminal, browser, device, project and page each have the same four
+files: the enum in `crates/core/src/call`, its handler in `crates/service/src/calls`, the Swift shapes in
+`crates/ffi/src/shapes` and the tests in `crates/service/tests/service`. A new command touches one area only.
+
+**The desktop is a window around features.** `crates/desktop/src` has three layers, and each may use only the ones before
+it:
+
+| Folder | Holds |
+| --- | --- |
+| `base` | What every feature shares: what the window shows (`here.rs`), how a feature describes itself (`feature.rs`) and takes part (`part.rs`), preferences, and a few pieces of look |
+| `features` | One file or folder for each feature, with its own state. None of them uses another one |
+| `window` | The frame, the connection, dialogs, notices and menus. It knows features only through `FEATURES` |
+
+A feature exports one `FEATURE`: its shortcuts, palette entries, `/` commands, settings page and side panel. It fills a `Slot` when the
+window asks, hears `News` about what happened, and sends a `Wish` for what only the window can do. Its own preferences are
+a section it reads with `prefs.own` and keeps with `remember`.
+
+To add one: write `features/<name>.rs` with its `FEATURE`, then add its two lines to `features/mod.rs`. Tests check that no
+shortcut, command, page or panel is used twice and that no feature uses another one.
+
+`.drover/arch.toml` says which crate and folder may use which and how long a file may be. `core/arch` checks it.
+
+## The browser
+
+Each app shows pages in the system's own web view. On macOS that is `crates/web`, the one crate where unsafe code is
+allowed besides the generated bindings. A page on the service's computer reaches a phone through a tunnel: the app
+listens on the same port of its own loopback and sends the bytes over its connection. When that port is taken it uses
+another one, and still shows and tells the agent the real address.
+
+## Voice
+
+`apple/Voice` writes down speech and reads text aloud with Apple's own models, on the device. The iOS app uses it as a
+library. The macOS app starts its small program `shed-ui-voice`, which prints one JSON line for everything it hears and
+stops when its input closes, so no unsafe code is needed in Rust. It needs macOS 26; the rest of the app does not.
+
+## The service
+
+- It names its shed terminals `ui-<thread>` and labels them. It never touches a terminal it did not start.
+- Its own events are numbered, and an opened thread says which number it holds. A client then adds what was said while the
+  thread was on its way and skips what it already has.
+- A fork or a side chat starts from the agent's own session when shed can fork it and the conversation has not moved on.
+  Otherwise the new session hears the conversation retold.
+- It follows shed's events from the last number it saw, so nothing is lost while it restarts. When shed itself lost
+  events, it reads the terminals again.
+- A thread's agent may exit. The next prompt starts it again on the same agent session.
+- **Ask first** holds whatever mode an agent's own settings start it in. The service puts the agent in its asking mode
+  before each prompt, unless the user picked a mode for that thread.
+- Data is in `~/.shed-ui`: `shed-ui.sqlite`, `token`, `worktrees` and the desktop's own `desktop.json`.
+
+## Security
+
+- It listens on `127.0.0.1` only. A client on the network has to come through a proxy with TLS, and the client library
+  refuses plain `http://` to any other host.
+- Every request needs a token. The local one is in a file only its user can read. A device gets its own by trading a
+  pairing code, which works once, for five minutes and five tries. Only a hash of it is stored.
+- A paired device can do what the user can do in the app, which includes running commands in a terminal. It cannot pair
+  or remove devices.
+- A tunnel reaches loopback ports of the service's computer only, and needs a token like every other request.
+- A site's access token is sent over https or loopback only, never to another host, and no page shows it.
+- Reading and writing files stays inside the thread's folder. Links in messages open only when they are web addresses.
+
+## The kit
+
+One light and one dark set of tokens in `crates/kit/src/theme.rs`, repeated in `apple/App/Sources/Theme.swift`, and a test
+that keeps their contrast readable. The components are the ones the app needs and no more: a button, an icon button, a
+text field, a menu, a dialog, a toast, a switch, a segment and a badge. Add one only when a screen cannot do without it.
+
+## Checking the look
+
+`cargo build -p shed-ui-desktop --features shots` adds a player that clicks through a script and saves what the window
+draws. `crates/desktop/src/window/shots.rs` lists its steps.

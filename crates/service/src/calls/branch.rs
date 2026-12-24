@@ -1,0 +1,279 @@
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use shed_client::Calls as _;
+use shed_client::proto::{AcpSession, Policy, RunParams};
+use shed_ui_core::call::StartThread;
+use shed_ui_core::{Body, Event, Item, Reply, Status, Thread};
+
+use crate::db::{Record, Tip};
+use crate::hub::{Hub, Live, Seat};
+use crate::{Error, fail, now};
+
+const SIDE: &str =
+    "This is a side question about that conversation. Answer it here and leave the work to the other session.";
+const CARRY_LIMIT: usize = 60_000;
+const READY_SECS: f64 = 120.0;
+const MODES: Duration = Duration::from_secs(20);
+const LOOK: Duration = Duration::from_millis(50);
+
+fn knows_modes(session: &AcpSession) -> bool {
+    session.capabilities.mode != Some(true) || !session.modes.is_empty()
+}
+
+/// Who said an entry of a conversation, and what.
+pub fn spoken(body: &Body) -> Option<(&'static str, &String)> {
+    match body {
+        Body::User { text, .. } => Some(("Me", text)),
+        Body::Assistant { text } => Some(("You", text)),
+        Body::Tool(tool) if tool.detail.is_empty() => Some(("You used a tool", &tool.title)),
+        Body::Tool(tool) => Some(("You used a tool", &tool.detail)),
+        _ => None,
+    }
+}
+
+/// A conversation as the text that starts a new session.
+pub fn told(items: &[Item]) -> Option<String> {
+    let mut parts = Vec::new();
+    let mut room = CARRY_LIMIT;
+    for item in items.iter().rev() {
+        let Some((who, text)) = spoken(&item.body) else {
+            continue;
+        };
+        let Some(left) = room.checked_sub(text.len()) else {
+            break;
+        };
+        room = left;
+        parts.push(format!("{who}: {text}"));
+    }
+    if parts.is_empty() {
+        return None;
+    }
+    parts.reverse();
+    let start = "This is how our conversation went so far. Go on from it; nothing after it happened.";
+    Some(format!("{start}\n\n{}\n\nMe, now:", parts.join("\n\n")))
+}
+
+fn ended(mut items: Vec<Item>, item: Option<u64>) -> Vec<Item> {
+    let end = |i: &Item| matches!(i.body, Body::TurnEnd { .. });
+    let last = match item {
+        Some(item) => items.iter().find(|i| i.id >= item && end(i)),
+        None => items.iter().rfind(|i| end(i)),
+    };
+    let last = last.map_or(0, |i| i.id);
+    items.retain(|i| i.id <= last);
+    items
+}
+
+fn tip(thread: &str, items: &[Item]) -> Option<Tip> {
+    let last = items.iter().rfind(|i| matches!(i.body, Body::TurnEnd { .. }))?;
+    Some(Tip {
+        thread: thread.to_owned(),
+        item: last.id,
+    })
+}
+
+impl Hub {
+    fn session_at(&self, at: &Tip) -> Option<String> {
+        let mut world = self.world();
+        let now = tip(&at.thread, &world.fold(&at.thread).ok()?.items);
+        let of = &world.live(&at.thread).ok()?.record;
+        let (session, name) = (of.thread.session.clone()?, of.terminal.clone());
+        if of.thread.status.busy() || now.as_ref() != Some(at) {
+            return None;
+        }
+        drop(world);
+        let agent = self.shed().get(&name).ok()?.session?;
+        (agent.capabilities.fork == Some(true)).then_some(session)
+    }
+
+    pub(super) fn seated(&self, record: Record, run: &RunParams) -> Result<(AcpSession, Option<String>), Error> {
+        let shed = self.shed();
+        let name = &record.terminal;
+        let moded = record.mode.is_some() || run.policy == Some(Policy::Ask);
+        if let Some(session) = record.tip.and_then(|t| self.session_at(&t)) {
+            let branch = RunParams {
+                fork: Some(session),
+                replace: false,
+                ..run.clone()
+            };
+            if let Ok(info) = shed.run(&branch)
+                && info.labels.get("lineage.kind").is_some_and(|k| k == "fork")
+                && let Ok(session) = self.settled(name, moded)
+            {
+                return Ok((session, record.thread.parent.map(|_| SIDE.to_owned())));
+            }
+        }
+        shed.run(run)?;
+        Ok((self.settled(name, moded)?, record.carry))
+    }
+
+    fn settled(&self, name: &str, moded: bool) -> Result<AcpSession, Error> {
+        let session = self.shed().ready(name, READY_SECS)?;
+        if !moded {
+            return Ok(session);
+        }
+        self.confirmed(name, session, knows_modes)
+            .inspect_err(|_| drop(self.shed().close(name)))
+    }
+
+    pub(super) fn confirmed(
+        &self,
+        name: &str,
+        mut session: AcpSession,
+        enough: impl Fn(&AcpSession) -> bool,
+    ) -> Result<AcpSession, Error> {
+        let until = Instant::now() + MODES;
+        while !enough(&session) {
+            if Instant::now() > until {
+                return fail("The agent did not confirm when it asks for approval, so it got no prompt. Try again");
+            }
+            std::thread::sleep(LOOK);
+            session = self.shed().get(name)?.session.unwrap_or(session);
+        }
+        Ok(session)
+    }
+
+    pub(super) fn fork(&self, id: &str, item: Option<u64>) -> Result<Reply, Error> {
+        let mut world = self.world();
+        let items = ended(world.fold(id)?.items.clone(), item);
+        if items.is_empty() {
+            return fail("There is no finished reply to go on from");
+        }
+        let old = world.thread(id)?.clone();
+        let thread = Thread {
+            id: crate::auth::new_id()?,
+            worktree: false,
+            status: Status::Idle,
+            created: now(),
+            updated: now(),
+            working_since: None,
+            settled: false,
+            pinned: false,
+            unread: false,
+            error: None,
+            session: None,
+            used: 0,
+            window: 0,
+            pull_request: None,
+            pull_state: None,
+            snoozed: None,
+            archived: false,
+            ..old
+        };
+        let record = Record {
+            terminal: format!("ui-{}", thread.id),
+            carry: told(&items),
+            tip: tip(id, &items),
+            thread: thread.clone(),
+            ..Record::default()
+        };
+        world.db.save(&record, &items)?;
+        let live = Live {
+            record,
+            ..Live::default()
+        };
+        world.threads.insert(thread.id.clone(), live);
+        self.emit(Event::Thread { thread: thread.clone() });
+        Ok(Reply::Thread { thread })
+    }
+
+    pub(super) fn aside(self: &Arc<Self>, parent: &str, start: StartThread) -> Result<Reply, Error> {
+        let mut world = self.world();
+        let of = world.thread(parent)?.clone();
+        let Some(project) = of.project else {
+            return fail("Add the thread's folder as a project first");
+        };
+        let items = &world.fold(parent)?.items;
+        let (carry, tip) = (told(items).map(|c| format!("{SIDE}\n\n{c}")), tip(parent, items));
+        drop(world);
+        let start = StartThread {
+            project,
+            agent: of.agent,
+            model: of.model,
+            effort: of.effort,
+            access: of.access,
+            worktree: false,
+            beside: None,
+            ..start
+        };
+        self.launch_with(start, Seat::Beside(parent.to_owned()), |record| {
+            (record.thread.parent, record.carry, record.tip) = (Some(parent.to_owned()), carry, tip);
+        })
+    }
+
+    pub(super) fn clear(&self, id: &str) -> Result<Reply, Error> {
+        self.rest(id)?;
+        let mut world = self.world();
+        let emit = |e| self.emit(e);
+        let old = world.live(id)?.record.thread.session.take();
+        world.hide(old)?;
+        world.say(
+            id,
+            &emit,
+            Body::Note {
+                text: "New session".into(),
+            },
+        )?;
+        let thread = world.edit(id, &emit, |r| {
+            (r.carry, r.tip) = (None, None);
+            (r.thread.used, r.thread.window) = (0, 0);
+        })?;
+        Ok(Reply::Thread { thread })
+    }
+
+    pub(super) fn rest(&self, id: &str) -> Result<Reply, Error> {
+        if self.world().thread(id)?.status.busy() {
+            return fail("Stop the agent first");
+        }
+        if let Some(name) = self.running(id)? {
+            self.shed().close(&name)?;
+        }
+        Ok(Reply::Done)
+    }
+
+    pub(super) fn asides(&self, id: &str) -> Vec<String> {
+        let world = self.world();
+        let threads = world.threads.values().map(|l| &l.record.thread);
+        threads
+            .filter(|t| t.parent.as_deref() == Some(id))
+            .map(|t| t.id.clone())
+            .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use shed_ui_core::Tool;
+
+    #[test]
+    fn a_fork_keeps_whole_turns() {
+        let item = |id, body| Item { id, at: 0, body };
+        let said = |id| item(id, Body::Assistant { text: id.to_string() });
+        let end = |id| {
+            item(
+                id,
+                Body::TurnEnd {
+                    secs: 1,
+                    reason: "end_turn".into(),
+                },
+            )
+        };
+        let all = vec![said(1), end(2), said(3), end(4), said(5)];
+        let kept = |at| ended(all.clone(), at).len();
+        assert_eq!((kept(None), kept(Some(1)), kept(Some(3)), kept(Some(5))), (4, 2, 4, 0));
+    }
+
+    #[test]
+    fn a_retold_conversation_names_what_the_agent_ran() {
+        let tool = Tool {
+            title: "Terminal".into(),
+            detail: "cargo test".into(),
+            ..Tool::default()
+        };
+        let body = Body::Tool(tool);
+        let told = told(&[Item { id: 1, at: 0, body }]).unwrap();
+        assert!(told.contains("You used a tool: cargo test"));
+    }
+}

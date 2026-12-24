@@ -1,0 +1,273 @@
+mod view;
+
+use std::collections::BTreeSet;
+
+use gpui::prelude::*;
+use gpui::{AnyElement, App, Context, Div, Entity, Focusable as _, ScrollHandle, Subscription, Window, actions, px};
+use shed_ui_core::call::StartThread;
+use shed_ui_core::fmt::quoted;
+use shed_ui_core::timeline::{self, Row};
+use shed_ui_core::{Detail, Reply, Thread, ThreadCall};
+use shed_ui_kit::{Field, FieldEvent, Icon};
+
+use crate::base::feature::{Feature, Key, Offer, Panel, Slash};
+use crate::base::here::{Here, News, View, Wish};
+use crate::base::part::{Asks, Part, Slot, on, open};
+use crate::base::text::Parsed;
+
+const ID: &str = "aside";
+const SIDE: &str = "side";
+const BTW: &str = "btw";
+
+actions!(aside, [ToggleAside, NewAside]);
+
+pub(crate) const FEATURE: Feature = Feature {
+    keys: &[Key::new::<ToggleAside>("aside", "Side chats", "cmd-;", 24).item("View", 24, "Side Chats")],
+    offers: &[Offer::new::<NewAside>("New side chat", Icon::Chat, 12).in_thread()],
+    panel: Some(Panel {
+        id: ID,
+        name: "Side chat",
+        tip: "Side chat (⌘;)",
+        icon: Icon::Chat,
+        rank: 5,
+        needs_thread: true,
+    }),
+    slashes: &[
+        Slash {
+            name: SIDE,
+            about: "Ask beside this thread, without adding to it",
+        },
+        Slash {
+            name: BTW,
+            about: "The same as /side",
+        },
+    ],
+    ..Feature::new(open::<Aside>)
+};
+
+/// The side chats of the open thread: questions that do not add to it.
+pub struct Aside {
+    here: Entity<Here>,
+    shown: Option<String>,
+    field: Entity<Field>,
+    parsed: Parsed,
+    folds: BTreeSet<u64>,
+    starting: bool,
+    empty: bool,
+    scroll: ScrollHandle,
+    _held: Subscription,
+}
+
+impl Asks for Aside {
+    fn here(&self) -> &Entity<Here> {
+        &self.here
+    }
+}
+
+impl Part for Aside {
+    const PANEL: &'static str = ID;
+
+    fn new(here: Entity<Here>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let field = cx.new(|cx| Field::new("Ask a side question", cx).many(px(160.)));
+        Self {
+            here,
+            shown: None,
+            _held: cx.subscribe_in(&field, window, |this: &mut Self, _, event, window, cx| match event {
+                FieldEvent::Submit => this.submit(window, cx),
+                FieldEvent::Escape => this.wish(Wish::Dismiss, cx),
+                _ => {}
+            }),
+            field,
+            parsed: Parsed::default(),
+            folds: BTreeSet::new(),
+            starting: false,
+            empty: false,
+            scroll: ScrollHandle::new(),
+        }
+    }
+
+    fn fills(slot: &Slot) -> bool {
+        matches!(slot, Slot::Panel(ID) | Slot::Details)
+    }
+
+    fn slot(&mut self, slot: &Slot, _: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if matches!(slot, Slot::Details) {
+            return self.listed(cx).map(IntoElement::into_any_element);
+        }
+        Some(self.pane(cx).into_any_element())
+    }
+
+    fn hear(&mut self, news: &News, window: &mut Window, cx: &mut Context<Self>) {
+        match news {
+            News::Leaving => {
+                self.pick(None, window, cx);
+                self.starting = false;
+                self.field.update(cx, |c, cx| c.set("", cx));
+            }
+            News::Shown(ID) => {
+                if !std::mem::take(&mut self.empty) && self.shown.is_none() && !self.starting {
+                    let newest = self.all(cx).first().map(|t| t.id.clone());
+                    self.pick(newest, window, cx);
+                }
+            }
+            News::Opened(ID) => self.focus(window, cx),
+            News::Synced(_) => self.follow(window, cx),
+            News::Aside(text) => self.open_with(&quoted(text), window, cx),
+            News::Slash(SIDE | BTW, text) if text.is_empty() => self.open_with("", window, cx),
+            News::Slash(SIDE | BTW, text) => {
+                self.open_with("", window, cx);
+                self.start(text.clone(), window, cx);
+            }
+            _ => {}
+        }
+    }
+
+    fn actions(this: &Entity<Self>, root: Div) -> Div {
+        let root = on::<_, ToggleAside>(root, this, |this, _, cx| this.wish(Wish::Panel(ID), cx));
+        on::<_, NewAside>(root, this, |this, window, cx| this.open_with("", window, cx))
+    }
+}
+
+impl Aside {
+    fn all(&self, cx: &App) -> Vec<Thread> {
+        let here = self.here.read(cx);
+        let parts = here.thread_id().zip(here.session.as_ref());
+        parts.map_or_default(|(id, session)| session.store().asides(id))
+    }
+
+    fn detail<T>(&self, cx: &App, read: impl FnOnce(&Detail) -> T) -> Option<T> {
+        let session = self.here.read(cx).session.as_ref()?;
+        session.store().details.get(self.shown.as_ref()?).map(read)
+    }
+
+    fn rows(&self, cx: &App) -> Vec<Row> {
+        self.detail(cx, |d| timeline::rows(&d.items, &self.folds))
+            .unwrap_or_default()
+    }
+
+    fn focus(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let handle = self.field.focus_handle(cx);
+        window.focus(&handle, cx);
+    }
+
+    fn pick(&mut self, id: Option<String>, window: &Window, cx: &mut Context<Self>) {
+        if self.shown == id {
+            return;
+        }
+        if let (Some(old), Some(session)) = (&self.shown, &self.here.read(cx).session) {
+            session.close(old);
+        }
+        self.parsed.clear();
+        self.folds.clear();
+        self.shown.clone_from(&id);
+        cx.notify();
+        if let Some(thread) = id {
+            self.ask(ThreadCall::Open { thread }, window, cx, |this, _, _, _| {
+                this.scroll.scroll_to_bottom();
+            });
+        }
+    }
+
+    fn follow(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let Some(id) = self.shown.clone() else { return };
+        let thread = self.all(cx).into_iter().find(|t| t.id == id);
+        let Some(thread) = thread else {
+            self.pick(None, window, cx);
+            return;
+        };
+        let seen = window.is_window_active() && self.here.read(cx).tab == Some(ID);
+        if thread.unread && seen {
+            self.tell(ThreadCall::Seen { thread: id }, window, cx);
+        }
+        if self.at_end() {
+            self.scroll.scroll_to_bottom();
+        }
+    }
+
+    fn at_end(&self) -> bool {
+        self.scroll.offset().y + self.scroll.max_offset().y < px(40.)
+    }
+
+    fn open_with(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.pick(None, window, cx);
+        self.field.update(cx, |c, cx| {
+            c.set(text, cx);
+        });
+        if self.here.read(cx).tab == Some(ID) {
+            self.focus(window, cx);
+        } else {
+            self.empty = true;
+            self.wish(Wish::Panel(ID), cx);
+        }
+    }
+
+    fn submit(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let text = self.field.read(cx).text().trim().to_owned();
+        if text.is_empty() {
+            return;
+        }
+        let Some(thread) = self.shown.clone() else {
+            self.start(text, window, cx);
+            return;
+        };
+        self.field.update(cx, |c, cx| c.set("", cx));
+        self.scroll.scroll_to_bottom();
+        let (files, now, back) = (Vec::new(), false, text.clone());
+        self.ask_or(
+            ThreadCall::Send {
+                thread,
+                text,
+                files,
+                now,
+            },
+            window,
+            cx,
+            |_, _, _, _| (),
+            |this, why, _, cx| this.refused(back, why, cx),
+        );
+    }
+
+    fn refused(&mut self, text: String, why: String, cx: &mut Context<Self>) {
+        self.starting = false;
+        self.notice(why, true, cx);
+        if self.field.read(cx).text().is_empty() {
+            self.field.update(cx, |c, cx| c.set(text, cx));
+        }
+    }
+
+    fn start(&mut self, text: String, window: &Window, cx: &mut Context<Self>) {
+        let Some(parent) = self.thread_id(cx) else { return };
+        self.starting = true;
+        self.field.update(cx, |c, cx| c.set("", cx));
+        let (back, from) = (text.clone(), parent.clone());
+        let start = StartThread {
+            text,
+            beside: Some(parent),
+            ..StartThread::default()
+        };
+        self.ask_or(
+            ThreadCall::Start(start),
+            window,
+            cx,
+            move |this, reply, window, cx| {
+                if let Reply::Thread { thread } = reply
+                    && this.thread_id(cx) == Some(from)
+                {
+                    this.starting = false;
+                    this.pick(Some(thread.id), window, cx);
+                }
+            },
+            |this, why, _, cx| this.refused(back, why, cx),
+        );
+    }
+
+    fn put_away(&mut self, thread: String, window: &Window, cx: &mut Context<Self>) {
+        let archived = true;
+        self.tell(ThreadCall::Archive { thread, archived }, window, cx);
+        self.pick(None, window, cx);
+    }
+
+    fn promote(&self, thread: String, cx: &mut Context<Self>) {
+        self.show(View::Thread(thread), cx);
+    }
+}

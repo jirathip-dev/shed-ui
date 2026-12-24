@@ -1,0 +1,140 @@
+use gpui::prelude::*;
+use gpui::{App, ClickEvent, Div, Entity, FontWeight, Hsla, SharedString, Stateful, Window, div, px};
+use shed_ui_core::fmt;
+use shed_ui_kit::{Field, Icon, Kind, Theme, badge, button, icon, icon_button};
+
+use crate::base::here::{Here, Wish};
+
+pub(crate) const COLUMN: f32 = 752.;
+pub(crate) const WIDE: f32 = 860.;
+
+pub(crate) fn dismiss(here: &Entity<Here>) -> impl Fn(&ClickEvent, &mut Window, &mut App) + use<> + 'static {
+    let here = here.clone();
+    move |_, _, cx| here.update(cx, |_, cx| cx.emit(Wish::Dismiss))
+}
+
+pub(crate) fn titled(title: impl Into<SharedString>, here: &Entity<Here>, cx: &App) -> Div {
+    let bar = div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_between()
+        .pl(px(18.))
+        .pr(px(12.))
+        .h(px(50.))
+        .child(
+            div()
+                .text_size(px(15.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(title.into()),
+        )
+        .child(icon_button("close-dialog", Icon::Close, "Close (esc)", cx).on_click(dismiss(here)));
+    div().flex().flex_col().min_h_0().child(bar)
+}
+
+pub(crate) fn boxed(field: &Entity<Field>, cx: &App) -> Div {
+    let t = Theme::of(cx);
+    div()
+        .flex_none()
+        .px(px(11.))
+        .py(px(7.))
+        .rounded(px(8.))
+        .border_1()
+        .border_color(t.input)
+        .bg(t.card)
+        .child(field.clone())
+}
+
+/// A form's field with its text selected.
+pub fn field(hint: &'static str, text: impl Into<String>, many: bool, cx: &mut App) -> Entity<Field> {
+    cx.new(|cx| {
+        let field = Field::new(hint, cx);
+        let mut field = if many { field.many(px(160.)) } else { field };
+        field.set(text, cx);
+        field.select_all(cx);
+        field
+    })
+}
+
+pub(crate) fn feet() -> Div {
+    div()
+        .flex()
+        .flex_none()
+        .justify_end()
+        .gap(px(8.))
+        .px(px(18.))
+        .pt(px(14.))
+        .pb(px(16.))
+}
+
+pub fn cancel(here: &Entity<Here>, cx: &App) -> Stateful<Div> {
+    button("cancel", "Cancel", Kind::Outline, cx).on_click(dismiss(here))
+}
+
+pub(crate) fn search_bar(field: &Entity<Field>, note: String, buttons: [Stateful<Div>; 3], cx: &App) -> Div {
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(px(4.))
+        .px(px(12.))
+        .pb(px(8.))
+        .child(icon(Icon::Search, 13., Theme::of(cx).faint))
+        .child(div().flex_1().min_w_0().child(field.clone()))
+        .child(
+            div()
+                .flex_none()
+                .text_size(px(12.))
+                .text_color(Theme::of(cx).faint)
+                .child(note),
+        )
+        .children(buttons)
+}
+
+/// One setting: its name, what it does and its control.
+pub fn line(title: &'static str, about: impl Into<SharedString>, control: impl IntoElement, cx: &App) -> Div {
+    let t = Theme::of(cx);
+    div()
+        .flex()
+        .items_center()
+        .gap(px(16.))
+        .px(px(14.))
+        .py(px(11.))
+        .border_b_1()
+        .border_color(t.border)
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .child(div().font_weight(FontWeight::MEDIUM).child(title))
+                .child(div().text_size(px(12.)).text_color(t.muted).child(about.into())),
+        )
+        .child(control)
+}
+
+/// A card of settings.
+pub fn card(cx: &App) -> Div {
+    let t = Theme::of(cx);
+    div()
+        .flex()
+        .flex_col()
+        .rounded(px(12.))
+        .border_1()
+        .border_color(t.border)
+        .bg(t.card)
+        .overflow_hidden()
+}
+
+pub(crate) fn project_badge(name: &str, size: f32, cx: &App) -> Div {
+    let hue = u16::try_from(fmt::tint(name, 12)).map_or(0., f32::from) / 12.;
+    badge(fmt::monogram(name), hue, size, cx)
+}
+
+pub(crate) fn pull_color(state: &str, t: &Theme) -> Hsla {
+    match state.to_lowercase().as_str() {
+        "open" => t.ok,
+        "merged" => t.keyword,
+        "closed" => t.bad,
+        _ => t.faint,
+    }
+}

@@ -1,0 +1,350 @@
+use std::collections::{BTreeMap, VecDeque};
+
+use crate::job::Job;
+use crate::model::{Body, Detail, Event, Item, Project, Screen, Snapshot, Thread};
+
+/// What a client knows, kept current by [`Store::apply`].
+#[derive(Debug, Clone, Default)]
+pub struct Store {
+    pub snapshot: Snapshot,
+    pub details: BTreeMap<String, Detail>,
+    pub screens: BTreeMap<String, Screen>,
+    /// Work for a browser, the newest first, until an app takes it from here.
+    pub jobs: VecDeque<Job>,
+    heard: VecDeque<(u64, Event)>,
+}
+
+const HEARD: usize = 1_000;
+const JOBS: usize = 20;
+
+const fn inside(event: &Event) -> Option<&String> {
+    match event {
+        Event::Item { thread, .. }
+        | Event::Delta { thread, .. }
+        | Event::Approval { thread, .. }
+        | Event::Queue { thread, .. }
+        | Event::Offers { thread, .. } => Some(thread),
+        Event::Thread { thread } => Some(&thread.id),
+        _ => None,
+    }
+}
+
+/// The sidebar's sections, in the order they show.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Sections {
+    pub open: Vec<Thread>,
+    pub working: Vec<Thread>,
+    pub settled: Vec<Thread>,
+    pub snoozed: Vec<Thread>,
+}
+
+fn upsert<T>(list: &mut Vec<T>, value: T, same: impl Fn(&T, &T) -> bool) {
+    match list.iter_mut().find(|have| same(have, &value)) {
+        Some(have) => *have = value,
+        None => list.push(value),
+    }
+}
+
+/// Put `item` where its id belongs, replacing the entry it updates.
+pub fn place(items: &mut Vec<Item>, item: Item) {
+    match items.binary_search_by_key(&item.id, |i| i.id) {
+        Ok(at) => {
+            if let Some(have) = items.get_mut(at) {
+                *have = item;
+            }
+        }
+        Err(at) => items.insert(at, item),
+    }
+}
+
+impl Store {
+    fn change(&mut self, thread: &str, change: impl FnOnce(&mut Detail)) {
+        if let Some(detail) = self.details.get_mut(thread) {
+            change(detail);
+        }
+    }
+
+    /// Show a thread as the service read it, with what was said while that was on its way.
+    pub fn open(&mut self, detail: Detail) {
+        let (id, at) = (detail.thread.id.clone(), detail.at);
+        self.details.insert(id.clone(), detail);
+        let missed = |(n, event): &&(u64, Event)| *n > at && inside(event) == Some(&id);
+        let missed: Vec<Event> = self.heard.iter().filter(missed).map(|(_, e)| e.clone()).collect();
+        for event in missed {
+            self.apply(event);
+        }
+    }
+
+    /// Take the stream's event number `n`, unless its thread already holds it; true as for [`Self::apply`].
+    pub fn hear(&mut self, n: u64, event: Event) -> bool {
+        if matches!(event, Event::Resync) {
+            self.heard.clear();
+            for detail in self.details.values_mut() {
+                detail.at = 0;
+            }
+        }
+        if let Some(thread) = inside(&event) {
+            let known = self.details.get(thread).is_some_and(|d| n <= d.at);
+            if self.heard.len() == HEARD {
+                self.heard.pop_front();
+            }
+            self.heard.push_back((n, event.clone()));
+            if known {
+                return false;
+            }
+        }
+        self.apply(event)
+    }
+
+    /// Take one streamed event; true when the client must load everything again.
+    pub fn apply(&mut self, event: Event) -> bool {
+        match event {
+            Event::Resync => return true,
+            Event::Project { project } => upsert(&mut self.snapshot.projects, project, |a, b| a.id == b.id),
+            Event::ProjectRemoved { id } => self.snapshot.projects.retain(|p| p.id != id),
+            Event::Thread { thread } => {
+                if let Some(detail) = self.details.get_mut(&thread.id) {
+                    detail.thread = thread.clone();
+                }
+                upsert(&mut self.snapshot.threads, thread, |a, b| a.id == b.id);
+            }
+            Event::ThreadRemoved { id } => {
+                self.snapshot.threads.retain(|t| t.id != id);
+                self.details.remove(&id);
+            }
+            Event::Item { thread, item } => {
+                self.change(&thread, |detail| place(&mut detail.items, item));
+            }
+            Event::Delta { thread, item, text } => {
+                let found = self
+                    .details
+                    .get_mut(&thread)
+                    .and_then(|d| d.items.iter_mut().rfind(|i| i.id == item));
+                if let Some(Item {
+                    body: Body::Assistant { text: have },
+                    ..
+                }) = found
+                {
+                    have.push_str(&text);
+                }
+            }
+            Event::Approval { thread, approval } => {
+                self.change(&thread, |detail| detail.approval = approval);
+            }
+            Event::Queue { thread, queued } => {
+                self.change(&thread, |detail| detail.queued = queued);
+            }
+            Event::Offers {
+                thread,
+                modes,
+                mode,
+                commands,
+            } => {
+                self.change(&thread, |detail| {
+                    (detail.modes, detail.mode, detail.commands) = (modes, mode, commands);
+                });
+            }
+            Event::Screen { terminal, screen } => {
+                self.screens.insert(terminal, screen);
+            }
+            Event::TerminalClosed { terminal } => {
+                self.screens.remove(&terminal);
+                for detail in self.details.values_mut() {
+                    detail.terminals.retain(|t| *t != terminal);
+                }
+            }
+            Event::Defaults { defaults } => self.snapshot.defaults = defaults,
+            Event::Job { job } => self.queue(job),
+        }
+        false
+    }
+
+    /// The thread with this id.
+    #[must_use]
+    pub fn thread(&self, id: &str) -> Option<&Thread> {
+        self.snapshot.threads.iter().find(|t| t.id == id)
+    }
+
+    /// The project a thread belongs to.
+    #[must_use]
+    pub fn project_of(&self, thread: &Thread) -> Option<&Project> {
+        let id = thread.project.as_ref()?;
+        self.snapshot.projects.iter().find(|p| p.id == *id)
+    }
+
+    /// The side chats of a thread, the newest first.
+    #[must_use]
+    pub fn asides(&self, thread: &str) -> Vec<Thread> {
+        let of = |t: &&Thread| t.parent.as_deref() == Some(thread) && !t.archived;
+        let mut all: Vec<Thread> = self.snapshot.threads.iter().filter(of).cloned().collect();
+        all.sort_by(|a, b| b.created.cmp(&a.created).then(a.id.cmp(&b.id)));
+        all
+    }
+
+    fn queue(&mut self, job: Job) {
+        self.jobs.truncate(JOBS);
+        self.jobs.push_front(job);
+    }
+
+    fn waits(&self, thread: &str) -> bool {
+        let asks = |t: &Thread| t.task && t.status == crate::Status::Approval && t.parent.as_deref() == Some(thread);
+        self.snapshot.threads.iter().any(asks)
+    }
+
+    /// The threads that match `query`, in `project` when one is given, sorted into the sidebar's sections.
+    #[must_use]
+    pub fn sections(&self, query: &str, project: Option<&str>) -> Sections {
+        let query = query.trim().to_lowercase();
+        let hit = |t: &&Thread| {
+            let named = self
+                .project_of(t)
+                .is_some_and(|p| p.name.to_lowercase().contains(&query));
+            let branch = t.branch.as_ref().is_some_and(|b| b.to_lowercase().contains(&query));
+            !t.archived
+                && t.parent.is_none()
+                && (project.is_none() || t.project.as_deref() == project)
+                && (query.is_empty() || t.title.to_lowercase().contains(&query) || named || branch)
+        };
+        let mut all: Vec<&Thread> = self.snapshot.threads.iter().filter(hit).collect();
+        all.sort_by(|a, b| {
+            b.pinned
+                .cmp(&a.pinned)
+                .then(b.updated.cmp(&a.updated))
+                .then(a.id.cmp(&b.id))
+        });
+        let mut out = Sections::default();
+        for thread in all {
+            let mut thread = thread.clone();
+            if self.waits(&thread.id) {
+                thread.status = crate::Status::Approval;
+            }
+            let held = thread.status == crate::Status::Approval;
+            let list = if thread.snoozed.is_some() && !held {
+                &mut out.snoozed
+            } else if thread.status.busy() && !held {
+                &mut out.working
+            } else if thread.settled && !held {
+                &mut out.settled
+            } else {
+                &mut out.open
+            };
+            list.push(thread);
+        }
+        out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Status;
+
+    fn thread(id: &str, status: Status, updated: u64) -> Thread {
+        Thread {
+            id: id.into(),
+            title: id.into(),
+            status,
+            updated,
+            ..Thread::default()
+        }
+    }
+
+    #[test]
+    fn streamed_text_lands_in_its_message_and_late_items_keep_their_place() {
+        let mut store = Store::default();
+        store.details.insert("t".into(), Detail::default());
+        let say = |id, text: &str| Item {
+            id,
+            at: 0,
+            body: Body::Assistant { text: text.into() },
+        };
+        store.apply(Event::Item {
+            thread: "t".into(),
+            item: say(3, "c"),
+        });
+        store.apply(Event::Item {
+            thread: "t".into(),
+            item: say(1, "a"),
+        });
+        store.apply(Event::Delta {
+            thread: "t".into(),
+            item: 1,
+            text: "b".into(),
+        });
+        store.apply(Event::Delta {
+            thread: "gone".into(),
+            item: 1,
+            text: "b".into(),
+        });
+        assert_eq!(store.details["t"].items, [say(1, "ab"), say(3, "c")]);
+        assert!(store.apply(Event::Resync));
+    }
+
+    #[test]
+    fn a_thread_opened_while_its_agent_talks_misses_nothing_and_repeats_nothing() {
+        let said = |text: &str| Event::Delta {
+            thread: "t".into(),
+            item: 1,
+            text: text.into(),
+        };
+        let mut store = Store::default();
+        for (n, text) in [(1, "a"), (2, "b"), (3, "c")] {
+            store.hear(n, said(text));
+        }
+        let body = Body::Assistant { text: "ab".into() };
+        store.open(Detail {
+            thread: thread("t", Status::Working, 0),
+            items: vec![Item { id: 1, at: 0, body }],
+            at: 2,
+            ..Detail::default()
+        });
+        store.hear(2, said("b"));
+        store.hear(4, said("d"));
+        let body = Body::Assistant { text: "abcd".into() };
+        assert_eq!(store.details["t"].items, [Item { id: 1, at: 0, body }]);
+    }
+
+    #[test]
+    fn sections_hold_each_thread_once_and_an_approval_stays_on_top() {
+        let mut store = Store::default();
+        store.snapshot.threads = vec![
+            thread("old", Status::Idle, 1),
+            thread("new", Status::Idle, 5),
+            thread("busy", Status::Working, 9),
+            Thread {
+                settled: true,
+                ..thread("ask", Status::Approval, 3)
+            },
+            Thread {
+                settled: true,
+                ..thread("shut", Status::Idle, 7)
+            },
+            Thread {
+                snoozed: Some(99),
+                ..thread("later", Status::Idle, 8)
+            },
+            Thread {
+                archived: true,
+                ..thread("kept", Status::Idle, 8)
+            },
+            Thread {
+                parent: Some("new".into()),
+                ..thread("beside", Status::Idle, 8)
+            },
+            Thread {
+                pinned: true,
+                ..thread("pin", Status::Idle, 0)
+            },
+        ];
+        let s = store.sections("", None);
+        let ids = |l: &[Thread]| l.iter().map(|t| t.id.clone()).collect::<Vec<_>>();
+        assert_eq!(ids(&s.open), ["pin", "new", "ask", "old"]);
+        assert_eq!(
+            (ids(&s.working), ids(&s.settled)),
+            (vec!["busy".into()], vec!["shut".into()])
+        );
+        assert_eq!(ids(&s.snoozed), ["later"]);
+        assert_eq!(ids(&store.asides("new")), ["beside"]);
+        assert_eq!(ids(&store.sections("NE", None).open), ["new"]);
+    }
+}

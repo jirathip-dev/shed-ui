@@ -1,0 +1,61 @@
+[graph]
+targets = ["aarch64-apple-darwin", "aarch64-apple-ios", "aarch64-apple-ios-sim"]
+
+[advisories]
+yanked = "deny"
+
+[licenses]
+allow = [
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "BSL-1.0",
+    "MIT",
+    "Unicode-3.0",
+    "Zlib",
+]
+exceptions = [
+    { allow = ["MPL-2.0"], crate = "cbindgen" },
+    { allow = ["MPL-2.0"], crate = "option-ext" },
+    { allow = ["MPL-2.0"], crate = "uniffi" },
+    { allow = ["MPL-2.0"], crate = "uniffi_bindgen" },
+    { allow = ["MPL-2.0"], crate = "uniffi_core" },
+    { allow = ["MPL-2.0"], crate = "uniffi_internal_macros" },
+    { allow = ["MPL-2.0"], crate = "uniffi_macros" },
+    { allow = ["MPL-2.0"], crate = "uniffi_meta" },
+    { allow = ["MPL-2.0"], crate = "uniffi_parse_rs" },
+    { allow = ["MPL-2.0"], crate = "uniffi_pipeline" },
+    { allow = ["MPL-2.0"], crate = "uniffi_udl" },
+]
+
+[bans]
+multiple-versions = "deny"
+wildcards = "deny"
+allow-wildcard-paths = true
+skip = [
+    { crate = "convert_case@0.10.0", reason = "derive_more inside gpui pulls convert_case 0.10 while uniffi pulls 0.11" },
+    { crate = "getrandom@0.3.4", reason = "rand 0.9 inside gpui pulls getrandom 0.3 while newer crates pull 0.4" },
+    { crate = "hashbrown@0.16.1", reason = "accesskit inside gpui pulls hashbrown 0.16 while indexmap pulls 0.17" },
+    { crate = "heck@0.4.1", reason = "cbindgen in the gpui_platform_apple build pulls heck 0.4 while uniffi pulls 0.5" },
+    { crate = "miniz_oxide@0.8.9", reason = "png inside gpui pulls miniz_oxide 0.8 while flate2 pulls 0.9" },
+    { crate = "objc2@0.5.3", reason = "accesskit_macos pulls objc2 0.5 while gpui_platform_macos pulls 0.6" },
+    { crate = "objc2-app-kit@0.2.2", reason = "paired with objc2 0.5" },
+    { crate = "objc2-foundation@0.2.2", reason = "paired with objc2 0.5" },
+    { crate = "pollster@0.2.5", reason = "postage inside gpui pulls pollster 0.2 while gpui pulls 0.4" },
+    { crate = "quick-error@1.2.3", reason = "rusty-fork in gpui's tests pulls quick-error 1 while image pulls 2" },
+    { crate = "rand@0.9.5", reason = "gpui pulls rand 0.9 while the service pulls 0.10" },
+    { crate = "rand_core@0.9.5", reason = "paired with rand 0.9" },
+    { crate = "serde_spanned@0.6.9", reason = "cbindgen pulls toml 0.8 while uniffi pulls 1" },
+    { crate = "spin@0.9.9", reason = "flume inside gpui_scheduler pulls spin 0.9 while gpui pulls 0.10" },
+    { crate = "syn@2.0.119", reason = "procedural macros are split between syn 2 and syn 3" },
+    { crate = "thiserror@1.0.69", reason = "postage inside gpui pulls thiserror 1 while the rest pull 2" },
+    { crate = "thiserror-impl@1.0.69", reason = "paired with thiserror 1" },
+    { crate = "toml@0.8.23", reason = "cbindgen in the gpui_platform_apple build pulls toml 0.8 while uniffi pulls 1" },
+    { crate = "toml_datetime@0.6.11", reason = "paired with toml 0.8" },
+    { crate = "winnow@0.7.15", reason = "paired with toml 0.8" },
+]
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"

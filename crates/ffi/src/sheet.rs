@@ -1,0 +1,109 @@
+use shed_ui_core::page::{self, Page};
+use shed_ui_core::{Action, Bar, Glyph, Tab, Tag, Tone};
+
+/// A page of the service, under names Swift can tell from a message's blocks and a thread's rows.
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct Sheet {
+    pub title: String,
+    pub about: String,
+    pub tabs: Vec<Tab>,
+    pub actions: Vec<Action>,
+    pub parts: Vec<Part>,
+    pub refresh: u32,
+}
+
+/// One part of a [`Sheet`].
+#[derive(Debug, Clone, uniffi::Enum)]
+pub enum Part {
+    Section { title: String, about: String },
+    Fact { fact: Fact },
+    Markdown { text: String },
+    Code { text: String },
+    Bars { title: String, bars: Vec<Bar> },
+    Diff { text: String },
+    Empty { text: String },
+}
+
+/// A line that says something and may lead somewhere.
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct Fact {
+    pub glyph: Glyph,
+    pub tone: Tone,
+    pub title: String,
+    pub about: String,
+    pub side: String,
+    pub tags: Vec<Tag>,
+    pub place: Option<String>,
+    pub thread: Option<String>,
+    pub link: Option<String>,
+    pub meter: Option<u32>,
+    pub actions: Vec<Action>,
+}
+
+/// A page the menus offer.
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct Stop {
+    pub group: String,
+    pub name: String,
+    pub glyph: Glyph,
+    pub place: String,
+}
+
+impl From<page::Row> for Fact {
+    fn from(row: page::Row) -> Self {
+        Self {
+            glyph: row.glyph,
+            tone: row.tone,
+            title: row.title,
+            about: row.about,
+            side: row.side,
+            tags: row.tags,
+            place: row.place,
+            thread: row.thread,
+            link: row.link,
+            meter: row.meter,
+            actions: row.actions,
+        }
+    }
+}
+
+impl From<page::Block> for Part {
+    fn from(block: page::Block) -> Self {
+        match block {
+            page::Block::Section { title, about } => Self::Section { title, about },
+            page::Block::Row(row) => Self::Fact { fact: row.into() },
+            page::Block::Markdown { text } => Self::Markdown { text },
+            page::Block::Code { text } => Self::Code { text },
+            page::Block::Bars { title, bars } => Self::Bars { title, bars },
+            page::Block::Diff { text } => Self::Diff { text },
+            page::Block::Empty { text } => Self::Empty { text },
+        }
+    }
+}
+
+impl From<Page> for Sheet {
+    fn from(page: Page) -> Self {
+        Self {
+            title: page.title,
+            about: page.about,
+            tabs: page.tabs,
+            actions: page.actions,
+            parts: page.blocks.into_iter().map(Part::from).collect(),
+            refresh: page.refresh,
+        }
+    }
+}
+
+/// The pages beside the threads, or the settings the service holds, in menu order.
+#[uniffi::export]
+#[must_use]
+pub fn stops(settings: bool) -> Vec<Stop> {
+    let all: &[page::Stop] = if settings { &page::SETTINGS } else { &page::MAIN };
+    let stop = |s: &page::Stop| Stop {
+        group: s.group.to_owned(),
+        name: s.name.to_owned(),
+        glyph: s.glyph,
+        place: s.place.to_owned(),
+    };
+    all.iter().map(stop).collect()
+}

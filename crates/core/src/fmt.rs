@@ -1,0 +1,206 @@
+/// A short age such as `now`, `7m`, `2h` or `3d`.
+#[must_use]
+pub fn ago(now: u64, then: u64) -> String {
+    let secs = now.saturating_sub(then);
+    match secs {
+        0..60 => "now".to_owned(),
+        60..3_600 => format!("{}m", secs / 60),
+        3_600..86_400 => format!("{}h", secs / 3_600),
+        86_400..604_800 => format!("{}d", secs / 86_400),
+        _ => format!("{}w", secs / 604_800),
+    }
+}
+
+/// An age inside a sentence, such as `just now` or `7m ago`.
+#[must_use]
+pub fn since(now: u64, then: u64) -> String {
+    match ago(now, then).as_str() {
+        "now" => "just now".to_owned(),
+        age => format!("{age} ago"),
+    }
+}
+
+/// A running time such as `20s`, `2m 14s` or `1h 3m`.
+#[must_use]
+pub fn duration(secs: u64) -> String {
+    match secs {
+        0..60 => format!("{secs}s"),
+        60..3_600 => format!("{}m {}s", secs / 60, secs % 60),
+        _ => format!("{}h {}m", secs / 3_600, secs % 3_600 / 60),
+    }
+}
+
+/// A large number such as `950`, `12.3k` or `4.0M`.
+#[must_use]
+pub fn count(n: u64) -> String {
+    let short = |unit: u64, name: &str| {
+        let tenths = n / (unit / 10);
+        format!("{}.{}{name}", tenths / 10, tenths % 10)
+    };
+    match n {
+        0..1_000 => n.to_string(),
+        1_000..1_000_000 => short(1_000, "k"),
+        1_000_000..1_000_000_000 => short(1_000_000, "M"),
+        _ => short(1_000_000_000, "B"),
+    }
+}
+
+/// A size such as `512 KB` or `1.4 GB`.
+#[must_use]
+pub fn size(bytes: u64) -> String {
+    match bytes {
+        0..1_000_000 => format!("{} KB", bytes.div_ceil(1_000)),
+        1_000_000..1_000_000_000 => format!("{} MB", bytes / 1_000_000),
+        _ => format!("{}.{} GB", bytes / 1_000_000_000, bytes / 100_000_000 % 10),
+    }
+}
+
+/// The file name in what an upload answered.
+#[must_use]
+pub fn upload_name(upload: &str) -> &str {
+    upload.rsplit('/').next().unwrap_or(upload)
+}
+
+/// Whether a file name has one of these endings.
+#[must_use]
+pub fn ends_in(name: &str, kinds: &[&str]) -> bool {
+    let kind = name.rsplit_once('.').map_or("", |(_, kind)| kind);
+    kinds.contains(&kind.to_lowercase().as_str())
+}
+
+/// Whether a file is shown as a picture.
+#[must_use]
+pub fn is_picture(name: &str) -> bool {
+    ends_in(name, &["png", "jpg", "jpeg", "gif", "webp", "bmp", "svg"])
+}
+
+/// Whether a file is shown as a written document.
+#[must_use]
+pub fn is_prose(name: &str) -> bool {
+    ends_in(name, &["md", "markdown", "mdx"])
+}
+
+/// The two letters a project's badge shows.
+#[must_use]
+pub fn monogram(name: &str) -> String {
+    let mut words = name.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty());
+    let first = words.next().unwrap_or("?");
+    let letters: String = match words.next() {
+        Some(second) => first.chars().take(1).chain(second.chars().take(1)).collect(),
+        None => first.chars().take(2).collect(),
+    };
+    letters.to_uppercase()
+}
+
+/// A steady number for `name` below `count`, used to pick its colour.
+#[must_use]
+pub fn tint(name: &str, count: u32) -> u32 {
+    let sum = name.bytes().fold(5_381_u32, |h, b| h.wrapping_mul(33) ^ u32::from(b));
+    sum.checked_rem(count).unwrap_or(0)
+}
+
+/// An agent's short name, from the id shed gives it.
+#[must_use]
+pub fn agent_name(id: &str) -> String {
+    let name = id.trim_end_matches("-acp");
+    let mut chars = name.chars();
+    chars.next().map_or_default(|c| c.to_uppercase().chain(chars).collect())
+}
+
+/// A thread's title until it is renamed: the first line of its first prompt.
+#[must_use]
+pub fn title_from(prompt: &str) -> String {
+    let prompt: String = crate::mention::said(prompt).into_iter().map(|s| s.text).collect();
+    let line = prompt
+        .lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty())
+        .unwrap_or("New thread");
+    if line.chars().count() <= 60 {
+        return line.to_owned();
+    }
+    let cut: String = line.chars().take(59).collect();
+    let end = cut.rfind(' ').filter(|&i| i > 30).unwrap_or(cut.len());
+    format!("{}…", cut.get(..end).unwrap_or(&cut))
+}
+
+/// A branch-safe form of `text`.
+#[must_use]
+pub fn slug(text: &str) -> String {
+    let mut out = String::new();
+    for c in text.chars() {
+        if out.len() >= 40 {
+            break;
+        }
+        if c.is_ascii_alphanumeric() {
+            out.push(c.to_ascii_lowercase());
+        } else if !out.is_empty() && !out.ends_with('-') {
+            out.push('-');
+        }
+    }
+    let out = out.trim_end_matches('-');
+    if out.is_empty() {
+        "thread".to_owned()
+    } else {
+        out.to_owned()
+    }
+}
+
+/// Text as a quote that an answer can follow.
+#[must_use]
+pub fn quoted(text: &str) -> String {
+    let lines: Vec<String> = text
+        .trim()
+        .lines()
+        .map(|l| format!("> {l}").trim_end().to_owned())
+        .collect();
+    format!("{}\n\n", lines.join("\n"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_file_is_known_by_its_ending() {
+        assert!(is_picture("a/Shot.PNG") && !is_picture("notes.txt") && !is_picture("png"));
+        assert!(is_prose("README.md") && !is_prose("md"));
+    }
+
+    #[test]
+    fn ages_and_durations_are_short() {
+        assert_eq!(ago(100, 90), "now");
+        assert_eq!(ago(10_000, 2_800), "2h");
+        assert_eq!(ago(5, 90), "now");
+        assert_eq!(duration(134), "2m 14s");
+        assert_eq!(duration(3_780), "1h 3m");
+        assert_eq!([count(950), count(12_345), count(4_000_000)], ["950", "12.3k", "4.0M"]);
+        assert_eq!(
+            [size(1), size(5_300_000), size(1_450_000_000)],
+            ["1 KB", "5 MB", "1.4 GB"]
+        );
+    }
+
+    #[test]
+    fn names_become_badges_titles_and_branches() {
+        assert_eq!(monogram("harbor-api"), "HA");
+        assert_eq!(monogram("dotfiles"), "DO");
+        assert_eq!(monogram(""), "?");
+        assert_eq!(slug("Fix the *cart* total!"), "fix-the-cart-total");
+        assert_eq!(slug("แก้ไข"), "thread");
+        assert_eq!(title_from("\n  hello \nmore"), "hello");
+        assert!(title_from(&"word ".repeat(40)).chars().count() <= 60);
+    }
+
+    #[test]
+    fn agents_read_as_names() {
+        assert_eq!(agent_name("claude-acp"), "Claude");
+        assert_eq!(agent_name("copilot-365"), "Copilot-365");
+        assert_eq!(agent_name(""), "");
+    }
+
+    #[test]
+    fn a_quote_marks_every_line() {
+        assert_eq!(quoted("one\n\ntwo\n"), "> one\n>\n> two\n\n");
+    }
+}

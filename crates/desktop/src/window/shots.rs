@@ -1,0 +1,141 @@
+use std::time::Duration;
+
+use gpui::{
+    Context, Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput,
+    ScrollDelta, ScrollEvent, Window, point, px, size,
+};
+use shed_ui_kit::{Appearance, Theme};
+
+use super::workspace::Workspace;
+use crate::base::here::News;
+use crate::base::part::Asks;
+
+fn number(word: Option<&str>) -> f32 {
+    word.and_then(|w| w.parse().ok()).unwrap_or_default()
+}
+
+fn mouse(press: bool, mut words: std::str::SplitWhitespace<'_>, window: &mut Window, cx: &mut gpui::App) {
+    let position = point(px(number(words.next())), px(number(words.next())));
+    let button = MouseButton::Left;
+    let click_count = words.next().and_then(|w| w.parse().ok()).unwrap_or(1);
+    let events = if press {
+        let down = MouseDownEvent {
+            button,
+            position,
+            click_count,
+            ..MouseDownEvent::default()
+        };
+        let up = MouseUpEvent {
+            button,
+            position,
+            click_count,
+            ..MouseUpEvent::default()
+        };
+        vec![PlatformInput::MouseDown(down), PlatformInput::MouseUp(up)]
+    } else {
+        vec![PlatformInput::MouseMove(MouseMoveEvent {
+            position,
+            ..MouseMoveEvent::default()
+        })]
+    };
+    for event in events {
+        window.dispatch_event(event, cx);
+    }
+}
+
+fn write(text: &str, window: &mut Window, cx: &mut gpui::App) {
+    for c in text.chars() {
+        let key = if c == ' ' {
+            "space".to_owned()
+        } else {
+            c.to_lowercase().to_string()
+        };
+        let stroke = Keystroke {
+            modifiers: Modifiers::default(),
+            key,
+            key_char: Some(c.to_string()),
+        };
+        window.dispatch_keystroke(stroke, cx);
+    }
+}
+
+fn play(step: &'static str, window: &mut Window, cx: &mut gpui::App) {
+    let (verb, rest) = step.split_once(' ').unwrap_or((step, ""));
+    let mut words = rest.split_whitespace();
+    match verb {
+        "key" => {
+            if let Ok(key) = Keystroke::parse(rest) {
+                window.dispatch_keystroke(key, cx);
+            }
+        }
+        "type" => write(rest, window, cx),
+        "click" | "move" => mouse(verb == "click", words, window, cx),
+        "scroll" => {
+            let position = point(px(number(words.next())), px(number(words.next())));
+            let delta = ScrollDelta::Pixels(point(px(0.), px(number(words.next()))));
+            let event = ScrollEvent {
+                position,
+                delta,
+                ..ScrollEvent::default()
+            };
+            window.dispatch_event(PlatformInput::Scroll(event), cx);
+        }
+        "go" => {
+            if let Some(this) = window.root::<Workspace>().flatten() {
+                this.update(cx, |this, cx| this.go(rest, cx));
+            }
+        }
+        "attach" => {
+            if let Some(this) = window.root::<Workspace>().flatten() {
+                this.update(cx, |this, cx| this.spread(&News::Attach(vec![rest.into()]), window, cx));
+            }
+        }
+        "draw" => {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        }
+        "size" => window.resize(size(px(number(words.next())), px(number(words.next())))),
+        "look" => {
+            let look = if rest == "light" {
+                Appearance::Light
+            } else {
+                Appearance::Dark
+            };
+            Theme::apply(look, window.appearance(), cx);
+        }
+        "save" => match window.render_to_image().map(|image| image.save(rest)) {
+            Ok(Ok(())) => {}
+            other => drop(std::fs::write(format!("{rest}.txt"), format!("{other:?}"))),
+        },
+        "quit" => cx.quit(),
+        _ => {}
+    }
+}
+
+pub fn run(window: &Window, cx: &Context<Workspace>) {
+    let Some(file) = std::env::var_os("SHED_UI_SHOTS") else {
+        return;
+    };
+    let script = std::fs::read_to_string(file).unwrap_or_default();
+    window
+        .spawn(cx, async move |cx| {
+            let steps = script.leak().lines().map(str::trim).filter(|s| !s.is_empty());
+            let steps = steps.flat_map(|s| {
+                let drawn: &[&'static str] = if ["save ", "click ", "move ", "scroll "].iter().any(|v| s.starts_with(v))
+                {
+                    &["draw", "wait 250", "draw", "wait 50"]
+                } else {
+                    &[]
+                };
+                drawn.iter().copied().chain([s])
+            });
+            for step in steps {
+                let pause = step.strip_prefix("wait ").and_then(|ms| ms.parse().ok()).unwrap_or(120);
+                if !step.starts_with("wait ") {
+                    cx.update(|window, cx| play(step, window, cx)).ok();
+                }
+                cx.background_executor().timer(Duration::from_millis(pause)).await;
+            }
+        })
+        .detach();
+}

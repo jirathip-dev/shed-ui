@@ -1,0 +1,68 @@
+import BackgroundTasks
+import ShedFFI
+import UIKit
+import UserNotifications
+
+final class Alerts: NSObject, UNUserNotificationCenterDelegate {
+    static let shared = Alerts()
+    static let look = "dev.shed.ui.look"
+    var open: (String) -> Void = { _ in }
+
+    static var done: Bool { UserDefaults.standard.bool(forKey: "tellDone") }
+    static var asks: Bool { UserDefaults.standard.bool(forKey: "tellAsks") }
+
+    func start() {
+        UNUserNotificationCenter.current().delegate = self
+    }
+
+    static func allow() async -> Bool {
+        (try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge])) ?? false
+    }
+
+    static func plan() {
+        guard done || asks else { return }
+        let ask = BGAppRefreshTaskRequest(identifier: look)
+        ask.earliestBeginDate = .now.addingTimeInterval(15 * 60)
+        try? BGTaskScheduler.shared.submit(ask)
+    }
+
+    static func remember(_ threads: [Thread]) {
+        let known = Dictionary(threads.map { ($0.id, code($0.status)) }) { $1 }
+        UserDefaults.standard.set(known, forKey: "statuses")
+    }
+
+    static func tell(_ threads: [Thread], except shown: String?) {
+        let known = UserDefaults.standard.dictionary(forKey: "statuses") as? [String: Int] ?? [:]
+        for thread in threads where thread.id != shown {
+            guard let was = known[thread.id].flatMap(status), let text = news(thread: thread, was: was) else { continue }
+            guard thread.status == .approval ? asks : done else { continue }
+            let content = UNMutableNotificationContent()
+            (content.title, content.body, content.sound) = (thread.title, text, .default)
+            (content.threadIdentifier, content.userInfo) = (thread.id, ["thread": thread.id])
+            UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: thread.id, content: content, trigger: nil))
+        }
+        remember(threads)
+    }
+
+    private static let statuses: [Status] = [.idle, .starting, .working, .approval, .failed]
+
+    private static func code(_ status: Status) -> Int {
+        statuses.firstIndex(of: status) ?? 0
+    }
+
+    private static func status(_ code: Int) -> Status? {
+        statuses.indices.contains(code) ? statuses[code] : nil
+    }
+
+    nonisolated func userNotificationCenter(
+        _: UNUserNotificationCenter, willPresent _: UNNotification
+    ) async -> UNNotificationPresentationOptions {
+        [.banner, .sound]
+    }
+
+    nonisolated func userNotificationCenter(_: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {
+        if let thread = response.notification.request.content.userInfo["thread"] as? String {
+            await MainActor.run { open(thread) }
+        }
+    }
+}

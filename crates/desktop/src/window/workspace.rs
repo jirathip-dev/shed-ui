@@ -1,0 +1,328 @@
+use std::rc::Rc;
+use std::sync::Arc;
+use std::time::Duration;
+
+use gpui::prelude::*;
+use gpui::{Context, Entity, FocusHandle, Focusable, Subscription, Window};
+use shed_ui_client::{Link, Session};
+use shed_ui_core::{GitCall, Reply, Status, ThreadCall};
+use shed_ui_kit::Theme;
+
+use crate::base::here::{Dialog, Here, News, Open, Synced, View, Wish, fresh};
+use crate::base::part::Asks;
+use crate::base::service;
+use crate::base::stops::inside;
+use crate::base::text::lead;
+use crate::features::FEATURES;
+
+pub struct Notice {
+    pub id: u64,
+    pub text: String,
+    pub bad: bool,
+}
+
+/// The window: it connects, decides what is shown and passes news on to the features.
+pub struct Workspace {
+    pub here: Entity<Here>,
+    pub trouble: Option<String>,
+    pub dialog: Option<Dialog>,
+    pub notices: Vec<Notice>,
+    pub focus: FocusHandle,
+    _held: Vec<Subscription>,
+}
+
+impl Asks for Workspace {
+    fn here(&self) -> &Entity<Here> {
+        &self.here
+    }
+}
+
+impl Focusable for Workspace {
+    fn focus_handle(&self, _: &gpui::App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl Workspace {
+    fn watch(here: &Entity<Here>, window: &mut Window, cx: &mut Context<Self>) -> Vec<Subscription> {
+        vec![
+            cx.subscribe_in(here, window, |this, _, wish, window, cx| this.grant(wish, window, cx)),
+            cx.on_focus_lost(window, Self::focus_again),
+            cx.observe_window_appearance(window, |this, window, cx| {
+                Theme::apply(this.here.read(cx).prefs.appearance(), window.appearance(), cx);
+            }),
+            cx.observe_window_activation(window, |this, window, cx| {
+                if window.is_window_active() {
+                    this.seen(window, cx);
+                    this.read_git(window, cx);
+                    this.spread(&News::Active, window, cx);
+                }
+            }),
+        ]
+    }
+
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let here = cx.new(|_| Here::new(FEATURES));
+        lead(&here, cx);
+        Theme::apply(here.read(cx).prefs.appearance(), window.appearance(), cx);
+        let parts: Vec<_> = FEATURES.iter().map(|f| (f.open)(&here, window, cx)).collect();
+        here.update(cx, |here, _| here.parts = parts.into());
+        let held = Self::watch(&here, window, cx);
+        let mut this = Self {
+            here,
+            trouble: None,
+            dialog: None,
+            notices: Vec::new(),
+            focus: cx.focus_handle(),
+            _held: held,
+        };
+        this.connect(window, cx);
+        this.spread(&News::Prompt, window, cx);
+        #[cfg(feature = "shots")]
+        super::shots::run(window, cx);
+        this
+    }
+
+    pub fn connect(&mut self, window: &Window, cx: &mut Context<Self>) {
+        self.trouble = None;
+        let notify = Arc::new(tokio::sync::Notify::new());
+        let wake = Arc::clone(&notify);
+        let opening = cx.background_executor().spawn(async move {
+            let token = service::ensure()?;
+            let session = Session::open(&service::url(), &token, move || wake.notify_one());
+            session.map(Arc::new).map_err(|e| e.to_string())
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let opened = opening.await;
+            let online = this.update_in(cx, |this, _, cx| {
+                cx.notify();
+                match opened {
+                    Ok(session) => {
+                        this.here.update(cx, |here, _| here.session = Some(session));
+                        true
+                    }
+                    Err(why) => {
+                        this.trouble = Some(why);
+                        false
+                    }
+                }
+            });
+            if !matches!(online, Ok(true)) {
+                return;
+            }
+            loop {
+                notify.notified().await;
+                if this.update_in(cx, Self::sync).is_err() {
+                    return;
+                }
+                cx.background_executor().timer(Duration::from_millis(30)).await;
+            }
+        })
+        .detach();
+    }
+
+    fn sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let status = |here: &Here| here.open.as_ref().map(|o| o.thread.status);
+        let was = status(self.here.read(cx));
+        let Some(synced) = self.here.update(cx, |here, _| take(here)) else {
+            return;
+        };
+        self.spread(&News::Synced(Rc::new(synced)), window, cx);
+        let here = self.here.read(cx);
+        let (now, tab) = (status(here), here.tab);
+        if was.is_some_and(Status::busy) && now.is_some_and(|s| !s.busy()) {
+            self.read_git(window, cx);
+            self.again(tab, window, cx);
+        }
+        if window.is_window_active() {
+            self.seen(window, cx);
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn spread(&self, news: &News, window: &mut Window, cx: &mut Context<Self>) {
+        let parts = Rc::clone(&self.here.read(cx).parts);
+        for part in parts.iter() {
+            part.hear(news, window, cx);
+        }
+    }
+
+    fn grant(&mut self, wish: &Wish, window: &mut Window, cx: &mut Context<Self>) {
+        match wish {
+            Wish::Show(view) => self.enter(view.clone(), window, cx),
+            Wish::Notice(text, bad) => self.say(text.clone(), *bad, cx),
+            Wish::Open(dialog) => self.cover(dialog.clone(), window, cx),
+            Wish::Dismiss => {
+                self.uncover(window, cx);
+            }
+            Wish::Panel(id) => self.toggle(id, window, cx),
+            Wish::Git => self.read_git(window, cx),
+            Wish::Again => self.again(self.here.read(cx).tab, window, cx),
+            Wish::Tell(news) => self.spread(news, window, cx),
+        }
+    }
+
+    fn again(&self, tab: Option<&'static str>, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(tab) = tab {
+            self.spread(&News::Stale(tab), window, cx);
+        }
+    }
+
+    fn cover(&mut self, dialog: Dialog, window: &mut Window, cx: &mut Context<Self>) {
+        self.no_menu(cx);
+        window.focus(dialog.focus.as_ref().unwrap_or(&self.focus), cx);
+        self.dialog = Some(dialog);
+        cx.notify();
+    }
+
+    fn focus_again(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.on_page(cx) {
+            window.focus(&self.focus, cx);
+        } else {
+            self.spread(&News::Prompt, window, cx);
+        }
+    }
+
+    fn uncover(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let open = self.dialog.take().is_some() || self.here.update(cx, |here, _| here.no_menu());
+        if open {
+            self.focus_again(window, cx);
+            cx.notify();
+        }
+        open
+    }
+
+    pub(crate) fn dismiss(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.uncover(window, cx) && self.on_page(cx) {
+            self.leave_page(cx);
+        }
+    }
+
+    pub(crate) fn leave_page(&self, cx: &mut Context<Self>) {
+        let here = self.here.read(cx);
+        if let Some(back) = here.page.as_ref().and_then(|(_, back)| back.clone()) {
+            self.go(back, cx);
+        } else if here.page_place().is_some_and(inside) {
+            let before = here.before.clone();
+            self.show(before, cx);
+        }
+    }
+
+    fn say(&mut self, text: String, bad: bool, cx: &mut Context<Self>) {
+        let id = fresh();
+        self.notices.retain(|n| n.text != text);
+        self.notices.push(Notice { id, text, bad });
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_secs(if bad { 9 } else { 4 }))
+                .await;
+            this.update(cx, |this, cx| {
+                this.notices.retain(|n| n.id != id);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn enter(&mut self, view: View, window: &mut Window, cx: &mut Context<Self>) {
+        self.no_menu(cx);
+        self.dialog = None;
+        cx.notify();
+        let here = self.here.read(cx);
+        if view == here.view && here.open.is_some() {
+            self.spread(&News::Prompt, window, cx);
+            return;
+        }
+        self.spread(&News::Leaving, window, cx);
+        self.here.update(cx, |here, _| here.enter(view));
+        self.spread(&News::Entered, window, cx);
+        self.focus_again(window, cx);
+        if let Some(thread) = self.thread_id(cx) {
+            self.ask(ThreadCall::Open { thread }, window, cx, |this, _, window, cx| {
+                this.read_git(window, cx);
+                this.shown(window, cx);
+            });
+        }
+    }
+
+    fn shown(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(tab) = self.here.read(cx).tab {
+            self.spread(&News::Shown(tab), window, cx);
+        }
+    }
+
+    fn seen(&self, window: &Window, cx: &mut Context<Self>) {
+        let unread = self.here.update(cx, |here, _| {
+            let open = here.open.as_mut().filter(|o| o.thread.unread)?;
+            open.thread.unread = false;
+            Some(open.thread.id.clone())
+        });
+        if let Some(thread) = unread {
+            self.tell(ThreadCall::Seen { thread }, window, cx);
+        }
+    }
+
+    fn read_git(&self, window: &Window, cx: &Context<Self>) {
+        let Some(thread) = self.thread_id(cx) else { return };
+        let asked = thread.clone();
+        self.ask_or(
+            GitCall::Status { thread },
+            window,
+            cx,
+            move |this, reply, _, cx| {
+                if let Reply::Git { git } = reply
+                    && this.thread_id(cx).as_ref() == Some(&asked)
+                {
+                    this.here.update(cx, |here, _| here.git = Some(git));
+                }
+            },
+            |_, _, _, _| (),
+        );
+    }
+
+    pub fn toggle(&self, id: &'static str, window: &mut Window, cx: &mut Context<Self>) {
+        let here = self.here.read(cx);
+        let panel = FEATURES.iter().filter_map(|f| f.panel).find(|p| p.id == id);
+        if panel.is_none_or(|p| p.needs_thread) && here.thread_id().is_none() {
+            return;
+        }
+        let tab = (here.tab != Some(id)).then_some(id);
+        self.here.update(cx, |here, _| here.tab = tab);
+        if let Some(tab) = tab {
+            self.shown(window, cx);
+            self.spread(&News::Opened(tab), window, cx);
+        } else {
+            self.spread(&News::Prompt, window, cx);
+        }
+        cx.notify();
+    }
+}
+
+fn take(here: &mut Here) -> Option<Synced> {
+    let session = here.session.clone()?;
+    let link = session.link();
+    let relinked = link != here.link;
+    here.link = link;
+    let store = session.store();
+    let changed = here.snap != store.snapshot;
+    let before = changed.then(|| std::mem::replace(&mut here.snap, store.snapshot.clone()));
+    if let View::Thread(id) = &here.view {
+        if here.link == Link::Online && store.thread(id).is_none() {
+            here.view = View::Draft(None);
+            here.open = None;
+        } else if let Some(d) = store.details.get(id) {
+            here.open = Some(Open {
+                thread: d.thread.clone(),
+                approval: d.approval.clone(),
+                modes: d.modes.clone(),
+                mode: d.mode.clone(),
+                commands: d.commands.clone(),
+                terminals: d.terminals.clone(),
+                queued: d.queued.clone(),
+            });
+        }
+    }
+    Some(Synced { before, relinked })
+}

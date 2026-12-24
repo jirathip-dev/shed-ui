@@ -1,0 +1,104 @@
+use std::path::{Path, PathBuf};
+
+use shed_ui_core::{Event, Project, ProjectCall, Reply};
+
+use crate::hub::{Hub, Live};
+use crate::{Error, fail, now};
+use shed_ui_forge::git;
+
+pub fn expand(path: &str) -> PathBuf {
+    let home = std::env::var("HOME").unwrap_or_default();
+    match path.trim().strip_prefix('~') {
+        Some(rest) => PathBuf::from(format!("{home}{rest}")),
+        None => PathBuf::from(path.trim()),
+    }
+}
+
+impl Hub {
+    pub(super) fn project_call(&self, call: ProjectCall) -> Result<Reply, Error> {
+        match call {
+            ProjectCall::Add { path } => self.add_project(&expand(&path)),
+            ProjectCall::Clone { url, parent } => self.add_project(&git::clone(&url, &expand(&parent))?),
+            ProjectCall::Rename { project, name } => self.rename_project(&project, &name),
+            ProjectCall::Remove { project } => self.remove_project(&project),
+        }
+    }
+
+    pub fn add_project(&self, path: &Path) -> Result<Reply, Error> {
+        let Ok(path) = path.canonicalize() else {
+            return fail(format!("{} does not exist", path.display()));
+        };
+        if !path.is_dir() {
+            return fail(format!("{} is not a folder", path.display()));
+        }
+        let text = path.display().to_string();
+        let mut world = self.world();
+        if let Some(project) = world.projects.iter().find(|p| p.path == text) {
+            return Ok(Reply::Project {
+                project: project.clone(),
+            });
+        }
+        let name = path
+            .file_name()
+            .map_or_else(|| text.clone(), |n| n.to_string_lossy().into_owned());
+        let project = Project {
+            id: crate::auth::new_id()?,
+            name,
+            path: text,
+            created: now(),
+            ..Project::default()
+        };
+        world.db.save_project(&project)?;
+        world.projects.push(project.clone());
+        self.emit(Event::Project {
+            project: project.clone(),
+        });
+        let emit = |e| self.emit(e);
+        let loose: Vec<String> = world
+            .threads
+            .iter()
+            .filter(|(_, l)| l.record.thread.project.is_none() && Path::new(&l.record.thread.cwd).starts_with(&path))
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in loose {
+            world.edit(&id, &emit, |r| r.thread.project = Some(project.id.clone()))?;
+        }
+        Ok(Reply::Project { project })
+    }
+
+    pub fn rename_project(&self, id: &str, name: &str) -> Result<Reply, Error> {
+        let mut world = self.world();
+        let Some(project) = world.projects.iter_mut().find(|p| p.id == id) else {
+            return fail("That project is gone");
+        };
+        if !name.trim().is_empty() {
+            name.trim().clone_into(&mut project.name);
+        }
+        let project = project.clone();
+        world.db.save_project(&project)?;
+        self.emit(Event::Project {
+            project: project.clone(),
+        });
+        Ok(Reply::Project { project })
+    }
+
+    pub fn remove_project(&self, id: &str) -> Result<Reply, Error> {
+        let mut world = self.world();
+        world.db.remove_project(id)?;
+        world.projects.retain(|p| p.id != id);
+        let emit = |e| self.emit(e);
+        let held = |l: &&Live| l.record.thread.project.as_deref() == Some(id);
+        let threads: Vec<String> = world
+            .threads
+            .values()
+            .filter(held)
+            .map(|l| l.record.thread.id.clone())
+            .collect();
+        for thread in threads {
+            world.edit(&thread, &emit, |r| r.thread.project = None)?;
+        }
+        world.db.remove(&format!("values/{id}"))?;
+        self.emit(Event::ProjectRemoved { id: id.to_owned() });
+        Ok(Reply::Done)
+    }
+}

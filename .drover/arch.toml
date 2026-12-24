@@ -1,0 +1,84 @@
+[[layer]]
+name = "core"
+paths = ["crates/core/src/**"]
+mods = ["shed_ui_core"]
+may_use = []
+
+[[layer]]
+name = "forge"
+paths = ["crates/forge/src/**"]
+mods = ["shed_ui_forge"]
+may_use = ["core"]
+
+[[layer]]
+name = "client"
+paths = ["crates/client/src/**"]
+mods = ["shed_ui_client"]
+may_use = ["core"]
+
+[[layer]]
+name = "kit"
+paths = ["crates/kit/src/**"]
+mods = ["shed_ui_kit"]
+may_use = []
+
+[[layer]]
+name = "web"
+paths = ["crates/web/src/**"]
+mods = ["shed_ui_web"]
+may_use = []
+
+[[layer]]
+name = "service"
+paths = ["crates/service/src/**"]
+mods = ["shed_ui_service"]
+may_use = ["core", "forge"]
+
+[[layer]]
+name = "desktop-base"
+paths = ["crates/desktop/src/base/**"]
+mods = ["crate::base"]
+may_use = ["core", "client", "kit"]
+
+[[layer]]
+name = "desktop-features"
+paths = ["crates/desktop/src/features/**"]
+mods = ["crate::features"]
+may_use = ["desktop-base", "core", "client", "kit", "web"]
+
+[[layer]]
+name = "desktop-window"
+paths = ["crates/desktop/src/window/**", "crates/desktop/src/main.rs"]
+mods = ["crate::window"]
+may_use = ["desktop-features", "desktop-base", "core", "client", "kit"]
+
+[[layer]]
+name = "ffi"
+paths = ["crates/ffi/src/**"]
+may_use = ["core", "client"]
+
+[[ban]]
+pattern = "Command::new"
+paths = ["crates/core/**", "crates/client/**", "crates/kit/**", "crates/ffi/**"]
+reason = "programs run in the service, or in the desktop app's own helpers"
+
+[[ban]]
+pattern = "crate::features"
+paths = ["crates/desktop/src/features/**"]
+reason = "a feature reaches another one only through News and Wish in base/here.rs"
+
+[[ban]]
+pattern = "super::super"
+paths = ["crates/desktop/src/features/**"]
+reason = "a feature reaches another one only through News and Wish in base/here.rs"
+
+[[size]]
+paths = [
+    "crates/client/**/*.rs", "crates/core/**/*.rs", "crates/desktop/**/*.rs", "crates/ffi/**/*.rs",
+    "crates/forge/**/*.rs", "crates/kit/**/*.rs", "crates/service/**/*.rs", "crates/web/**/*.rs",
+    "apple/App/**/*.swift", "apple/Voice/**/*.swift",
+]
+max_file_lines = 600
+
+[comments]
+policy = "strict"

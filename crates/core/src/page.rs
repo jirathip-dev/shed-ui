@@ -1,0 +1,358 @@
+use serde::{Deserialize, Serialize};
+
+use crate::model::Named;
+
+/// A screen the service describes and both apps draw the same way.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Page {
+    pub place: String,
+    pub title: String,
+    pub about: String,
+    pub back: Option<String>,
+    pub tabs: Vec<Tab>,
+    pub actions: Vec<Action>,
+    pub blocks: Vec<Block>,
+    /// Seconds after which it is worth reading again; 0 when only a change matters.
+    pub refresh: u32,
+}
+
+/// A sibling of the page.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Tab {
+    pub name: String,
+    pub place: String,
+    pub on: bool,
+}
+
+/// One part of a page.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "block", rename_all = "snake_case")]
+pub enum Block {
+    Section { title: String, about: String },
+    Row(Row),
+    Markdown { text: String },
+    Code { text: String },
+    Bars { title: String, bars: Vec<Bar> },
+    Diff { text: String },
+    Empty { text: String },
+}
+
+/// One column of a bar chart.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Bar {
+    pub name: String,
+    pub value: u64,
+    pub label: String,
+}
+
+/// The meaning of a colour.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Tone {
+    #[default]
+    Plain,
+    Good,
+    Warn,
+    Bad,
+    Info,
+}
+
+/// What a row is about; each app has its own drawing.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Glyph {
+    #[default]
+    None,
+    Agent,
+    Alert,
+    Archive,
+    Branch,
+    Chart,
+    Chat,
+    Check,
+    Clock,
+    Flow,
+    Folder,
+    Gear,
+    Issue,
+    Key,
+    Machine,
+    Person,
+    Phone,
+    Pull,
+    Terminal,
+    Tree,
+}
+
+/// A small label beside a title.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Tag {
+    pub text: String,
+    pub tone: Tone,
+}
+
+/// A line that says something and may lead somewhere.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Row {
+    pub glyph: Glyph,
+    pub tone: Tone,
+    pub title: String,
+    pub about: String,
+    pub side: String,
+    pub tags: Vec<Tag>,
+    pub place: Option<String>,
+    pub thread: Option<String>,
+    pub link: Option<String>,
+    /// How full something is, in percent.
+    pub meter: Option<u32>,
+    pub actions: Vec<Action>,
+}
+
+impl Row {
+    #[must_use]
+    pub fn new(glyph: Glyph, title: impl Into<String>) -> Self {
+        Self {
+            glyph,
+            title: title.into(),
+            ..Self::default()
+        }
+    }
+
+    #[must_use]
+    pub fn about(mut self, about: impl Into<String>) -> Self {
+        self.about = about.into();
+        self
+    }
+
+    #[must_use]
+    pub fn side(mut self, side: impl Into<String>) -> Self {
+        self.side = side.into();
+        self
+    }
+
+    #[must_use]
+    pub const fn tone(mut self, tone: Tone) -> Self {
+        self.tone = tone;
+        self
+    }
+
+    #[must_use]
+    pub fn tag(mut self, text: impl Into<String>, tone: Tone) -> Self {
+        self.tags.push(Tag {
+            text: text.into(),
+            tone,
+        });
+        self
+    }
+
+    #[must_use]
+    pub fn to(mut self, place: impl Into<String>) -> Self {
+        self.place = Some(place.into());
+        self
+    }
+
+    #[must_use]
+    pub fn act(mut self, action: Action) -> Self {
+        self.actions.push(action);
+        self
+    }
+}
+
+impl From<Row> for Block {
+    fn from(row: Row) -> Self {
+        Self::Row(row)
+    }
+}
+
+/// Something a person can do on a page, after its question and its form.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Action {
+    pub name: String,
+    pub act: String,
+    pub args: Vec<Arg>,
+    pub tone: Tone,
+    pub confirm: Option<String>,
+    pub inputs: Vec<Input>,
+}
+
+impl Action {
+    #[must_use]
+    pub fn new(name: impl Into<String>, act: impl Into<String>) -> Self {
+        Self {
+            name: name.into(),
+            act: act.into(),
+            ..Self::default()
+        }
+    }
+
+    #[must_use]
+    pub fn arg(mut self, key: impl Into<String>, value: impl Into<String>) -> Self {
+        self.args.push(Arg {
+            key: key.into(),
+            value: value.into(),
+        });
+        self
+    }
+
+    #[must_use]
+    pub const fn tone(mut self, tone: Tone) -> Self {
+        self.tone = tone;
+        self
+    }
+
+    #[must_use]
+    pub fn confirm(mut self, question: impl Into<String>) -> Self {
+        self.confirm = Some(question.into());
+        self
+    }
+
+    #[must_use]
+    pub fn input(mut self, input: Input) -> Self {
+        self.inputs.push(input);
+        self
+    }
+}
+
+/// A named value of an action.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Arg {
+    pub key: String,
+    pub value: String,
+}
+
+/// How a form field is filled in.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InputKind {
+    #[default]
+    Line,
+    Text,
+    Secret,
+    Switch,
+    Choice,
+}
+
+/// One field of an action's form.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Input {
+    pub key: String,
+    pub label: String,
+    pub value: String,
+    pub hint: String,
+    pub kind: InputKind,
+    pub options: Vec<Named>,
+}
+
+impl Input {
+    #[must_use]
+    pub fn new(key: impl Into<String>, label: impl Into<String>, kind: InputKind) -> Self {
+        Self {
+            key: key.into(),
+            label: label.into(),
+            kind,
+            ..Self::default()
+        }
+    }
+
+    #[must_use]
+    pub fn choice(
+        key: impl Into<String>,
+        label: impl Into<String>,
+        options: impl IntoIterator<Item = (String, String)>,
+    ) -> Self {
+        let mut input = Self::new(key, label, InputKind::Choice);
+        input.options = options.into_iter().map(|(id, name)| Named { id, name }).collect();
+        input.value = input.options.first().map_or_default(|o| o.id.clone());
+        input
+    }
+
+    #[must_use]
+    pub fn value(mut self, value: impl Into<String>) -> Self {
+        self.value = value.into();
+        self
+    }
+
+    #[must_use]
+    pub fn hint(mut self, hint: impl Into<String>) -> Self {
+        self.hint = hint.into();
+        self
+    }
+}
+
+/// What an action led to; the page is read again unless there is somewhere to go.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Outcome {
+    pub text: Option<String>,
+    pub place: Option<String>,
+    pub thread: Option<String>,
+    pub link: Option<String>,
+    /// What to ask next.
+    pub ask: Option<Action>,
+}
+
+/// A page the menus offer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Stop {
+    pub group: &'static str,
+    pub name: &'static str,
+    pub glyph: Glyph,
+    pub place: &'static str,
+}
+
+const fn stop(group: &'static str, name: &'static str, glyph: Glyph, place: &'static str) -> Stop {
+    Stop {
+        group,
+        name,
+        glyph,
+        place,
+    }
+}
+
+/// The pages beside the threads, in menu order.
+pub const MAIN: [Stop; 5] = [
+    stop("", "Pull requests", Glyph::Pull, "pulls"),
+    stop("", "Issues", Glyph::Issue, "issues"),
+    stop("", "Workflows", Glyph::Flow, "workflows"),
+    stop("", "Scheduled tasks", Glyph::Clock, "schedules"),
+    stop("", "Usage", Glyph::Chart, "usage"),
+];
+
+/// The settings the service holds, in menu order.
+pub const SETTINGS: [Stop; 12] = [
+    stop("Work", "Threads", Glyph::Chat, "threads"),
+    stop("Work", "Projects", Glyph::Folder, "projects"),
+    stop("Work", "Worktrees", Glyph::Tree, "worktrees"),
+    stop("Work", "Source control", Glyph::Branch, "source"),
+    stop("Agents", "Agents", Glyph::Agent, "agents"),
+    stop("Agents", "Accounts", Glyph::Person, "accounts"),
+    stop("Agents", "MCP servers", Glyph::Terminal, "tools"),
+    stop("Agents", "Secrets", Glyph::Key, "secrets"),
+    stop("System", "Machines", Glyph::Machine, "machines"),
+    stop("System", "Storage", Glyph::Archive, "storage"),
+    stop("System", "Diagnostics", Glyph::Check, "diagnostics"),
+    stop("System", "Licences", Glyph::Gear, "licences"),
+];
+
+#[cfg(test)]
+mod tests {
+    use super::{Action, Block, Glyph, Input, Row, Tone};
+
+    #[test]
+    fn a_row_travels_as_flat_json_and_a_choice_starts_on_its_first_option() {
+        let input = Input::choice("how", "How", [("squash".into(), "Squash".into())]);
+        assert_eq!(input.value, "squash");
+        let row = Row::new(Glyph::Pull, "Fix login")
+            .tag("Open", Tone::Good)
+            .to("pull/o/r/1")
+            .act(Action::new("Merge", "pull.merge").arg("number", "1").input(input));
+        let block = Block::from(row);
+        let json = serde_json::to_string(&block).unwrap_or_default();
+        assert!(json.contains(r#""block":"row""#), "{json}");
+        assert_eq!(serde_json::from_str::<Block>(&json).ok(), Some(block));
+    }
+}

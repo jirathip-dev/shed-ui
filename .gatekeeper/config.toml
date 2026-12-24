@@ -1,0 +1,35 @@
+packs = ["core", "rust"]
+integration = "staging"
+
+[cache]
+
+[legs.macos]
+platform = "macos"
+
+[scope]
+graphs = ["cargo"]
+ignore = ["README.md", "docs/**"]
+
+[off]
+"core/hygiene" = "private repo on the forge; turn on before a public mirror"
+"rust/doctest" = "no doctest code blocks in workspace"
+
+[duplication.ignore]
+"crates/ffi/src/shapes/**" = "UniFFI remote declarations must repeat the core types; the compiler rejects a mismatch"
+
+[rust]
+unsafe_crates = ["shed-ui-ffi", "shed-ui-web"]
+
+[rust.exported]
+"crates/core/src/**" = "public wire models and view rules consumed by the service, client, desktop and ffi crates"
+"crates/forge/src/**" = "git and code hosting sites, consumed by the service"
+"crates/client/src/**" = "public connection API consumed by the desktop and ffi crates"
+"crates/kit/src/**" = "public GPUI components consumed by the desktop crate"
+"crates/web/src/**" = "web view consumed by the desktop crate"
+"crates/service/src/**" = "service library consumed by its binary, demo and integration tests"
+"crates/ffi/src/**" = "UniFFI 0.33 exports consumed from Swift 6 in apple/"
+
+[pin]
+version = "1.15.0"
+aarch64-apple-darwin = "206186c44e8645f6d61eb081f19c65ea4027fd099aed282ac05e5b2075ce2c44"
+x86_64-unknown-linux-gnu = "0c3e4b319c380b1040a3919752c93dbe2826221c82b6d22701998e7f7fe89fc4"

@@ -1,0 +1,36 @@
+[package]
+name = "shed-ui-service"
+description = "The background service that keeps projects and threads and runs them on shed."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "shed-ui-service"
+path = "src/main.rs"
+
+[dependencies]
+axum.workspace = true
+futures-util.workspace = true
+getrandom.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
+jiff.workspace = true
+nix.workspace = true
+rusqlite.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+shed-client.workspace = true
+shed-ui-core.workspace = true
+shed-ui-forge.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "io-util", "net", "time", "signal"] }
+
+[dev-dependencies]
+shed-client = { workspace = true, features = ["fake"] }
+shed-ui-client.workspace = true
+tempfile.workspace = true
+
+[lints]
+workspace = true

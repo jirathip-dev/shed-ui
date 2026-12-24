@@ -1,0 +1,29 @@
+[package]
+name = "shed-ui-desktop"
+description = "The GPUI desktop app."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "shed-ui"
+path = "src/main.rs"
+
+[features]
+# Lets a script drive the window and save what it draws; see src/shots.rs.
+shots = ["gpui/test-support", "gpui_platform_macos/test-support"]
+
+[target.'cfg(target_os = "macos")'.dependencies]
+gpui.workspace = true
+gpui_platform_macos.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+shed-ui-client.workspace = true
+shed-ui-core.workspace = true
+shed-ui-kit.workspace = true
+shed-ui-web.workspace = true
+tokio = { workspace = true, features = ["sync"] }
+
+[lints]
+workspace = true

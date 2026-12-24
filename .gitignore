@@ -1,0 +1,7 @@
+target/
+.DS_Store
+apple/ShedFFI/ShedFFIRust.xcframework/
+apple/ShedFFI/Sources/ShedFFI/shed_ui_ffi.swift
+apple/**/.build/
+apple/**/.swiftpm/
+apple/App/ShedUI.xcodeproj/

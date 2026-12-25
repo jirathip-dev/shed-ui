@@ -1,12 +1,10 @@
-use std::path::Path;
-
 use reqwest::Method;
 use serde_json::{Value, json};
 use shed_ui_core::web::escaped;
 
 use super::rest::Rest;
-use super::{Forge, Merge, Move, Step, got, many, number, number_in, set, text, with, yes};
-use crate::{Error, git};
+use super::{Forge, Merge, Move, Note, Step, got, many, number, number_in, set, text, with, yes};
+use crate::{Error, fail};
 
 /// A repository on Forgejo or Gitea.
 pub struct Gitea {
@@ -34,6 +32,7 @@ fn shaped(from: &Value) -> Value {
     json!({
         "number": got(from, "/number"), "title": got(from, "/title"), "body": got(from, "/body"), "state": state,
         "isDraft": yes(from, "/draft"), "headRefName": got(from, "/head/ref"), "baseRefName": got(from, "/base/ref"),
+        "headRefOid": got(from, "/head/sha"), "isCrossRepository": got(from, "/head/repo/id") != got(from, "/base/repo/id"),
         "updatedAt": got(from, "/updated_at"), "createdAt": got(from, "/created_at"), "url": got(from, "/html_url"),
         "author": login(&got(from, "/user")), "labels": got(from, "/labels"), "additions": got(from, "/additions"),
         "deletions": got(from, "/deletions"), "changedFiles": got(from, "/changed_files"),
@@ -64,15 +63,15 @@ fn reviews(from: &[Value]) -> Vec<Value> {
     from.iter().filter_map(review).collect()
 }
 
-fn decision(reviews: &[Value]) -> &'static str {
-    let has = |state: &str| reviews.iter().any(|r| got(r, "/state") == state);
-    if has("CHANGES_REQUESTED") {
-        "CHANGES_REQUESTED"
-    } else if has("APPROVED") {
-        "APPROVED"
+fn remark(from: &Value) -> Value {
+    let new = number(from, "/position");
+    let (line, old) = if new > 0 {
+        (new, false)
     } else {
-        ""
-    }
+        (number(from, "/original_position"), true)
+    };
+    json!({"path": got(from, "/path"), "line": line, "old": old, "author": login(&got(from, "/user")),
+           "body": got(from, "/body"), "createdAt": got(from, "/created_at")})
 }
 
 impl Gitea {
@@ -100,21 +99,23 @@ impl Gitea {
     }
 
     fn merge(&self, number: u64, merge: Merge<'_>) -> Result<(), Error> {
-        let ask = json!({"Do": merge.how, "delete_branch_after_merge": merge.delete,
+        let mut ask = json!({"Do": merge.how, "delete_branch_after_merge": merge.delete,
                          "merge_when_checks_succeed": merge.auto});
+        if let Some(head) = merge.head {
+            set(&mut ask, "head_commit_id", head);
+        }
         self.rest
             .send(Method::POST, &self.at(&format!("pulls/{number}/merge")), &ask)
             .map(drop)
     }
 
     fn undraft(&self, number: u64) -> Result<(), Error> {
-        let at = self.at(&format!("pulls/{number}"));
-        let title = text(&self.rest.get(&at)?, "/title");
+        let title = text(&self.rest.get(&self.at(&format!("pulls/{number}")))?, "/title");
         let marks = ["WIP:", "[WIP]", "Draft:"];
         let title = marks
             .iter()
             .fold(title.as_str(), |t, m| t.strip_prefix(m).unwrap_or(t).trim_start());
-        self.rest.send(Method::PATCH, &at, &json!({"title": title})).map(drop)
+        self.put("pulls", number, &json!({"title": title}))
     }
 
     fn say(&self, number: u64, said: &str) -> Result<(), Error> {
@@ -122,9 +123,17 @@ impl Gitea {
         self.rest.send(Method::POST, &at, &json!({"body": said})).map(drop)
     }
 
-    fn set_state(&self, what: &str, number: u64, state: &str) -> Result<(), Error> {
+    fn put(&self, what: &str, number: u64, ask: &Value) -> Result<(), Error> {
         let at = self.at(&format!("{what}/{number}"));
-        self.rest.send(Method::PATCH, &at, &json!({"state": state})).map(drop)
+        self.rest.send(Method::PATCH, &at, ask).map(drop)
+    }
+
+    fn ask(&self, number: u64, method: Method, names: &[String]) -> Result<(), Error> {
+        if names.is_empty() {
+            return Ok(());
+        }
+        let at = self.at(&format!("pulls/{number}/requested_reviewers"));
+        self.rest.send(method, &at, &json!({"reviewers": names})).map(drop)
     }
 }
 
@@ -162,7 +171,7 @@ impl Forge for Gitea {
         let pull = self.rest.get(&at)?;
         let mut out = shaped(&pull);
         let reviews = reviews(&self.rest.list(&format!("{at}/reviews"))?);
-        set(&mut out, "reviewDecision", decision(&reviews));
+        set(&mut out, "reviewDecision", super::decision(&reviews));
         set(&mut out, "reviews", reviews);
         set(&mut out, "statusCheckRollup", self.checks(&text(&pull, "/head/sha")));
         set(
@@ -190,17 +199,34 @@ impl Forge for Gitea {
             .text(Method::GET, &self.at(&format!("pulls/{number}.diff")), None)
     }
 
+    fn remarks(&self, number: u64) -> Result<Vec<Value>, Error> {
+        let at = self.at(&format!("pulls/{number}/reviews"));
+        let mut out = Vec::new();
+        for review in self.rest.list(&at)? {
+            if super::number(&review, "/comments_count") > 0 {
+                let id = super::number(&review, "/id");
+                out.extend(self.rest.list(&format!("{at}/{id}/comments"))?.iter().map(remark));
+            }
+        }
+        Ok(out)
+    }
+
     fn change(&self, number: u64, step: Move<'_>) -> Result<(), Error> {
         match step {
             Move::Comment(said) => self.say(number, said),
-            Move::Review { how, text } => {
+            Move::Review { how, text, notes } => {
                 let event = match how {
                     "approve" => "APPROVED",
                     "request-changes" => "REQUEST_CHANGES",
                     _ => "COMMENT",
                 };
                 let at = self.at(&format!("pulls/{number}/reviews"));
-                let ask = json!({"event": event, "body": text});
+                let note = |n: &Note| {
+                    json!({"path": n.path, "body": n.text, "new_position": n.new.unwrap_or(0),
+                           "old_position": if n.new.is_some() { 0 } else { n.line() }})
+                };
+                let notes: Vec<Value> = notes.iter().map(note).collect();
+                let ask = json!({"event": event, "body": text, "comments": notes});
                 self.rest.send(Method::POST, &at, &ask).map(drop)
             }
             Move::Merge(merge) => self.merge(number, merge),
@@ -209,8 +235,15 @@ impl Forge for Gitea {
                 let at = self.at(&format!("pulls/{number}/update"));
                 self.rest.send(Method::POST, &at, &json!({})).map(drop)
             }
-            Move::Close => self.set_state("pulls", number, "closed"),
-            Move::Reopen => self.set_state("pulls", number, "open"),
+            Move::Edit(words) => self.put("pulls", number, &words.under("title", "body")),
+            Move::Base(to) => self.put("pulls", number, &json!({"base": to})),
+            Move::Ask { add, drop } => {
+                self.ask(number, Method::POST, add)?;
+                self.ask(number, Method::DELETE, drop)
+            }
+            Move::Allow => fail("Let the workflows run on the site itself"),
+            Move::Close => self.put("pulls", number, &json!({"state": "closed"})),
+            Move::Reopen => self.put("pulls", number, &json!({"state": "open"})),
         }
     }
 
@@ -232,10 +265,6 @@ impl Forge for Gitea {
             all.into_iter().find(|p| text(p, "/head/ref") == branch)?
         };
         Some(shaped(&pull))
-    }
-
-    fn check_out(&self, at: &Path, number: u64, branch: &str) -> Result<(), Error> {
-        git::take(at, &format!("refs/pull/{number}/head"), branch)
     }
 
     fn issues(&self, kind: &str) -> Result<Vec<Value>, Error> {
@@ -271,8 +300,9 @@ impl Forge for Gitea {
     fn tend(&self, number: u64, step: Step<'_>) -> Result<(), Error> {
         match step {
             Step::Comment(said) => self.say(number, said),
-            Step::Close => self.set_state("issues", number, "closed"),
-            Step::Reopen => self.set_state("issues", number, "open"),
+            Step::Edit(words) => self.put("issues", number, &words.under("title", "body")),
+            Step::Close => self.put("issues", number, &json!({"state": "closed"})),
+            Step::Reopen => self.put("issues", number, &json!({"state": "open"})),
         }
     }
 }

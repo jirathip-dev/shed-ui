@@ -1,16 +1,47 @@
 mod accounts;
 mod agents;
+mod chrome;
+mod computers;
+mod edits;
+mod extents;
+mod flows;
+mod github;
+mod going;
+mod guests;
+mod guides;
+mod health;
+mod hooks;
 mod issues;
+mod linked;
 mod machines;
+mod models;
+pub mod moves;
+mod old;
+mod outside;
+mod patches;
+mod pens;
+mod phones;
 mod projects;
+mod publish;
 mod pulls;
 mod schedules;
+mod scratch;
+mod scripts;
+mod several;
 mod sites;
+mod speech;
+mod stacks;
 mod system;
 mod tools;
+mod trackers;
 mod usage;
+mod vault;
+mod views;
+mod welcome;
+mod widgets;
 mod work;
 mod workflows;
+mod writing;
 
 use std::sync::Arc;
 
@@ -19,6 +50,8 @@ use shed_ui_core::{Action, Arg, Block, Input, InputKind, Outcome, Page, Project,
 
 use crate::hub::Hub;
 use crate::{Error, fail};
+
+pub use computers::link_form;
 
 /// The values an action came back with.
 pub struct Args(pub Vec<Arg>);
@@ -41,6 +74,11 @@ impl Args {
 
     pub fn on(&self, key: &str) -> bool {
         self.get(key) == "true"
+    }
+
+    /// The names of the switches that are on.
+    pub fn all_on(&self) -> impl Iterator<Item = &str> {
+        self.0.iter().filter(|a| a.value == "true").map(|a| a.key.as_str())
     }
 
     pub fn number(&self, key: &str) -> Result<u64, Error> {
@@ -126,21 +164,27 @@ impl Hub {
     pub fn page(self: &Arc<Self>, place: &str) -> Result<Page, Error> {
         let (head, rest) = halves(place);
         let mut page = match head {
-            "pulls" => Ok(self.pulls_page(rest)),
+            "pulls" => Ok(self.list_page(&pulls::LIST, rest)),
             "pull" => self.pull_page(rest),
             "issues" => Ok(self.issues_page(rest)),
             "issue" => self.issue_page(rest),
-            "usage" => self.usage_page(rest),
+            "usage" => Ok(self.usage_page(rest)),
             "workflows" => Ok(self.workflows_page()),
             "workflow" => self.workflow_page(rest),
+            "flow" => self.flow_page(rest),
+            "flowrun" => self.flow_run_page(rest),
             "run" => self.run_page(rest),
             "schedules" => Ok(self.schedules_page()),
             "schedule" => self.schedule_page(rest),
             "threads" => Ok(self.threads_page(rest)),
+            "projects" if rest == "earlier" => self.before_page(),
             "projects" => Ok(self.projects_page()),
             "project" => self.project_page(rest),
             "worktrees" => Ok(self.worktrees_page()),
             "storage" => self.storage_page(),
+            "scratch" => Ok(self.scratch_page()),
+            pens::PLACE => Ok(self.pens_page()),
+            speech::PLACE => Ok(self.speech_page()),
             "source" => Ok(self.source_page()),
             "agents" => self.agents_page(),
             "agent" => self.agent_page(rest),
@@ -148,9 +192,23 @@ impl Hub {
             "account" => self.account_page(rest),
             "secrets" => self.secrets_page(),
             "tools" => Ok(self.tools_page()),
+            "tracker" => self.tracker_page(rest),
+            "outside" => Ok(self.outside_page()),
+            "guests" => Ok(self.guests_page()),
+            chrome::PLACE => Ok(self.chrome_page()),
+            "phones" => Ok(self.phones_page(rest)),
+            "phone" => self.phone_page(rest),
+            "guest" => self.guest_page(rest),
             "machines" => self.machines_page(),
             "machine" => self.machine_page(rest),
+            "computer" => self.computer_page(rest),
+            "far" => self.far_page(rest),
+            "move" => self.going_page(rest),
+            "tasks" => Self::tasks_page(),
+            "log" => Ok(self.log_page(rest)),
             "diagnostics" => self.diagnostics_page(),
+            "welcome" => Ok(self.welcome_page()),
+            "widgets" => Ok(self.widgets_page()),
             "licences" => Ok(system::licences_page()),
             _ => fail("There is no such page"),
         }?;
@@ -164,10 +222,18 @@ impl Hub {
         let (head, verb) = act.split_once('.').unwrap_or((act, ""));
         match head {
             "pull" => self.pull_act(verb, &args),
+            "health" => self.health_act(verb, &args),
+            "github" => self.github_act(verb, &args),
+            "usage" => self.usage_act(verb, &args),
+            "several" => self.several_act(verb, &args),
+            "stack" => self.stack_act(verb, &args),
             "issue" => self.issue_act(verb, &args),
+            "linked" => self.linked_act(verb, &args),
             "workflow" => self.workflow_act(verb, &args),
+            "flow" => self.flow_act(verb, &args),
             "run" => self.run_act(verb, &args),
             "schedule" => self.schedule_act(verb, &args),
+            "hooks" => self.hooks_act(verb, &args),
             "threads" => self.threads_act(verb, &args),
             "project" => self.project_act(verb, &args),
             "storage" => self.storage_act(verb, &args),
@@ -176,7 +242,24 @@ impl Hub {
             "site" => self.site_act(verb, &args),
             "secret" => self.secret_act(verb, &args),
             "tool" => self.tool_act(verb, &args),
+            "tracker" => self.tracker_act(verb, &args),
+            "outside" => self.outside_act(verb, &args),
+            "guest" => self.guest_act(verb, &args),
+            chrome::PLACE => self.chrome_act(verb, &args),
+            "phone" => self.phone_act(verb, &args),
             "machine" => self.machine_act(verb, &args),
+            "computer" => self.computer_act(verb, &args),
+            "far" => self.far_act(verb, &args),
+            "move" => self.going_act(verb, &args),
+            "review" => self.review_act(verb, &args),
+            "guide" => self.guide_act(verb, &args),
+            "view" => self.view_act(verb, &args),
+            "welcome" => self.welcome_act(verb, &args),
+            "widgets" => self.widgets_act(verb, &args),
+            "writer" => self.writer_act(verb, &args),
+            "speech" => self.speech_act(verb, &args),
+            "pen" => self.pen_act(verb, &args),
+            "vault" => self.vault_act(verb, &args),
             "ask" => {
                 self.fill_ask(args.need("thread")?, args.need("ask")?, args.0.clone())?;
                 Ok(done("Given to the agent"))
@@ -187,7 +270,18 @@ impl Hub {
 
     pub(super) fn project_choices(&self) -> Vec<(String, String)> {
         let world = self.world();
-        world.projects.iter().map(|p| (p.id.clone(), p.name.clone())).collect()
+        let name = |p: &Project| {
+            if p.archived {
+                format!("{} (archived)", p.name)
+            } else {
+                p.name.clone()
+            }
+        };
+        world.projects.iter().map(|p| (p.id.clone(), name(p))).collect()
+    }
+
+    pub(super) fn place_choices(&self) -> Vec<(String, String)> {
+        self.places().into_iter().map(|p| (p.id, p.name)).collect()
     }
 
     pub(super) fn agent_choices(&self) -> Vec<(String, String)> {
@@ -197,9 +291,9 @@ impl Hub {
     }
 
     /// A thread with the project's defaults and no prompt yet.
-    pub fn starting(&self, project: &Project) -> Result<StartThread, Error> {
+    pub fn starting(&self, project: Option<&Project>) -> Result<StartThread, Error> {
         let world = self.world();
-        let defaults = project.defaults.clone().unwrap_or_else(|| world.defaults.clone());
+        let defaults = project.map_or_else(|| world.defaults.clone(), |p| p.starts(&world.defaults));
         let ready = |id: &String| world.agents.iter().any(|a| a.installed && a.id == *id);
         let first = world.agents.iter().find(|a| a.installed).map(|a| a.id.clone());
         let Some(agent) = defaults.agent.clone().filter(ready).or(first) else {
@@ -207,7 +301,7 @@ impl Hub {
         };
         let same = defaults.agent.as_ref() == Some(&agent);
         Ok(StartThread {
-            project: project.id.clone(),
+            project: project.map(|p| p.id.clone()),
             agent,
             model: defaults.model.filter(|_| same),
             effort: defaults.effort.filter(|_| same),

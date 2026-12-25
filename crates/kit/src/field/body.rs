@@ -3,10 +3,10 @@ use std::ops::Range;
 use gpui::prelude::*;
 use gpui::{
     App, Bounds, ElementId, ElementInputHandler, Entity, GlobalElementId, InspectorElementId, LayoutId, Pixels, Point,
-    SharedString, Size, Style, TextAlign, TextRun, UnderlineStyle, Window, WrappedLine, fill, point, px, relative,
-    size,
+    SharedString, Size, Style, TextAlign, Window, WrappedLine, fill, point, px, relative, size,
 };
 
+use super::dress::{Hidden, Wardrobe};
 use super::{Field, Laid};
 use crate::theme::Theme;
 
@@ -42,8 +42,14 @@ pub fn index_at(lines: &[WrappedLine], position: Point<Pixels>, line_height: Pix
 
 pub struct Body(pub Entity<Field>);
 
-fn shape(field: &Field, width: Option<Pixels>, window: &Window, cx: &App) -> Vec<WrappedLine> {
+pub struct Shaped {
+    lines: Vec<WrappedLine>,
+    hidden: Hidden,
+}
+
+fn shape(field: &Field, width: Option<Pixels>, window: &Window, cx: &App) -> Shaped {
     let style = window.text_style();
+    let theme = Theme::of(cx);
     let empty = field.edit.text().is_empty();
     let text: SharedString = if empty {
         field.placeholder.clone()
@@ -52,36 +58,31 @@ fn shape(field: &Field, width: Option<Pixels>, window: &Window, cx: &App) -> Vec
     } else {
         field.edit.text().to_owned().into()
     };
-    let color = if empty { Theme::of(cx).faint } else { style.color };
-    let run = |len| TextRun {
-        len,
-        font: style.font(),
-        color,
-        background_color: None,
-        underline: None,
-        strikethrough: None,
+    let touches = if empty { [].as_slice() } else { &field.touches };
+    let held = field.focus.is_focused(window).then(|| field.edit.selection());
+    let hidden = Hidden::of(touches, held.as_ref());
+    let wardrobe = Wardrobe {
+        touches,
+        hidden: &hidden,
+        marked: field.edit.marked.as_ref().filter(|_| !empty),
+        style: &style,
+        color: if empty { theme.faint } else { style.color },
+        theme,
     };
-    let runs = match field.edit.marked.as_ref().filter(|_| !empty) {
-        Some(m) => vec![
-            run(m.start),
-            TextRun {
-                underline: Some(UnderlineStyle {
-                    color: Some(color),
-                    thickness: px(1.),
-                    wavy: false,
-                }),
-                ..run(m.len())
-            },
-            run(text.len().saturating_sub(m.end)),
-        ],
-        None => vec![run(text.len())],
-    };
-    let font_size = style.font_size.to_pixels(window.rem_size());
+    let size = style.font_size.to_pixels(window.rem_size());
     let width = width.filter(|_| field.many);
-    window
-        .text_system()
-        .shape_text(text, font_size, &runs, width, None)
-        .map_or_default(|lines| lines.into_iter().collect())
+    let mut from = 0;
+    let mut lines = Vec::new();
+    for line in text.split('\n') {
+        let place = from..from + line.len();
+        from = place.end + 1;
+        let line = wardrobe.line(&text, &place);
+        let shaped = window
+            .text_system()
+            .shape_text(line.text.into(), size * line.scale, &line.runs, width, None);
+        lines.extend(shaped.into_iter().flatten());
+    }
+    Shaped { lines, hidden }
 }
 
 fn height(lines: &[WrappedLine], line_height: Pixels) -> Pixels {
@@ -94,7 +95,7 @@ fn height(lines: &[WrappedLine], line_height: Pixels) -> Pixels {
 
 impl Element for Body {
     type RequestLayoutState = Pixels;
-    type PrepaintState = Vec<WrappedLine>;
+    type PrepaintState = Shaped;
 
     fn id(&self) -> Option<ElementId> {
         None
@@ -120,7 +121,7 @@ impl Element for Body {
                 gpui::AvailableSpace::Definite(w) => Some(w),
                 _ => None,
             });
-            let lines = shape(field.read(cx), width, window, cx);
+            let lines = shape(field.read(cx), width, window, cx).lines;
             Size {
                 width: width.unwrap_or_default(),
                 height: height(&lines, line_height),
@@ -147,7 +148,7 @@ impl Element for Body {
         _: Option<&InspectorElementId>,
         bounds: Bounds<Pixels>,
         line_height: &mut Pixels,
-        lines: &mut Self::PrepaintState,
+        shaped: &mut Self::PrepaintState,
         window: &mut Window,
         cx: &mut App,
     ) {
@@ -155,35 +156,32 @@ impl Element for Body {
         let line_height = *line_height;
         let field = self.0.read(cx);
         let focus = field.focus.clone();
-        let (selection, head, empty) = (field.edit.selection(), field.edit.head(), field.edit.text().is_empty());
+        let (hidden, lines) = (&shaped.hidden, &mut shaped.lines);
+        let (selection, empty) = (field.edit.selection(), field.edit.text().is_empty());
+        let still = selection.is_empty();
+        let selection = hidden.shown(selection.start)..hidden.shown(selection.end);
         window.handle_input(&focus, ElementInputHandler::new(bounds, self.0.clone()), cx);
         let mut top = bounds.top();
         let mut from = 0;
         for line in lines.iter() {
             let tall = line.size(line_height).height;
+            let origin = point(bounds.left(), top);
+            line.paint_background(origin, line_height, TextAlign::Left, None, window, cx)
+                .ok();
             if !selection.is_empty() && selection.start <= from + line.len() && selection.end > from {
                 let start = selection.start.saturating_sub(from);
                 let end = (selection.end - from).min(line.len());
-                paint_selection(
-                    line,
-                    start..end,
-                    point(bounds.left(), top),
-                    bounds.right(),
-                    line_height,
-                    window,
-                    &theme,
-                );
+                paint_selection(line, start..end, origin, bounds.right(), line_height, window, &theme);
             }
-            let origin = point(bounds.left(), top);
             line.paint(origin, line_height, TextAlign::Left, None, window, cx).ok();
             top += tall;
             from += line.len() + 1;
         }
-        if focus.is_focused(window) && selection.is_empty() {
+        if focus.is_focused(window) && still {
             let at = if empty {
                 Some(Point::default())
             } else {
-                spot(lines, head, line_height)
+                spot(lines, selection.start, line_height)
             };
             if let Some(at) = at {
                 let caret = Bounds::new(
@@ -195,6 +193,7 @@ impl Element for Body {
         }
         let laid = Laid {
             lines: std::mem::take(lines),
+            hidden: std::mem::take(&mut shaped.hidden),
             bounds,
             line_height,
         };

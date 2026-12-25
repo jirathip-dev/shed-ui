@@ -1,11 +1,13 @@
 use gpui::prelude::*;
-use gpui::{AnyElement, Context, Div, div, px};
+use gpui::{AnyElement, Context, Div, Window, div, px};
 use shed_ui_core::Port;
 use shed_ui_kit::{
-    Icon, Kind, Side, Theme, button, icon_button, item, menu, menu_label, popover, rule, segment, spinner,
+    Icon, Kind, Side, Theme, alpha, button, icon_button, item, menu, menu_label, popover, rule, segment, spinner,
 };
 use shed_ui_web::Web;
 
+use super::mark::Aim;
+use super::profiles::Profiles;
 use super::{Browser, Leaf};
 use crate::base::look::search_bar;
 use crate::base::part::Asks;
@@ -20,31 +22,42 @@ impl Browser {
         let zoom = |id: &'static str, name: String, by: f64, cx: &Context<Self>| {
             item(id, None, name, false, cx).on_click(cx.listener(move |this, _, _, cx| this.zoom_leaf(by, cx)))
         };
-        let phone = item("leaf-phone", Some(Icon::Phone), "Phone width", leaf.phone, cx).on_click(cx.listener(
-            |this, _, _, cx| {
+        let choice = |id: &'static str, glyph, name: String, go: fn(&mut Self, &mut Window, &mut Context<Self>)| {
+            item(id, Some(glyph), name, false, cx).on_click(cx.listener(move |this, _, window, cx| {
                 this.no_menu(cx);
-                let id = this.leaf(cx).map(|l| l.id);
-                if let Some(leaf) = id.and_then(|id| this.leaf_mut(id)) {
-                    leaf.phone = !leaf.phone;
-                }
-                cx.notify();
-            },
-        ));
+                go(this, window, cx);
+            }))
+        };
+        let film = if self.film.is_some() {
+            "End the recording"
+        } else {
+            "Record the page"
+        };
+        let profile = format!("Profile: {}", self.kept(cx).name());
         let body = menu(230., cx)
             .child(menu_label(format!("Zoom {:.0}%", leaf.zoom * 100.), cx))
             .child(zoom("leaf-larger", "Larger".into(), 0.1, cx))
             .child(zoom("leaf-smaller", "Smaller".into(), -0.1, cx))
             .child(zoom("leaf-usual", "Usual size".into(), 0., cx))
             .child(rule(cx))
-            .child(phone)
-            .child(
-                item("leaf-find", Some(Icon::Search), "Find on the page", false, cx).on_click(cx.listener(
-                    |this, _, window, cx| {
-                        this.no_menu(cx);
-                        this.find_in_leaf(window, cx);
-                    },
-                )),
-            )
+            .child(choice(
+                "leaf-frame",
+                Icon::Phone,
+                "Sizes and look".into(),
+                |this, window, cx| this.turn_frame_bar(window, cx),
+            ))
+            .child(choice("leaf-film", Icon::Play, film.into(), |this, window, cx| {
+                this.record(window, cx);
+            }))
+            .child(choice("leaf-profile", Icon::Person, profile, |this, window, cx| {
+                Profiles::cover(&cx.entity(), &this.here, window, cx);
+            }))
+            .child(choice(
+                "leaf-find",
+                Icon::Search,
+                "Find on the page".into(),
+                Self::find_in_leaf,
+            ))
             .child(
                 item("leaf-out", Some(Icon::Out), "Open in your browser", false, cx).on_click(cx.listener(
                     move |this, _, _, cx| {
@@ -104,10 +117,29 @@ impl Browser {
 
     fn leaf_tools(&self, leaf: &Leaf, cx: &Context<Self>) -> Vec<AnyElement> {
         let t = Theme::of(cx);
-        let picking = self.picking == Some(leaf.id);
-        let pick = icon_button("leaf-pick", Icon::Target, "Point at an element for the prompt", cx)
-            .when(picking, move |s| s.bg(t.active))
-            .on_click(cx.listener(|this, _, _, cx| this.pick_element(cx)));
+        let aim = |id, glyph, tip: &'static str, aim: Aim| {
+            icon_button(id, glyph, tip, cx)
+                .when(self.picking == Some((leaf.id, aim)), move |s| s.bg(t.active))
+                .on_click(cx.listener(move |this, _, _, cx| this.point(aim, cx)))
+        };
+        let pick = aim(
+            "leaf-pick",
+            Icon::Target,
+            "Point at an element for the prompt",
+            Aim::Element,
+        );
+        let mark = aim(
+            "leaf-mark",
+            Icon::Edit,
+            "Mark a part of the page for the prompt",
+            Aim::Part,
+        );
+        let recording = self.film.is_some().then(|| {
+            icon_button("leaf-cut", Icon::Stop, "End the recording", cx)
+                .bg(alpha(t.bad, 0.25))
+                .on_click(cx.listener(|this, _, window, cx| this.record(window, cx)))
+                .into_any_element()
+        });
         let picture = icon_button("leaf-picture", Icon::Image, "Attach a picture of the page", cx)
             .on_click(cx.listener(|this, _, window, cx| this.picture_leaf(window, cx)));
         let more = div()
@@ -117,11 +149,12 @@ impl Browser {
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_menu("browser", cx))),
             )
             .children(self.leaf_menu(leaf, cx));
-        vec![
-            pick.into_any_element(),
-            picture.into_any_element(),
-            more.into_any_element(),
-        ]
+        let tools = [pick, mark, picture].map(IntoElement::into_any_element);
+        recording
+            .into_iter()
+            .chain(tools)
+            .chain([more.into_any_element()])
+            .collect()
     }
 
     fn leaf_bar(&self, cx: &Context<Self>) -> Div {
@@ -185,6 +218,14 @@ impl Browser {
                     .text_size(px(12.))
                     .text_color(t.faint)
                     .child(format!("{} in {}", port.program, port.folder)),
+            )
+            .child(
+                icon_button(("port-stop", usize::from(number)), Icon::Stop, "Stop this server", cx)
+                    .size(px(24.))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.stop_port(number, window, cx);
+                    })),
             )
             .on_click(cx.listener(move |this, _, window, cx| this.browse(&number.to_string(), window, cx)))
             .into_any_element()
@@ -250,14 +291,8 @@ impl Browser {
     }
 
     pub(super) fn pane(&self, cx: &Context<Self>) -> Div {
-        let t = Theme::of(cx);
         let page = match self.leaf(cx) {
-            Some(leaf) => div().flex().flex_1().min_h_0().justify_center().bg(t.hover).child(
-                div()
-                    .h_full()
-                    .map(|s| if leaf.phone { s.w(px(390.)) } else { s.w_full() })
-                    .child(leaf.web.element()),
-            ),
+            Some(leaf) => self.framed(leaf, cx),
             None => self.no_leaf(cx),
         };
         div()
@@ -266,6 +301,7 @@ impl Browser {
             .size_full()
             .child(self.leaf_tabs(cx))
             .child(self.leaf_bar(cx))
+            .children(self.frame_bar(cx))
             .children(self.find_bar(cx))
             .child(page)
     }

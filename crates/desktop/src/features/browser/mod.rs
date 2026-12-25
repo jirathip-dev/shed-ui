@@ -1,15 +1,20 @@
 mod agent;
+mod film;
+mod frame;
+mod jars;
+mod mark;
+mod profiles;
 mod view;
 
 use std::collections::BTreeMap;
 use std::time::Duration;
 
 use gpui::prelude::*;
-use gpui::{AnyElement, App, Context, Div, Entity, Focusable as _, Subscription, Window, actions};
-use shed_ui_core::web::{PICK, PICKED, address};
+use gpui::{AnyElement, App, Context, Div, Entity, Focusable as _, Pixels, Size, Subscription, Window, actions};
+use shed_ui_core::web::address;
 use shed_ui_core::{BrowserCall, Port, Reply};
 use shed_ui_kit::{Field, FieldEvent, Icon};
-use shed_ui_web::{Seen, Web};
+use shed_ui_web::{Seen, Shot, Store, Web};
 
 use crate::base::feature::{Feature, Key, Panel, keys};
 use crate::base::here::{Here, News, Wish, fresh};
@@ -28,6 +33,7 @@ pub(crate) const FEATURE: Feature = Feature {
         icon: Icon::Globe,
         rank: 4,
         needs_thread: true,
+        needs_git: false,
     }),
     ..Feature::new(open::<Browser>)
 };
@@ -38,7 +44,9 @@ struct Leaf {
     web: Web,
     seen: Seen,
     zoom: f64,
-    phone: bool,
+    frame: Option<frame::Frame>,
+    dark: Option<bool>,
+    store: Store,
 }
 
 /// The browser panel: a few pages for each thread.
@@ -49,7 +57,11 @@ pub struct Browser {
     address: Option<Entity<Field>>,
     find: Option<Entity<Field>>,
     ports: Vec<Port>,
-    picking: Option<u64>,
+    picking: Option<(u64, mark::Aim)>,
+    room: Size<Pixels>,
+    framing: bool,
+    sides: Option<[Entity<Field>; 2]>,
+    film: Option<film::Film>,
     looking: bool,
     held: Vec<Subscription>,
 }
@@ -72,6 +84,10 @@ impl Part for Browser {
             find: None,
             ports: Vec::new(),
             picking: None,
+            room: Size::default(),
+            framing: false,
+            sides: None,
+            film: None,
             looking: false,
             held: Vec::new(),
         }
@@ -86,6 +102,12 @@ impl Part for Browser {
             News::Shown(ID) => self.enter(window, cx),
             News::Synced(_) => self.take_jobs(window, cx),
             News::Stale(ID) => self.load_ports(window, cx),
+            News::Address(url) => {
+                if self.here.read(cx).tab != Some(ID) {
+                    self.wish(Wish::Panel(ID), cx);
+                }
+                self.browse(url, window, cx);
+            }
             _ => {}
         }
     }
@@ -103,6 +125,11 @@ impl Browser {
     fn shown(&self, thread: &str) -> Option<&Leaf> {
         let at = self.at.get(thread);
         self.leaves.iter().find(|l| Some(&l.id) == at)
+    }
+
+    fn current(&mut self, cx: &App) -> Option<&mut Leaf> {
+        let id = self.leaf(cx)?.id;
+        self.leaf_mut(id)
     }
 
     fn leaf(&self, cx: &App) -> Option<&Leaf> {
@@ -157,6 +184,21 @@ impl Browser {
         });
     }
 
+    fn stop_port(&self, port: u16, window: &Window, cx: &mut Context<Self>) {
+        let Some(thread) = self.thread_id(cx) else {
+            return;
+        };
+        self.ask(
+            BrowserCall::Stop { thread, port },
+            window,
+            cx,
+            move |this, _, window, cx| {
+                this.notice(format!("Stopped the server on {port}"), false, cx);
+                this.load_ports(window, cx);
+            },
+        );
+    }
+
     fn look(&mut self, window: &Window, cx: &mut Context<Self>) {
         if std::mem::replace(&mut self.looking, true) {
             return;
@@ -195,27 +237,6 @@ impl Browser {
         true
     }
 
-    fn look_for_pick(&mut self, window: &Window, cx: &mut Context<Self>) {
-        let Some(id) = self.picking else { return };
-        let this = cx.weak_entity();
-        let mut cx = window.to_async(cx);
-        let Some(leaf) = self.leaf_mut(id) else {
-            self.picking = None;
-            return;
-        };
-        leaf.web.run(PICKED, move |said| {
-            let Some(said) = said.ok().filter(|s| !s.is_empty()) else {
-                return;
-            };
-            this.update_in(&mut cx, |this, _, cx| {
-                this.picking = None;
-                this.tell_all(News::Words(said), cx);
-                cx.notify();
-            })
-            .ok();
-        });
-    }
-
     pub(super) fn browse(&mut self, typed: &str, window: &mut Window, cx: &mut Context<Self>) {
         let (Some(url), Some(thread)) = (address(typed), self.thread_id(cx)) else {
             return;
@@ -233,7 +254,8 @@ impl Browser {
     }
 
     fn add_leaf(&mut self, thread: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let Some(web) = Web::new(window, cx) else {
+        let store = self.kept(cx).store();
+        let Some(web) = Web::new(&store, window, cx) else {
             return false;
         };
         let shown = web.element();
@@ -250,7 +272,9 @@ impl Browser {
             web,
             seen: Seen::default(),
             zoom: 1.,
-            phone: false,
+            frame: None,
+            dark: None,
+            store,
         });
         true
     }
@@ -284,7 +308,7 @@ impl Browser {
         let Some(leaf) = self.leaf(cx) else { return };
         let this = cx.weak_entity();
         let mut cx = window.to_async(cx);
-        leaf.web.picture(move |png| {
+        leaf.web.picture(Shot::Whole, move |png| {
             this.update_in(&mut cx, |this, _, cx| match png {
                 Some(png) => this.tell_all(News::Picture("Page.png".into(), png), cx),
                 None => this.notice("The page gave no picture", true, cx),
@@ -293,18 +317,11 @@ impl Browser {
         });
     }
 
-    fn pick_element(&mut self, cx: &mut Context<Self>) {
-        let Some(leaf) = self.leaf(cx) else { return };
-        leaf.web.run(PICK, |_| ());
-        self.picking = Some(leaf.id);
-        cx.notify();
-    }
-
     fn zoom_leaf(&mut self, by: f64, cx: &mut Context<Self>) {
-        let Some(id) = self.leaf(cx).map(|l| l.id) else { return };
-        if let Some(leaf) = self.leaf_mut(id) {
+        let room = self.room;
+        if let Some(leaf) = self.current(cx) {
             leaf.zoom = if by == 0. { 1. } else { (leaf.zoom + by).clamp(0.5, 3.) };
-            leaf.web.zoom(leaf.zoom);
+            leaf.fit(room);
         }
         cx.notify();
     }

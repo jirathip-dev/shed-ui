@@ -3,12 +3,16 @@ use std::sync::Arc;
 
 use serde_json::Value;
 use shed_ui_core::call::StartThread;
-use shed_ui_core::{Action, Block, Glyph, Input, Outcome, Page, Project, Reply, Row, Tone, fmt};
+use shed_ui_core::{Block, Glyph, Outcome, Page, Project, Reply, Row, Tone, fmt};
 
-use super::{Args, done, empty, halves, joined, section, tabs, text as area, unknown};
+use super::moves::{actions, moved};
+use super::patches::{patch_blocks, said_on_lines};
+use super::views::List;
+use super::{empty, halves, joined, section, stacks, tabs};
 use crate::hub::{Hub, Seat};
+use crate::review::Review;
 use crate::{Error, fail, now};
-use shed_ui_forge::{Forge, Merge, Move, Ways, many, number, text, time, yes};
+use shed_ui_forge::{Forge, many, number, text, time, yes};
 
 const KINDS: [(&str, &str); 5] = [
     ("open", "Open"),
@@ -17,6 +21,15 @@ const KINDS: [(&str, &str); 5] = [
     ("merged", "Merged"),
     ("closed", "Closed"),
 ];
+
+pub const LIST: List = List {
+    id: "pulls",
+    title: "Pull requests",
+    kinds: &KINDS,
+    ask: |hub, kind| hub.ask_all(|forge| forge.pulls(kind).map(stacks::place_all)),
+    row: listed,
+    drafts: true,
+};
 
 #[derive(Default, Clone, Copy, PartialEq, Eq, Debug)]
 struct Checks {
@@ -89,75 +102,17 @@ fn listed(project: &Project, pull: &Value) -> Row {
         .side(joined([size(pull), fmt::ago(now(), time(pull, "/updatedAt"))]))
         .tone(state(pull).1)
         .to(format!("pull/{}/{}", project.id, number(pull, "/number")));
-    dress(row, pull)
-}
-
-fn act(name: &str, verb: &str, at: &(Project, u64)) -> Action {
-    Action::new(name, format!("pull.{verb}"))
-        .arg("project", &at.0.id)
-        .arg("number", at.1.to_string())
-}
-
-fn choices(of: Ways) -> impl Iterator<Item = (String, String)> {
-    of.iter().map(|(id, name)| ((*id).to_owned(), (*name).to_owned()))
-}
-
-fn merge(at: &(Project, u64), pull: &Value, forge: &dyn Forge) -> Action {
-    let action = act("Merge", "merge", at).tone(Tone::Good);
-    if forge.ways().is_empty() {
-        let base = text(pull, "/baseRefName");
-        return if base == "main" {
-            action.input(super::switch("guarded", "Yes, merge into main", false))
-        } else {
-            action.confirm(format!("Merge this into {base}?"))
-        };
-    }
-    action
-        .input(Input::choice("how", "How", choices(forge.ways())))
-        .input(super::switch("delete", "Delete the branch afterwards", true))
-        .input(super::switch("auto", "Wait for the checks to pass", false))
-}
-
-fn open_actions(at: &(Project, u64), pull: &Value, forge: &dyn Forge) -> Vec<Action> {
-    let mut out = Vec::new();
-    if !forge.verdicts().is_empty() {
-        out.push(
-            act("Review", "review", at)
-                .input(Input::choice("how", "Verdict", choices(forge.verdicts())))
-                .input(area("text", "Comment")),
-        );
-    }
-    if yes(pull, "/isDraft") {
-        out.extend(forge.tends().then(|| act("Mark ready", "ready", at)));
+    let place = text(pull, "/stack");
+    let row = dress(row, pull);
+    if place.is_empty() {
+        row
     } else {
-        out.push(merge(at, pull, forge));
+        row.tag(place, Tone::Plain)
     }
-    if forge.tends() {
-        out.push(act("Update branch", "update", at));
-        out.push(
-            act("Close", "close", at)
-                .confirm("Close this pull request without merging it?")
-                .tone(Tone::Bad),
-        );
-    }
-    out
 }
 
-fn actions(at: &(Project, u64), pull: &Value, forge: &dyn Forge) -> Vec<Action> {
-    let ask = area("text", "What should the agent do?").value("Look at this pull request and address what is open.");
-    let mut out = vec![act("Start a thread", "thread", at).input(ask)];
-    match text(pull, "/state").as_str() {
-        "OPEN" => out.extend(open_actions(at, pull, forge)),
-        "CLOSED" if forge.tends() => out.push(act("Reopen", "reopen", at)),
-        _ => {}
-    }
-    out.push(act("Comment", "comment", at).input(area("text", "Comment")));
-    out.push(Action::new(format!("Open on {}", forge.name()), "pull.link").arg("link", text(pull, "/url")));
-    out
-}
-
-fn talk(pull: &Value) -> Vec<Block> {
-    let mut said: Vec<(u64, Row, String)> = Vec::new();
+fn talk(pull: &Value, remarks: &[Value]) -> Vec<Block> {
+    let mut said = said_on_lines(remarks);
     for note in many(pull, "/comments") {
         let at = time(note, "/createdAt");
         let row = Row::new(Glyph::Chat, text(note, "/author/login")).side(fmt::ago(now(), at));
@@ -187,7 +142,7 @@ fn talk(pull: &Value) -> Vec<Block> {
     out
 }
 
-fn summary(pull: &Value) -> Vec<Block> {
+fn summary(pull: &Value, remarks: &[Value]) -> Vec<Block> {
     let names = |at: &str, key: &str| {
         let all = many(pull, at).iter().map(|v| text(v, key));
         all.filter(|n| !n.is_empty()).collect::<Vec<_>>().join(", ")
@@ -230,7 +185,7 @@ fn summary(pull: &Value) -> Vec<Block> {
         Block::Markdown { text: body }
     });
     out.push(section("Conversation", ""));
-    out.extend(talk(pull));
+    out.extend(talk(pull, remarks));
     out
 }
 
@@ -274,12 +229,23 @@ fn commit_rows(pull: &Value) -> Vec<Block> {
     many(pull, "/commits").iter().map(row).collect()
 }
 
+fn file_blocks(forge: &dyn Forge, review: &Review, at: (&str, u64)) -> Result<Vec<Block>, Error> {
+    let mut out = Vec::new();
+    let remarks = forge.remarks(at.1).unwrap_or_else(|e| {
+        let row = Row::new(Glyph::Alert, "What was said on lines could not be read").about(e.0);
+        out.push(row.tone(Tone::Warn).into());
+        Vec::new()
+    });
+    out.extend(patch_blocks(forge.diff(at.1)?, review, &remarks, at));
+    Ok(out)
+}
+
 impl Hub {
     pub(super) fn ask_all(
         &self,
         ask: impl Fn(&dyn Forge) -> Result<Vec<Value>, shed_ui_forge::Error> + Sync,
     ) -> Vec<(Project, Result<Vec<Value>, Error>)> {
-        let projects = self.world().projects.clone();
+        let projects = self.places();
         let ask = &ask;
         std::thread::scope(|scope| {
             let asked: Vec<_> = projects
@@ -298,73 +264,40 @@ impl Hub {
     }
 
     pub(super) fn at_project(&self, id: &str) -> Result<(Project, PathBuf), Error> {
-        let project = self.world().project(id)?.clone();
+        let project = self.project_at(id)?;
         let dir = PathBuf::from(&project.path);
         Ok((project, dir))
-    }
-
-    pub(super) fn pulls_page(&self, kind: &str) -> Page {
-        let kind = if kind.is_empty() { "open" } else { kind };
-        let mut found: Vec<(u64, Row)> = Vec::new();
-        let mut blocks = Vec::new();
-        let asked = self.ask_all(|forge| forge.pulls(kind));
-        let none = asked.is_empty();
-        for (project, pulls) in asked {
-            match pulls {
-                Ok(pulls) => found.extend(pulls.iter().map(|p| (time(p, "/updatedAt"), listed(&project, p)))),
-                Err(e) => blocks.push(Row::new(Glyph::Alert, &project.name).about(e.0).tone(Tone::Bad).into()),
-            }
-        }
-        found.sort_by_key(|(at, _)| std::cmp::Reverse(*at));
-        blocks.extend(found.into_iter().map(|(_, row)| row.into()));
-        if none {
-            blocks.push(empty(
-                "None of your projects is on a site with pull requests. Add one under Settings, Source control.",
-            ));
-        } else if blocks.is_empty() {
-            blocks.push(empty("Nothing here"));
-        }
-        Page {
-            title: "Pull requests".into(),
-            tabs: tabs("pulls", kind, &KINDS),
-            blocks,
-            refresh: 60,
-            ..Page::default()
-        }
     }
 
     pub(super) fn pull_page(&self, rest: &str) -> Result<Page, Error> {
         let (id, rest) = halves(rest);
         let (number, tab) = halves(rest);
+        let (tab, more) = halves(tab);
         let number = super::whole(number)?;
         let tab = if tab.is_empty() { "talk" } else { tab };
         let (project, dir) = self.at_project(id)?;
         let forge = self.forge_at(&dir)?;
-        let pull = forge.pull(number)?;
-        let mut blocks = Vec::new();
+        let (pull, open) = std::thread::scope(|scope| {
+            let open = scope.spawn(|| self.forge_at(&dir)?.pulls("open").map_err(Error::from));
+            (forge.pull(number), open.join())
+        });
+        let pull = pull?;
+        let open = open.ok().and_then(Result::ok).unwrap_or_default();
+        let review = self.review(id, number);
+        let now = text(&pull, "/headRefOid");
+        let known = self.looked(id, number, &now);
+        let mut blocks: Vec<Block> = moved(&pull, &known, (id, number)).into_iter().collect();
         let link = text(&pull, "/url");
-        let world = self.world();
-        let linked = world
-            .threads
-            .values()
-            .map(|l| &l.record.thread)
-            .filter(|t| t.pull_request.as_ref() == Some(&link));
-        for thread in linked {
-            let mut row = Row::new(Glyph::Chat, &thread.title).about("Thread on this pull request");
-            row.thread = Some(thread.id.clone());
-            blocks.push(row.into());
-        }
-        drop(world);
+        blocks.extend(self.linked_rows(&link));
         blocks.extend(match tab {
             "checks" => check_rows(&pull),
             "commits" => commit_rows(&pull),
-            "files" => vec![Block::Diff {
-                text: forge.diff(number)?,
-            }],
-            _ => summary(&pull),
+            "files" => file_blocks(forge.as_ref(), &review, (id, number))?,
+            "guide" => Vec::new(),
+            _ => summary(&pull, &forge.remarks(number).unwrap_or_default()),
         });
         let at = (project, number);
-        Ok(Page {
+        let mut page = Page {
             title: text(&pull, "/title"),
             about: format!("{} #{number}", at.0.name),
             back: Some("pulls/open".into()),
@@ -373,56 +306,26 @@ impl Hub {
                 tab,
                 &[
                     ("talk", "Conversation"),
+                    ("guide", "Guide"),
                     ("files", "Files"),
                     ("checks", "Checks"),
                     ("commits", "Commits"),
                 ],
             ),
-            actions: actions(&at, &pull, forge.as_ref()),
+            actions: actions(&at, &pull, forge.as_ref(), (review.drafts.len(), &known)),
             blocks,
             refresh: 30,
             ..Page::default()
-        })
-    }
-
-    pub(super) fn pull_act(self: &Arc<Self>, verb: &str, args: &Args) -> Result<Outcome, Error> {
-        if verb == "link" {
-            return Ok(Outcome {
-                link: args.some("link"),
-                ..Outcome::default()
-            });
-        }
-        let (project, dir) = self.at_project(args.need("project")?)?;
-        let number = args.number("number")?;
-        let forge = self.forge_at(&dir)?;
-        let step = match verb {
-            "thread" => return self.pull_thread(&project, forge.as_ref(), number, args.need("text")?),
-            "comment" => Move::Comment(args.need("text")?),
-            "review" => {
-                let how = args.get("how");
-                if how != "approve" {
-                    args.need("text")?;
-                }
-                let text = args.get("text");
-                Move::Review { how, text }
-            }
-            "merge" => Move::Merge(Merge {
-                how: args.some("how").map_or("squash", |_| args.get("how")),
-                delete: args.on("delete"),
-                auto: args.on("auto"),
-                guarded: args.on("guarded"),
-            }),
-            "ready" => Move::Ready,
-            "update" => Move::Update,
-            "close" => Move::Close,
-            "reopen" => Move::Reopen,
-            _ => return unknown(),
         };
-        forge.change(number, step)?;
-        Ok(done("Done"))
+        stacks::dress(&mut page, &open, forge.as_ref(), (id, number), tab == "talk");
+        page.actions.extend(self.link_action(&link));
+        if tab == "guide" {
+            self.guide_page(&mut page, id, number, more, forge.as_ref());
+        }
+        Ok(page)
     }
 
-    fn pull_thread(
+    pub(super) fn pull_thread(
         self: &Arc<Self>,
         project: &Project,
         forge: &dyn Forge,
@@ -432,10 +335,10 @@ impl Hub {
         let pull = forge.pull(number)?;
         let link = text(&pull, "/url");
         let start = StartThread {
-            project: project.id.clone(),
+            project: Some(project.id.clone()),
             text: format!("Pull request #{number}: {} ({link})\n\n{ask}", text(&pull, "/title")),
             worktree: true,
-            ..self.starting(project)?
+            ..self.starting(Some(project))?
         };
         let seat = Seat::Pull {
             number,

@@ -250,10 +250,16 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let shed = Server::start()?;
     script(&shed);
     let hub = Hub::open(Config {
+        home: dir.path().join("home"),
         data: dir.path().join("data"),
         shed: shed.socket().to_owned(),
         gh,
+        op: "op".into(),
+        ssh: "ssh".into(),
+        browser: None,
+        bench: std::env::var_os("DEMO_BENCH").map(Into::into),
         port: Some(port),
+        relay: None,
     })?;
     Arc::clone(&hub).follow();
     Arc::clone(&hub).keep();

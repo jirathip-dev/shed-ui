@@ -1,6 +1,6 @@
-use shed_ui_core::call::DiffScope;
+use shed_ui_core::call::{Commit, DiffScope};
 use shed_ui_core::diff::{File, Kind, Line};
-use shed_ui_core::{Changed, Git, GitCall};
+use shed_ui_core::{Changed, Git, GitCall, Repo};
 
 #[uniffi::remote(Enum)]
 pub enum GitCall {
@@ -23,6 +23,15 @@ pub enum GitCall {
     Branches {
         project: String,
     },
+    Repos {
+        project: String,
+    },
+    Join {
+        thread: String,
+    },
+    Draft {
+        thread: String,
+    },
     Commit {
         thread: String,
         message: String,
@@ -35,6 +44,36 @@ pub enum GitCall {
         title: String,
         body: String,
     },
+    Watch {
+        thread: String,
+        on: bool,
+    },
+    Link {
+        thread: String,
+        item: String,
+    },
+    Unlink {
+        thread: String,
+        link: String,
+    },
+    Commits {
+        thread: String,
+    },
+    CommitDiff {
+        thread: String,
+        commit: String,
+    },
+    Pull {
+        thread: String,
+    },
+}
+
+#[uniffi::remote(Record)]
+pub struct Commit {
+    pub id: String,
+    pub title: String,
+    pub by: String,
+    pub at: u64,
 }
 
 #[uniffi::remote(Enum)]
@@ -56,6 +95,17 @@ pub struct Git {
     pub additions: u32,
     pub deletions: u32,
     pub files: Vec<Changed>,
+    pub at: Option<String>,
+    pub repos: Vec<Repo>,
+}
+
+#[uniffi::remote(Record)]
+pub struct Repo {
+    pub name: Option<String>,
+    pub branch: String,
+    pub changed: u32,
+    pub missing: bool,
+    pub pull_request: Option<String>,
 }
 
 #[uniffi::remote(Record)]

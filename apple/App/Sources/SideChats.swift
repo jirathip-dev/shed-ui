@@ -92,8 +92,8 @@ struct SideForm: View {
 extension Model {
     func aside(of thread: String, asking text: String) async -> Bool {
         let start = StartThread(
-            project: "", text: text, agent: "", model: nil, effort: nil, access: .ask, worktree: false, base: nil, files: [],
-            beside: thread
+            project: nil, text: text, agent: "", model: nil, effort: nil, access: .ask, mode: nil, worktree: false,
+            base: nil, files: [], beside: thread, group: nil, also: [], repos: nil, on: nil
         )
         guard case let .thread(side)? = await ask(.thread(.start(start))) else { return false }
         wanted = side.id

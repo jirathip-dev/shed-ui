@@ -1,31 +1,19 @@
-use std::rc::Rc;
-
 use gpui::prelude::*;
 use gpui::{AnyElement, Context, FontWeight, SharedString, div, list, px};
 use shed_ui_core::page::Row;
 use shed_ui_core::{Action, Block, Page, Tone};
 use shed_ui_kit::{
-    Icon, Kind, MONO, Side, Theme, button, dots, icon, icon_button, item, menu, meter, popover, segment, tag,
+    Icon, Kind, MONO, Passage, Side, Theme, button, dots, icon, icon_button, item, menu, meter, popover, segment, tag,
 };
 
 use super::bars::bars_card;
 use super::{Pages, Spot};
-use crate::base::diffs::{code_line, file_line};
+use crate::base::charts::chart_card;
 use crate::base::here::View;
-use crate::base::look::WIDE;
+use crate::base::look::{WIDE, color};
 use crate::base::part::Asks;
 use crate::base::stops::glyph_icon;
-use crate::base::text::{code, copy_button, message, plain, safe};
-
-const fn color(tone: Tone, t: &Theme) -> gpui::Hsla {
-    match tone {
-        Tone::Plain => t.muted,
-        Tone::Good => t.ok,
-        Tone::Warn => t.warn,
-        Tone::Bad => t.bad,
-        Tone::Info => t.info,
-    }
-}
+use crate::base::text::{code_words, copy_button, message, plain, safe};
 
 fn centred(body: impl IntoElement) -> gpui::Div {
     div()
@@ -66,12 +54,13 @@ impl Pages {
             self.list.clone(),
             cx.processor(|this, at, _, cx| this.page_spot(at, cx)),
         );
+        let list = self.list.clone();
         div()
             .flex()
             .flex_col()
             .size_full()
             .child(centred(self.page_top(&page, cx)))
-            .child(rows.flex_1().min_h_0())
+            .child(Passage::new("page-text", rows.flex_1().min_h_0()).pulled(move |by, _, _| list.scroll_by(by)))
             .into_any_element()
     }
 
@@ -121,24 +110,9 @@ impl Pages {
         let page = self.page.clone()?;
         let spot = *self.spots.get(at)?;
         match spot {
-            Spot::File(b, f) => {
-                let files = Rc::clone(self.diffs.get(&b)?);
-                let file = files.get(f)?;
-                let (path, open) = (file.path.clone(), !self.shut.contains(&file.path));
-                let line = file_line(file, open, cx).on_click(cx.listener(move |this, _, _, cx| {
-                    if !this.shut.remove(&path) {
-                        this.shut.insert(path.clone());
-                    }
-                    this.respot();
-                    cx.notify();
-                }));
-                Some(line.into_any_element())
-            }
-            Spot::Line(b, f, l) => {
-                let files = Rc::clone(self.diffs.get(&b)?);
-                let file = files.get(f)?;
-                Some(code_line(file, file.lines.get(l)?, cx))
-            }
+            Spot::File(b, f) => self.patch_file(b, f, cx),
+            Spot::Line(b, f, l) => self.patch_line((b, f, l), cx),
+            Spot::Mark(b, m) => self.patch_mark(b, m, cx),
             Spot::Block(b) => {
                 let is_row = |i: Option<usize>| {
                     let block = i.and_then(|i| page.blocks.get(i));
@@ -172,7 +146,8 @@ impl Pages {
             }
             Block::Code { text } => Self::code_card(at, text, cx),
             Block::Bars { title, bars } => bars_card(title, bars, cx),
-            Block::Diff { .. } => div().into_any_element(),
+            Block::Chart(chart) => chart_card(&format!("page-{at}"), chart, cx),
+            Block::Diff(_) => div().into_any_element(),
             Block::Empty { text } => div()
                 .py(px(36.))
                 .text_center()
@@ -201,7 +176,7 @@ impl Pages {
                     .text_size(px(12.))
                     .line_height(px(18.))
                     .whitespace_nowrap()
-                    .child(code("", text, cx)),
+                    .child(code_words(format!("page-code-{at}"), "", text, cx)),
             )
             .child(div().absolute().top(px(5.)).right(px(5.)).child(copy_button(
                 format!("page-copy-{at}"),
@@ -229,7 +204,7 @@ impl Pages {
             .into_any_element()
     }
 
-    fn some_actions(
+    pub(super) fn some_actions(
         &self,
         id: &'static str,
         at: usize,

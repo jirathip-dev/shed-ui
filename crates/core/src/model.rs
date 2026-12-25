@@ -1,7 +1,15 @@
 use serde::{Deserialize, Serialize};
 
+use crate::applet::Applet;
+use crate::board::Board;
+use crate::fleet::Fleet;
+use crate::graph::Graph;
 use crate::job::Job;
+use crate::linked::Linked;
 use crate::mention;
+use crate::shared::{Extent, Script, Shared};
+use crate::sketch::Sketch;
+use crate::strain::Strain;
 
 /// A folder threads run in.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -16,13 +24,25 @@ pub struct Project {
     /// The shell command that prepares a new worktree.
     pub setup: String,
     pub scripts: Vec<Script>,
-}
-
-/// A command a project offers in its threads' terminals.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Script {
-    pub name: String,
-    pub command: String,
+    /// Folders elsewhere that belong to it too.
+    #[serde(default)]
+    pub folders: Vec<String>,
+    /// Which files its new worktrees have; none: as its shared file says.
+    #[serde(default)]
+    pub files: Option<Extent>,
+    /// Repositories in its folder that are left out, by name.
+    #[serde(default)]
+    pub ignored: Vec<String>,
+    /// Before all others in every list.
+    pub pinned: bool,
+    /// Its place in the lists; none: after those with a place.
+    pub rank: Option<u64>,
+    /// Out of the lists to choose from; its threads stay.
+    pub archived: bool,
+    /// What the shared file in its folder says.
+    pub shared: Option<Shared>,
+    /// The commands of the shared file that the person allowed.
+    pub trusted: Option<String>,
 }
 
 /// Where a thread stands.
@@ -53,6 +73,9 @@ pub enum Access {
     Ask,
     Full,
 }
+
+/// Snoozed until this time means until the person wakes it.
+pub const FOREVER: u64 = 253_402_300_799;
 
 /// One conversation with an agent, as every list shows it.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -85,6 +108,10 @@ pub struct Thread {
     pub pull_request: Option<String>,
     /// `open`, `merged` or `closed`, once it was looked up.
     pub pull_state: Option<String>,
+    /// Its agent hears what happens to the pull request.
+    pub watched: bool,
+    /// What else its work has to do with.
+    pub linked: Vec<Linked>,
     /// Out of the way until this time, or until it asks for something.
     pub snoozed: Option<u64>,
     /// Kept, but in no list.
@@ -93,6 +120,40 @@ pub struct Thread {
     pub parent: Option<String>,
     /// The agent of the parent handed it this work.
     pub task: bool,
+    /// The name it shares with the threads it is listed with.
+    pub group: Option<String>,
+    /// Its place in the list, in microseconds like [`Thread::height`]: when it last came up, or where a person put it.
+    pub rank: Option<u64>,
+    /// What the person may say next, written by a small model.
+    pub next: Option<String>,
+    /// Its agent stopped at a usage limit.
+    pub limit: Option<Limit>,
+    /// How many messages of a guest wait, when it is shared with one.
+    #[serde(default)]
+    pub guest: Option<u32>,
+    /// Where it went on; the one here is only for reading then.
+    #[serde(default)]
+    pub moved: Option<Moved>,
+    /// The name of the live picture its agent has open.
+    #[serde(default)]
+    pub glass: Option<String>,
+}
+
+/// The other computer a thread moved to.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Moved {
+    pub name: String,
+    /// The page that shows it there.
+    pub place: String,
+}
+
+/// A usage limit a thread ran into.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Limit {
+    pub since: u64,
+    pub resets: Option<u64>,
+    /// When the thread goes on by itself.
+    pub resume: Option<u64>,
 }
 
 impl Thread {
@@ -102,6 +163,12 @@ impl Thread {
         mention::link(&self.title, &format!("{}{}", mention::THREAD_LINK, self.id))
     }
 
+    /// Whether a guest wrote since so many messages waited.
+    #[must_use]
+    pub fn guest_wrote(&self, before: Option<u32>) -> bool {
+        self.guest.unwrap_or(0) > before.unwrap_or(0)
+    }
+
     /// What is worth telling about a thread that stood at `was` before.
     #[must_use]
     pub const fn news(&self, was: Status) -> Option<&'static str> {
@@ -109,7 +176,8 @@ impl Thread {
             (Status::Approval, Status::Approval) | (Status::Failed, Status::Failed) => None,
             (_, Status::Approval) => Some("Needs your answer"),
             (_, Status::Failed) => Some("Stopped with an error"),
-            (_, Status::Idle) if was.busy() => Some("Finished"),
+            (_, Status::Idle) if was.busy() && self.limit.is_some() => Some("Reached its usage limit"),
+            (_, Status::Idle) if was.busy() && !self.settled => Some("Finished"),
             _ => None,
         }
     }
@@ -143,6 +211,10 @@ pub enum Body {
     Note {
         text: String,
     },
+    Chart(Graph),
+    Sketch(Sketch),
+    Applet(Applet),
+    Board(Board),
     TurnEnd {
         secs: u64,
         reason: String,
@@ -263,6 +335,9 @@ pub struct Agent {
     pub installed: bool,
     pub models: Vec<Named>,
     pub efforts: Vec<String>,
+    /// Its own modes, as its last session told them.
+    #[serde(default)]
+    pub modes: Vec<Named>,
 }
 
 /// A paired client.
@@ -296,6 +371,11 @@ pub struct Snapshot {
     pub threads: Vec<Thread>,
     pub agents: Vec<Agent>,
     pub defaults: Defaults,
+    /// What the computer runs short of.
+    #[serde(default)]
+    pub strains: Vec<Strain>,
+    #[serde(default)]
+    pub fleet: Fleet,
 }
 
 /// A checkout's git state.
@@ -313,6 +393,24 @@ pub struct Git {
     pub additions: u32,
     pub deletions: u32,
     pub files: Vec<Changed>,
+    /// The repository this is about, when it is not the folder itself.
+    #[serde(default)]
+    pub at: Option<String>,
+    /// Every repository there is, when there are several.
+    #[serde(default)]
+    pub repos: Vec<Repo>,
+}
+
+/// One of the repositories of a thread.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Repo {
+    /// None: the folder itself.
+    pub name: Option<String>,
+    pub branch: String,
+    pub changed: u32,
+    /// The thread's worktree does not have it yet.
+    pub missing: bool,
+    pub pull_request: Option<String>,
 }
 
 impl Git {
@@ -369,14 +467,17 @@ pub struct Screen {
 #[serde(tag = "event", rename_all = "snake_case")]
 pub enum Event {
     Resync,
+    Agents {
+        agents: Vec<Agent>,
+    },
     Project {
-        project: Project,
+        project: Box<Project>,
     },
     ProjectRemoved {
         id: String,
     },
     Thread {
-        thread: Thread,
+        thread: Box<Thread>,
     },
     ThreadRemoved {
         id: String,
@@ -416,6 +517,9 @@ pub enum Event {
     },
     Job {
         job: Job,
+    },
+    Strains {
+        strains: Vec<Strain>,
     },
 }
 

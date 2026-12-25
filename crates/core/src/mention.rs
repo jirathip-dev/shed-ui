@@ -2,6 +2,8 @@ use serde::{Deserialize, Serialize};
 
 /// How a link to a thread starts; its id follows.
 pub const THREAD_LINK: &str = "shed-ui://thread/";
+/// What a link to a thread on another computer begins with: the computer and the thread follow.
+pub const FAR_LINK: &str = "shed-ui://far/";
 
 /// Pasted text of this many bytes is attached as a file.
 pub const LONG_PASTE: usize = 32 << 10;

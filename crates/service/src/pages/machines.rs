@@ -91,6 +91,7 @@ impl Hub {
                 .into(),
         ];
         blocks.extend(self.shed().machines()?.iter().map(|m| listed(m).into()));
+        blocks.extend(self.computer_blocks());
         let add = Action::new("Add a computer", "machine.add")
             .input(line("name", "Name"))
             .input(line("target", "SSH address").hint("user@host"));

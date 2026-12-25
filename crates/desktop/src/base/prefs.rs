@@ -1,9 +1,11 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
+use gpui::{App, Global};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
+use shed_ui_core::timeline::Noise;
 use shed_ui_kit::Appearance;
 
 /// What this window remembers for itself; everything shared lives in the service.
@@ -15,11 +17,29 @@ pub struct Prefs {
     pub panel: f32,
     pub sidebar_open: bool,
     pub details_open: bool,
+    pub changes: Changes,
+    pub noise: Noise,
     /// The shortcuts that were changed.
     pub keys: BTreeMap<String, String>,
     #[serde(flatten)]
     own: Map<String, Value>,
 }
+
+/// How changes look, in the panel and in pull requests.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Changes {
+    /// Those of white space are left out.
+    pub calm: bool,
+    /// Blue and orange, for eyes that take green for red.
+    pub blue: bool,
+}
+
+/// What the file says, for the other windows.
+#[derive(Clone)]
+pub struct Saved(pub Prefs);
+
+impl Global for Saved {}
 
 impl Default for Prefs {
     fn default() -> Self {
@@ -29,6 +49,8 @@ impl Default for Prefs {
             panel: 520.,
             sidebar_open: true,
             details_open: true,
+            changes: Changes::default(),
+            noise: Noise::default(),
             keys: BTreeMap::new(),
             own: Map::new(),
         }
@@ -50,7 +72,11 @@ impl Prefs {
         prefs
     }
 
-    pub fn save(&self) {
+    pub fn save(&self, cx: &mut App) {
+        if cx.try_global::<Saved>().is_some_and(|saved| saved.0 == *self) {
+            return;
+        }
+        cx.set_global(Saved(self.clone()));
         if let Ok(text) = serde_json::to_vec_pretty(self) {
             std::fs::write(folder().join("desktop.json"), text).ok();
         }

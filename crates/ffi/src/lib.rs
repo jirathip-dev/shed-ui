@@ -1,26 +1,46 @@
 uniffi::setup_scaffolding!();
 
+mod glass;
+mod leaf;
 mod shapes;
 mod sheet;
+mod spoken;
+mod strains;
+mod waiting;
+mod work;
 
 use std::collections::BTreeSet;
 use std::fmt;
+use std::path::Path;
 use std::sync::Arc;
 
 use shed_ui_client::{Link, Session};
-use shed_ui_core::call::Paired;
+use shed_ui_core::aim::{self, Aimed};
+use shed_ui_core::applet::Told;
+use shed_ui_core::call::{Commit, Paired};
 use shed_ui_core::diff::{self, File, Line};
+use shed_ui_core::face::{self, Face};
+use shed_ui_core::graph::Graph;
 use shed_ui_core::highlight::{self, Token};
-use shed_ui_core::markdown::{self, Block};
+use shed_ui_core::keys;
+use shed_ui_core::markdown::{self, Block, Span};
 use shed_ui_core::mention::{self, Said};
 use shed_ui_core::store::Sections;
-use shed_ui_core::timeline::{self, Row};
+use shed_ui_core::tex::{self, Math};
+use shed_ui_core::timeline::{self, Noise, Row};
 use shed_ui_core::{
-    Approval, Cell, Choice, Command, Device, Entry, Git, Named, Offer, Outcome, Port, Project, Reply, Snapshot, Status,
-    Thread, Tool, fmt as text, web,
+    Approval, Board, Cell, Choice, Command, Device, Entry, Git, Glass, Hit, Named, Offer, Outcome, Port, Project,
+    Reply, Snapshot, Thread, Tool, fmt as text, sketch, web,
 };
 
+pub use leaf::{FileRuns, LineRun, action_on_file, action_on_line};
 pub use sheet::{Fact, Part, Sheet, Stop, stops};
+pub use spoken::Spoken;
+pub use waiting::{Packed, Waiting};
+pub use work::{
+    folder_name, linked_name, news, project_folders, project_scripts, project_starts, pull_place, repo_id, thread_link,
+    thread_runs, unfinished, worker,
+};
 
 /// Why a call failed; its text is what the user reads.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Error)]
@@ -54,12 +74,18 @@ impl From<shed_ui_client::Error> for Trouble {
 
 /// What a command answers. An opened thread is read with [`Connection::thread`] instead.
 #[derive(Debug, Clone, uniffi::Enum)]
+#[expect(clippy::large_enum_variant, reason = "Swift gets this shape, and answers are few")]
 pub enum Answer {
+    Applet { told: Told },
+    Boards { boards: Vec<Board> },
     Code { code: String, expires: u64 },
+    Commits { commits: Vec<Commit> },
     Devices { devices: Vec<Device> },
     Done,
     Entries { entries: Vec<Entry> },
     Git { git: Git },
+    Glasses { glasses: Vec<Glass> },
+    Hits { hits: Vec<Hit> },
     Names { names: Vec<String> },
     Offers { offers: Vec<Offer> },
     Outcome { outcome: Outcome },
@@ -69,23 +95,28 @@ pub enum Answer {
     Prompt { text: String, files: Vec<String> },
     Terminal { terminal: String },
     Text { text: String },
-    Thread { thread: Thread },
+    Thread { thread: Box<Thread> },
 }
 
 impl From<Reply> for Answer {
     fn from(reply: Reply) -> Self {
         match reply {
+            Reply::Applet { told } => Self::Applet { told },
+            Reply::Boards { boards } => Self::Boards { boards },
             Reply::Code { code, expires } => Self::Code { code, expires },
+            Reply::Commits { commits } => Self::Commits { commits },
             Reply::Devices { devices } => Self::Devices { devices },
             Reply::Done | Reply::Detail { .. } => Self::Done,
             Reply::Entries { entries } => Self::Entries { entries },
             Reply::Git { git } => Self::Git { git },
+            Reply::Glasses { glasses } => Self::Glasses { glasses },
+            Reply::Hits { hits } => Self::Hits { hits },
             Reply::Names { names } => Self::Names { names },
             Reply::Offers { offers } => Self::Offers { offers },
             Reply::Outcome { outcome } => Self::Outcome { outcome },
             Reply::Page { page } => Self::Page { page: (*page).into() },
             Reply::Ports { ports } => Self::Ports { ports },
-            Reply::Project { project } => Self::Project { project },
+            Reply::Project { project } => Self::Project { project: *project },
             Reply::Prompt { text, files } => Self::Prompt { text, files },
             Reply::Terminal { terminal } => Self::Terminal { terminal },
             Reply::Text { text } => Self::Text { text },
@@ -146,9 +177,30 @@ pub struct Connection {
 impl Connection {
     #[uniffi::constructor]
     #[expect(clippy::needless_pass_by_value, reason = "Swift hands over what it passes")]
-    pub fn open(url: String, token: String, listener: Arc<dyn Listener>) -> Result<Self, Trouble> {
-        let session = Session::open(&url, &token, move || listener.changed())?;
+    pub fn open(url: String, token: String, folder: String, listener: Arc<dyn Listener>) -> Result<Self, Trouble> {
+        let session = Session::open_kept(&url, &token, Path::new(&folder), move || listener.changed())?;
         Ok(Self { session })
+    }
+
+    /// Write down what is known now, to read it when the service cannot be reached.
+    pub fn keep(&self) {
+        self.session.keep();
+    }
+
+    /// Do it now, or keep it until the service is back. Without an answer it waits.
+    pub async fn post(&self, command: Command, files: Vec<Packed>) -> Result<Option<Answer>, Trouble> {
+        let files = files.into_iter().map(Into::into).collect();
+        Ok(self.session.post(command, files).await?.map(Into::into))
+    }
+
+    /// What waits for the service, the oldest first.
+    pub fn waiting(&self) -> Vec<Waiting> {
+        self.session.letters().iter().map(Into::into).collect()
+    }
+
+    /// Take back something that waits.
+    pub fn take_back(&self, id: &str) {
+        self.session.take_back(id);
     }
 
     /// Ask the service for something.
@@ -196,19 +248,24 @@ impl Connection {
         self.session.store().sections(query, project.as_deref())
     }
 
+    /// The groups that a thread can join.
+    pub fn groups(&self) -> Vec<String> {
+        self.session.store().groups()
+    }
+
     /// The side chats of a thread, the newest first.
     pub fn asides(&self, thread: &str) -> Vec<Thread> {
         self.session.store().asides(thread)
     }
 
     /// The thread, once `OpenThread` has loaded it. `unfolded` holds the ids of the rows the reader opened.
-    pub fn thread(&self, id: &str, unfolded: Vec<u64>) -> Option<Conversation> {
+    pub fn thread(&self, id: &str, unfolded: Vec<u64>, noise: Noise) -> Option<Conversation> {
         let store = self.session.store();
         let detail = store.details.get(id)?;
         let unfolded: BTreeSet<u64> = unfolded.into_iter().collect();
         Some(Conversation {
             thread: detail.thread.clone(),
-            rows: timeline::rows(&detail.items, &unfolded),
+            rows: timeline::rows(&detail.items, &unfolded, noise),
             approval: detail.approval.clone(),
             modes: detail.modes.clone(),
             mode: detail.mode.clone(),
@@ -245,10 +302,47 @@ pub fn markdown_blocks(text: &str) -> Vec<Block> {
     markdown::parse(text)
 }
 
+/// The parts of a formula.
 #[uniffi::export]
 #[must_use]
-pub fn diff_files(text: &str) -> Vec<File> {
-    diff::parse(text)
+pub fn formula_parts(tex: &str) -> Vec<Math> {
+    tex::read(tex)
+}
+
+/// How many lines of type the highest of these parts is.
+#[uniffi::export]
+#[must_use]
+#[expect(clippy::needless_pass_by_value, reason = "Swift hands over what it passes")]
+pub fn formula_lines(items: Vec<Math>) -> u32 {
+    tex::most(&items)
+}
+
+/// Where a run of text leads.
+#[uniffi::export]
+#[must_use]
+#[expect(clippy::needless_pass_by_value, reason = "Swift hands over what it passes")]
+pub fn span_link(span: Span) -> Option<String> {
+    aim::of(&span)
+}
+
+/// The file that a link of a message leads to.
+#[uniffi::export]
+#[must_use]
+pub fn file_link(link: &str) -> Option<Aimed> {
+    aim::file(link)
+}
+
+#[uniffi::export]
+#[must_use]
+pub fn may_be_ours(link: &str) -> bool {
+    aim::may_be_ours(link)
+}
+
+#[uniffi::export]
+#[must_use]
+pub fn diff_files(text: &str, calm: bool) -> Vec<File> {
+    let files = diff::parse(text);
+    if calm { diff::calm(files) } else { files }
 }
 
 /// The lines an edit replaced.
@@ -284,12 +378,12 @@ pub fn approval_answers(approval: Approval) -> Answers {
     }
 }
 
-/// Whether there is something left to commit, push or open a pull request for.
+/// The numbers of a chart as a Markdown table.
 #[uniffi::export]
 #[must_use]
 #[expect(clippy::needless_pass_by_value, reason = "Swift hands over what it passes")]
-pub fn unfinished(git: Git, pull_request: bool) -> bool {
-    git.unfinished(pull_request)
+pub fn chart_table(chart: Graph) -> String {
+    chart.table()
 }
 
 #[uniffi::export]
@@ -311,14 +405,6 @@ pub fn since(now: u64, then: u64) -> String {
     text::since(now, then)
 }
 
-/// What is worth telling about a thread that stood at `was` before.
-#[uniffi::export]
-#[must_use]
-#[expect(clippy::needless_pass_by_value, reason = "Swift hands over what it passes")]
-pub fn news(thread: Thread, was: Status) -> Option<String> {
-    thread.news(was).map(str::to_owned)
-}
-
 /// A prompt in pieces, so that its links read as their names.
 #[uniffi::export]
 #[must_use]
@@ -333,18 +419,18 @@ pub fn is_long_paste(text: &str) -> bool {
     text.len() >= mention::LONG_PASTE
 }
 
+/// Whether a key, token or password stands in a text.
+#[uniffi::export]
+#[must_use]
+pub fn holds_key(text: &str) -> bool {
+    !keys::within(text).is_empty()
+}
+
 /// A name for a pasted text that is not among those attached already.
 #[uniffi::export]
 #[must_use]
 pub fn pasted_name(taken: &[String]) -> String {
     mention::pasted_name(taken)
-}
-
-/// A link to a thread, for a prompt.
-#[uniffi::export]
-#[must_use]
-pub fn thread_link(thread: &Thread) -> String {
-    thread.link()
 }
 
 /// Text as a quote that an answer can follow.
@@ -365,6 +451,34 @@ pub fn upload_name(upload: &str) -> String {
 #[must_use]
 pub fn is_picture(name: &str) -> bool {
     text::is_picture(name)
+}
+
+/// Whether a form asks for this field, seen from what is filled in so far.
+#[uniffi::export]
+#[must_use]
+pub fn is_asked(input: &shed_ui_core::Input, filled: &[shed_ui_core::Arg]) -> bool {
+    input.asked(filled)
+}
+
+/// Whether a file with this name holds text that can be read and changed.
+#[uniffi::export]
+#[must_use]
+pub fn is_text(name: &str) -> bool {
+    face::is_text(name)
+}
+
+/// Whether a file with this name is an archive that can be looked into.
+#[uniffi::export]
+#[must_use]
+pub fn is_pack(name: &str) -> bool {
+    Face::of(name) == Face::Pack
+}
+
+/// Whether a file with this name is more than its text, such as a table or a page.
+#[uniffi::export]
+#[must_use]
+pub fn is_drawn(name: &str) -> bool {
+    !matches!(Face::of(name), Face::Prose | Face::Code)
 }
 
 #[uniffi::export]
@@ -397,13 +511,6 @@ pub fn agent_name(id: &str) -> String {
     text::agent_name(id)
 }
 
-/// A message as someone would read it out.
-#[uniffi::export]
-#[must_use]
-pub fn spoken_text(text: &str) -> String {
-    markdown::spoken(text)
-}
-
 /// The web address a person means by what they typed.
 #[uniffi::export]
 #[must_use]
@@ -411,11 +518,57 @@ pub fn web_address(typed: &str) -> Option<String> {
     web::address(typed)
 }
 
+/// The whole page to load for the HTML an agent made.
+#[uniffi::export]
+#[must_use]
+pub fn sketch_document(html: &str, dark: bool) -> String {
+    sketch::document(html, dark)
+}
+
+/// Script that gives how high that page is.
+#[uniffi::export]
+#[must_use]
+pub fn sketch_high() -> String {
+    sketch::HIGH.to_owned()
+}
+
 /// Script that lets a finger choose an element of a page.
 #[uniffi::export]
 #[must_use]
 pub fn pick_script() -> String {
     web::PICK.to_owned()
+}
+
+/// Script that lets a finger mark a part of the page.
+#[must_use]
+#[uniffi::export]
+pub fn mark_script() -> String {
+    web::MARK.to_owned()
+}
+
+/// Left, top, width and height of a marked part, and what to say of it.
+#[derive(uniffi::Record)]
+pub struct MarkedPart {
+    pub left: f64,
+    pub top: f64,
+    pub width: f64,
+    pub height: f64,
+    pub text: String,
+}
+
+/// What a marked part left.
+#[must_use]
+#[uniffi::export]
+pub fn marked_part(said: &str) -> Option<MarkedPart> {
+    let web::Marked { rect, text } = web::marked(said)?;
+    let [left, top, width, height] = rect;
+    Some(MarkedPart {
+        left,
+        top,
+        width,
+        height,
+        text,
+    })
 }
 
 /// Script that gives the chosen element's description, or nothing yet.

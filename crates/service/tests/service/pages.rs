@@ -1,3 +1,5 @@
+use std::path::Path;
+
 use crate::rig::{rig, rows, until};
 use serde_json::json;
 use shed_client::proto::Method;
@@ -78,6 +80,17 @@ fn a_scheduled_task_starts_once_when_due_and_waits_for_its_last_thread() {
     rig.finish(&thread.id, "Tidy up", "ok");
     rig.hub.run_due(now + 1_300);
     assert_eq!(runs(), 2);
+    let alone = [("project", ""), ("name", "Alone")];
+    let place = rig
+        .act("schedule.save", &[&form[2..], &alone].concat())
+        .unwrap()
+        .place
+        .unwrap();
+    rig.act("schedule.run", &[("id", place.strip_prefix("schedule/").unwrap())])
+        .unwrap();
+    let snapshot = rig.hub.snapshot();
+    let own = snapshot.threads.iter().find(|t| t.title == "Alone").unwrap();
+    assert!(own.project.is_none() && Path::new(&own.cwd).starts_with(rig.hub.scratch()));
     assert!(
         rig.act("schedule.save", &[&form[..4], &[("minutes", "0")]].concat())
             .is_err()

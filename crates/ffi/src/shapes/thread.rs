@@ -1,6 +1,6 @@
-use shed_ui_core::call::StartThread;
+use shed_ui_core::call::{Picked, StartThread};
 use shed_ui_core::store::Sections;
-use shed_ui_core::{Access, Approval, Choice, Defaults, Status, Thread, ThreadCall};
+use shed_ui_core::{Access, Approval, Choice, Defaults, Limit, Linked, Moved, Status, Thread, ThreadCall, Tie};
 
 #[uniffi::remote(Enum)]
 pub enum ThreadCall {
@@ -9,6 +9,9 @@ pub enum ThreadCall {
         thread: String,
     },
     Seen {
+        thread: String,
+    },
+    Unread {
         thread: String,
     },
     Send {
@@ -35,6 +38,11 @@ pub enum ThreadCall {
         thread: String,
         approval: String,
         choice: String,
+    },
+    SetAgent {
+        thread: String,
+        agent: String,
+        model: Option<String>,
     },
     SetModel {
         thread: String,
@@ -66,6 +74,9 @@ pub enum ThreadCall {
         thread: String,
         title: String,
     },
+    Retitle {
+        thread: String,
+    },
     Settle {
         thread: String,
         settled: bool,
@@ -77,6 +88,14 @@ pub enum ThreadCall {
     Snooze {
         thread: String,
         until: Option<u64>,
+    },
+    SnoozeTill {
+        thread: String,
+        when: String,
+    },
+    Relocate {
+        thread: String,
+        project: Option<String>,
     },
     Archive {
         thread: String,
@@ -93,16 +112,27 @@ pub enum ThreadCall {
 
 #[uniffi::remote(Record)]
 pub struct StartThread {
-    pub project: String,
+    pub project: Option<String>,
     pub text: String,
     pub agent: String,
     pub model: Option<String>,
     pub effort: Option<String>,
     pub access: Access,
+    pub mode: Option<String>,
     pub worktree: bool,
     pub base: Option<String>,
     pub files: Vec<String>,
     pub beside: Option<String>,
+    pub group: Option<String>,
+    pub also: Vec<Picked>,
+    pub repos: Option<Vec<String>>,
+    pub on: Option<String>,
+}
+
+#[uniffi::remote(Record)]
+pub struct Picked {
+    pub agent: String,
+    pub model: Option<String>,
 }
 
 #[uniffi::remote(Enum)]
@@ -145,10 +175,41 @@ pub struct Thread {
     pub window: u64,
     pub pull_request: Option<String>,
     pub pull_state: Option<String>,
+    pub watched: bool,
+    pub linked: Vec<Linked>,
     pub snoozed: Option<u64>,
     pub archived: bool,
     pub parent: Option<String>,
     pub task: bool,
+    pub group: Option<String>,
+    pub rank: Option<u64>,
+    pub next: Option<String>,
+    pub limit: Option<Limit>,
+    pub guest: Option<u32>,
+    pub moved: Option<Moved>,
+    pub glass: Option<String>,
+}
+
+#[uniffi::remote(Record)]
+pub struct Moved {
+    pub name: String,
+    pub place: String,
+}
+
+#[uniffi::remote(Record)]
+pub struct Linked {
+    pub link: String,
+    pub place: Option<String>,
+    pub kind: Tie,
+    pub title: String,
+    pub state: Option<String>,
+}
+
+#[uniffi::remote(Enum)]
+pub enum Tie {
+    Pull,
+    Issue,
+    Site,
 }
 
 #[uniffi::remote(Record)]

@@ -1,9 +1,10 @@
-use shed_ui_core::{Action, Arg, Bar, Glyph, Input, InputKind, Named, Outcome, PageCall, Tab, Tag, Tone};
+use shed_ui_core::{Action, Arg, Bar, Glyph, Input, InputKind, Named, Only, Outcome, PageCall, Remark, Tab, Tag, Tone};
 
 #[uniffi::remote(Enum)]
 pub enum PageCall {
     Show { place: String },
     Act { act: String, args: Vec<Arg> },
+    Find { link: String },
 }
 
 #[uniffi::remote(Record)]
@@ -70,6 +71,18 @@ pub struct Action {
 }
 
 #[uniffi::remote(Record)]
+pub struct Remark {
+    pub path: String,
+    pub line: u32,
+    pub old: bool,
+    pub by: String,
+    pub side: String,
+    pub text: String,
+    pub draft: bool,
+    pub actions: Vec<Action>,
+}
+
+#[uniffi::remote(Record)]
 pub struct Arg {
     pub key: String,
     pub value: String,
@@ -85,6 +98,12 @@ pub enum InputKind {
 }
 
 #[uniffi::remote(Record)]
+pub struct Only {
+    pub key: String,
+    pub values: Vec<String>,
+}
+
+#[uniffi::remote(Record)]
 pub struct Input {
     pub key: String,
     pub label: String,
@@ -92,6 +111,7 @@ pub struct Input {
     pub hint: String,
     pub kind: InputKind,
     pub options: Vec<Named>,
+    pub only: Vec<Only>,
 }
 
 #[uniffi::remote(Record)]

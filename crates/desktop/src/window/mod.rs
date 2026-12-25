@@ -1,3 +1,4 @@
+mod apart;
 mod details;
 mod frame;
 #[cfg(feature = "shots")]

@@ -25,9 +25,11 @@ fn choices<T: Asks>(thread: &str, approval: &Approval, cx: &Context<T>) -> Div {
             .when(long, |s| s.h_auto().py(px(6.)).whitespace_normal())
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.ask(answer.clone(), window, cx, |this, reply, _, cx| {
-                    if let Reply::Outcome { outcome } = reply
-                        && let Some(form) = outcome.ask
-                    {
+                    let Reply::Outcome { outcome } = reply else { return };
+                    if let Some(place) = outcome.place {
+                        this.go(place, cx);
+                    }
+                    if let Some(form) = outcome.ask {
                         this.tell_all(News::Fill(form, outcome.text), cx);
                     }
                 });

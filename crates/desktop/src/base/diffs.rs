@@ -4,7 +4,7 @@ use shed_ui_core::diff::{File, Kind, Line};
 use shed_ui_core::highlight::language;
 use shed_ui_kit::{Icon, MONO, Theme, icon};
 
-use crate::base::text::code;
+use crate::base::text::code_words;
 
 pub(crate) const fn shade(kind: Kind, t: &Theme) -> Hsla {
     match kind {
@@ -34,8 +34,8 @@ pub(crate) fn file_line(file: &File, open: bool, cx: &App) -> Stateful<Div> {
                 .child(file.path.clone()),
         )
         .children(file.note.clone().map(|n| div().text_color(t.faint).child(n)))
-        .child(div().text_color(t.ok).child(format!("+{}", file.additions)))
-        .child(div().text_color(t.bad).child(format!("-{}", file.deletions)))
+        .child(div().text_color(t.plus).child(format!("+{}", file.additions)))
+        .child(div().text_color(t.minus).child(format!("-{}", file.deletions)))
 }
 
 pub(crate) fn code_line(file: &File, line: &Line, cx: &App) -> AnyElement {
@@ -63,7 +63,9 @@ pub(crate) fn code_line(file: &File, line: &Line, cx: &App) -> AnyElement {
             .text_color(t.faint)
             .child(n.map_or_default(|n| n.to_string()))
     };
-    let text = code(language(&file.path), &line.text, cx);
+    let place = [line.old, line.new].map(|n| n.map_or_default(|n| n.to_string()));
+    let id = format!("{}:{}", file.path, place.join(":"));
+    let text = code_words(id, language(&file.path), &line.text, cx);
     row.bg(shade(line.kind, &t))
         .child(number(line.old))
         .child(number(line.new))

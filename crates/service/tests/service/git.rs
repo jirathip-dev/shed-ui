@@ -31,9 +31,20 @@ fn a_commit_is_pushed_and_then_only_the_pull_request_is_left() {
     };
     let after = git(commit);
     assert_eq!((after.files.len(), after.commits, after.ahead), (0, 1, 1));
-    let after = git(GitCall::Push { thread: id });
+    let after = git(GitCall::Push { thread: id.clone() });
     assert_eq!((after.commits, after.ahead, after.upstream), (1, 0, true));
     assert!(after.unfinished(false));
+    let Reply::Commits { commits } = rig.call(GitCall::Commits { thread: id.clone() }) else {
+        panic!("no commits")
+    };
+    assert_eq!(commits[0].title, "Add new.txt");
+    let (thread, commit) = (id.clone(), commits[0].id.clone());
+    let Reply::Text { text } = rig.call(GitCall::CommitDiff { thread, commit }) else {
+        panic!("no diff")
+    };
+    assert!(text.contains("+++ b/new.txt"), "{text}");
+    let text = "Nothing new to pull".into();
+    assert_eq!(rig.call(GitCall::Pull { thread: id }), Reply::Text { text });
 }
 
 #[test]

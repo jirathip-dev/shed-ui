@@ -53,10 +53,12 @@ public enum Source: Sendable {
 public final class Ears: Sendable {
     private let source: Source
     private let locale: Locale
+    private let microphones: [String]
     private let ended = AsyncStream<Void>.makeStream()
+    private let spellings = AsyncStream<[String]>.makeStream(bufferingPolicy: .bufferingNewest(1))
 
-    public init(_ source: Source = .microphone, language: String = "") {
-        self.source = source
+    public init(_ source: Source = .microphone, language: String = "", microphones: [String] = []) {
+        (self.source, self.microphones) = (source, microphones)
         locale = language.isEmpty ? .current : Locale(identifier: language)
     }
 
@@ -71,6 +73,7 @@ public final class Ears: Sendable {
     }
 
     public func stop() { ended.continuation.finish() }
+    public func expect(_ words: [String]) { spellings.continuation.yield(words) }
 
     public func listen() -> AsyncThrowingStream<Heard, Error> {
         AsyncThrowingStream { out in
@@ -87,9 +90,7 @@ public final class Ears: Sendable {
     }
 
     private func run(_ out: AsyncThrowingStream<Heard, Error>.Continuation) async throws {
-        if case .microphone = source, await !AVAudioApplication.requestRecordPermission() {
-            throw Trouble("Allow the microphone in the system settings first")
-        }
+        if case .microphone = source { try await Microphone.allowed() }
         let kind = try await Kind.hearing(locale)
         if let request = try await AssetInventory.assetInstallationRequest(supporting: [kind.module]) {
             out.yield(.loading)
@@ -106,17 +107,31 @@ public final class Ears: Sendable {
                 if final { settled += text }
             }
         }
+        let hints = Task {
+            for await words in spellings.stream {
+                let context = AnalysisContext()
+                context.contextualStrings[.general] = words
+                try? await analyzer.setContext(context)
+            }
+        }
+        defer { hints.cancel() }
         try await withTaskCancellationHandler {
             switch source {
             case let .file(url):
                 out.yield(.listening)
                 try await analyzer.start(inputAudioFile: AVAudioFile(forReading: url), finishAfterFile: true)
             case .microphone:
-                let microphone = try Microphone(format) { out.yield(.level($0)) }
-                try await analyzer.start(inputSequence: microphone.input)
+                let (input, feed) = AsyncStream<AnalyzerInput>.makeStream()
+                let microphone = try Microphone(format, from: microphones) {
+                    feed.yield(AnalyzerInput(buffer: $0))
+                } level: {
+                    out.yield(.level($0))
+                }
+                try await analyzer.start(inputSequence: input)
                 out.yield(.listening)
                 for await _ in ended.stream {}
                 microphone.stop()
+                feed.finish()
                 try await analyzer.finalizeAndFinishThroughEndOfInput()
             }
             try await said.value

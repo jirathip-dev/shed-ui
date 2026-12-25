@@ -1,6 +1,8 @@
 use serde::{Deserialize, Serialize};
 
+use crate::graph::Graph;
 use crate::model::Named;
+use crate::patch::Patch;
 
 /// A screen the service describes and both apps draw the same way.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -34,7 +36,8 @@ pub enum Block {
     Markdown { text: String },
     Code { text: String },
     Bars { title: String, bars: Vec<Bar> },
-    Diff { text: String },
+    Chart(Graph),
+    Diff(Patch),
     Empty { text: String },
 }
 
@@ -235,6 +238,13 @@ pub enum InputKind {
     Choice,
 }
 
+/// A field that is asked for only while another has one of these values.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Only {
+    pub key: String,
+    pub values: Vec<String>,
+}
+
 /// One field of an action's form.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -245,6 +255,7 @@ pub struct Input {
     pub hint: String,
     pub kind: InputKind,
     pub options: Vec<Named>,
+    pub only: Vec<Only>,
 }
 
 impl Input {
@@ -274,6 +285,25 @@ impl Input {
     pub fn value(mut self, value: impl Into<String>) -> Self {
         self.value = value.into();
         self
+    }
+
+    /// Ask for it only while the field `key` has one of `values`.
+    #[must_use]
+    pub fn only(mut self, key: &str, values: &[&str]) -> Self {
+        self.only.push(Only {
+            key: key.to_owned(),
+            values: values.iter().map(|v| (*v).to_owned()).collect(),
+        });
+        self
+    }
+
+    /// Whether to ask for it, seen from what is filled in so far.
+    #[must_use]
+    pub fn asked(&self, filled: &[Arg]) -> bool {
+        self.only.iter().all(|only| {
+            let now = filled.iter().rfind(|a| a.key == only.key);
+            now.is_none_or(|a| only.values.contains(&a.value))
+        })
     }
 
     #[must_use]
@@ -323,7 +353,7 @@ pub const MAIN: [Stop; 5] = [
 ];
 
 /// The settings the service holds, in menu order.
-pub const SETTINGS: [Stop; 12] = [
+pub const SETTINGS: [Stop; 17] = [
     stop("Work", "Threads", Glyph::Chat, "threads"),
     stop("Work", "Projects", Glyph::Folder, "projects"),
     stop("Work", "Worktrees", Glyph::Tree, "worktrees"),
@@ -332,6 +362,11 @@ pub const SETTINGS: [Stop; 12] = [
     stop("Agents", "Accounts", Glyph::Person, "accounts"),
     stop("Agents", "MCP servers", Glyph::Terminal, "tools"),
     stop("Agents", "Secrets", Glyph::Key, "secrets"),
+    stop("Agents", "Widgets", Glyph::Phone, "widgets"),
+    stop("Agents", "Agents' browser", Glyph::Machine, "chrome"),
+    stop("Agents", "Simulators and phones", Glyph::Phone, "phones"),
+    stop("Agents", "Other apps", Glyph::Flow, "outside"),
+    stop("System", "Guests", Glyph::Person, "guests"),
     stop("System", "Machines", Glyph::Machine, "machines"),
     stop("System", "Storage", Glyph::Archive, "storage"),
     stop("System", "Diagnostics", Glyph::Check, "diagnostics"),
@@ -340,7 +375,23 @@ pub const SETTINGS: [Stop; 12] = [
 
 #[cfg(test)]
 mod tests {
-    use super::{Action, Block, Glyph, Input, Row, Tone};
+    use super::{Action, Arg, Block, Glyph, Input, InputKind, Row, Tone};
+
+    #[test]
+    fn a_field_is_asked_for_while_the_others_fit() {
+        let input = Input::new("time", "Time", InputKind::Line)
+            .only("when", &["daily"])
+            .only("run", &[""]);
+        let with = |when: &str, run: &str| {
+            let arg = |key: &str, value: &str| Arg {
+                key: key.into(),
+                value: value.into(),
+            };
+            input.asked(&[arg("when", when), arg("run", run)])
+        };
+        assert!(with("daily", "") && !with("once", "") && !with("daily", "x"));
+        assert!(input.asked(&[]));
+    }
 
     #[test]
     fn a_row_travels_as_flat_json_and_a_choice_starts_on_its_first_option() {

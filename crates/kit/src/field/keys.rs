@@ -1,7 +1,7 @@
 use gpui::prelude::*;
 use gpui::{App, Context, Div, KeyBinding, actions};
 
-use super::{Field, FieldEvent};
+use super::{Field, FieldEvent, Hold};
 
 actions!(
     field,
@@ -40,6 +40,7 @@ actions!(
         Enter,
         NewLine,
         Tab,
+        TabBack,
         Escape,
     ]
 );
@@ -88,6 +89,7 @@ pub fn bind(cx: &mut App) {
         KeyBinding::new("shift-enter", NewLine, CONTEXT),
         KeyBinding::new("alt-enter", NewLine, CONTEXT),
         KeyBinding::new("tab", Tab, CONTEXT),
+        KeyBinding::new("shift-tab", TabBack, CONTEXT),
         KeyBinding::new("escape", Escape, CONTEXT),
     ]);
 }
@@ -95,7 +97,13 @@ pub fn bind(cx: &mut App) {
 impl Field {
     pub(super) fn moves(root: Div, cx: &Context<Self>) -> Div {
         root.on_action(cx.listener(|f, _: &Left, _, cx| f.step(f.edit.before(f.edit.head()), false, cx)))
-            .on_action(cx.listener(|f, _: &Right, _, cx| f.step(f.edit.after(f.edit.head()), true, cx)))
+            .on_action(cx.listener(|f, _: &Right, _, cx| {
+                if f.takes() {
+                    cx.emit(FieldEvent::Take);
+                } else {
+                    f.step(f.edit.after(f.edit.head()), true, cx);
+                }
+            }))
             .on_action(cx.listener(|f, _: &Up, _, cx| f.vertical(false, false, cx)))
             .on_action(cx.listener(|f, _: &Down, _, cx| f.vertical(true, false, cx)))
             .on_action(cx.listener(|f, _: &WordLeft, _, cx| f.go(f.edit.word_before(f.edit.head()), false, cx)))
@@ -123,7 +131,9 @@ impl Field {
             .on_action(cx.listener(|f, _: &DeleteWord, _, cx| f.delete(f.edit.word_before(f.edit.head()), cx)))
             .on_action(cx.listener(|f, _: &DeleteLine, _, cx| f.delete(f.edit.line_start(f.edit.head()), cx)))
             .on_action(cx.listener(|f, _: &Undo, _, cx| {
-                f.edit.undo();
+                if !f.edit.undo() {
+                    cx.propagate();
+                }
                 f.changed(cx);
             }))
             .on_action(cx.listener(|f, _: &Redo, _, cx| {
@@ -135,17 +145,13 @@ impl Field {
             .on_action(cx.listener(Self::copy))
             .on_action(cx.listener(Self::cut))
             .on_action(cx.listener(Self::new_line))
-            .on_action(cx.listener(|_, _: &Enter, _, cx| cx.emit(FieldEvent::Submit)))
-            .on_action(cx.listener(|_, _: &Escape, _, cx| cx.emit(FieldEvent::Escape)))
-            .on_action(cx.listener(|f, _: &Tab, window, cx| {
-                if f.choosing {
-                    cx.emit(FieldEvent::Submit);
-                } else if f.indents {
-                    f.edit.replace(None, "    ");
-                    f.changed(cx);
-                } else {
-                    window.focus_next(cx);
+            .on_action(cx.listener(|f, _: &Enter, _, cx| f.enter(cx)))
+            .on_action(cx.listener(|this, _: &Escape, _, cx| {
+                if !this.waits(Hold::Dropped, cx) {
+                    cx.emit(FieldEvent::Escape);
                 }
             }))
+            .on_action(cx.listener(|f, _: &Tab, window, cx| f.tab(window, cx)))
+            .on_action(cx.listener(|f, _: &TabBack, window, cx| f.tab_back(window, cx)))
     }
 }

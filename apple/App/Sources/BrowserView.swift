@@ -57,6 +57,8 @@ final class Browser {
     }
 }
 
+enum Aim { case element, part }
+
 struct BrowserView: View {
     let thread: String
     let browser: Browser
@@ -65,7 +67,7 @@ struct BrowserView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var typed = ""
     @State private var ports: [Port] = []
-    @State private var picking = false
+    @State private var aim: Aim?
     @State private var finding = false
 
     var body: some View {
@@ -94,7 +96,7 @@ struct BrowserView: View {
         }
         .interactiveDismissDisabled()
         .task { await look() }
-        .task(id: picking) { await wait() }
+        .task(id: aim) { await wait() }
         .onChange(of: browser.shown?.page.url, initial: true) { typed = browser.shown?.address ?? "" }
     }
 
@@ -139,6 +141,7 @@ struct BrowserView: View {
                             Text("\(port.program) in \(port.folder)").font(.caption).foregroundStyle(Tone.muted)
                         }
                     }
+                    .swipeActions { Button("Stop", systemImage: "stop.fill", role: .destructive) { end(port.port) } }
                 }
             }
         }
@@ -161,12 +164,8 @@ struct BrowserView: View {
 
     private func tools(_ leaf: Leaf) -> some View {
         Menu("Page", systemImage: "ellipsis") {
-            Button("Point at an element", systemImage: "scope") {
-                Task {
-                    _ = try? await leaf.page.callJavaScript("return \(pickScript())")
-                    picking = true
-                }
-            }
+            Button("Point at an element", systemImage: "scope") { point(.element, leaf.page) }
+            Button("Mark a part of the page", systemImage: "rectangle.dashed") { point(.part, leaf.page) }
             Button("Attach a picture", systemImage: "photo") { Task { await picture(leaf.page) } }
             Button("Find on the page", systemImage: "magnifyingglass") { finding = true }
             if let link = safeLink(leaf.page.url?.absoluteString) {
@@ -180,7 +179,7 @@ struct BrowserView: View {
         Button("Back", systemImage: "chevron.left") { if let back { page.load(back) } }.disabled(back == nil)
         Button("Forward", systemImage: "chevron.right") { if let forward { page.load(forward) } }.disabled(forward == nil)
         Spacer()
-        if picking { Button("Stop pointing") { picking = false } }
+        if aim != nil { Button("Stop pointing") { aim = nil } }
         Spacer()
         if page.isLoading {
             Button("Stop", systemImage: "xmark") { page.stopLoading() }
@@ -199,8 +198,21 @@ struct BrowserView: View {
         }
     }
 
-    private func picture(_ page: WebPage) async {
-        let data = try? await page.exported(as: .image())
+    private func point(_ wanted: Aim, _ page: WebPage) {
+        Task {
+            _ = try? await page.callJavaScript("return \(wanted == .part ? markScript() : pickScript())")
+            aim = wanted
+        }
+    }
+
+    private func end(_ port: UInt16) {
+        Task {
+            if await model.ask(.browser(.stop(thread: thread, port: port))) != nil { await look() }
+        }
+    }
+
+    private func picture(_ page: WebPage, of part: CGRect? = nil) async {
+        let data = try? await page.exported(as: .image(region: part.map { .rect($0) } ?? .contents))
         guard let png = data.flatMap(UIImage.init(data:))?.pngData() else {
             model.trouble = "The page gave no picture"
             return
@@ -210,13 +222,19 @@ struct BrowserView: View {
     }
 
     private func wait() async {
-        while picking, !Task.isCancelled, let leaf = browser.shown {
+        while let wanted = aim, !Task.isCancelled, let leaf = browser.shown {
             if let picked = try? await leaf.page.callJavaScript("return \(pickedScript())") as? String, !picked.isEmpty {
-                let said = leaf.home(picked)
+                aim = nil
+                let part = wanted == .part ? markedPart(said: picked) : nil
+                let said = leaf.home(part?.text ?? picked)
                 let draft = model.drafts[thread] ?? ""
                 model.drafts[thread] = draft.isEmpty ? said : "\(draft)\n\(said)"
-                picking = false
-                dismiss()
+                if let part {
+                    await picture(leaf.page, of: CGRect(x: part.left, y: part.top, width: part.width, height: part.height))
+                } else {
+                    dismiss()
+                }
+                return
             }
             try? await Task.sleep(for: .milliseconds(200))
         }

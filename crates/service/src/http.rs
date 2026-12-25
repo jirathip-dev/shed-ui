@@ -4,8 +4,8 @@ use std::time::Duration;
 
 use axum::body::Bytes;
 use axum::extract::{DefaultBodyLimit, Path, Request, State};
-use axum::http::StatusCode;
 use axum::http::header::AUTHORIZATION;
+use axum::http::{HeaderMap, StatusCode};
 use axum::middleware::{Next, from_fn_with_state};
 use axum::response::sse::{Event as Frame, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
@@ -17,13 +17,14 @@ use shed_ui_core::{Command, Event, Reply, Snapshot};
 use tokio::sync::broadcast::error::RecvError;
 
 use crate::Error;
+use crate::health::Level;
 use crate::hub::{Hub, host};
 use crate::uploads::LIMIT;
 
 #[derive(Clone)]
 struct Who(String);
 
-fn refuse(status: StatusCode, why: impl Into<String>) -> Response {
+pub fn refuse(status: StatusCode, why: impl Into<String>) -> Response {
     (status, Json(Failure { error: why.into() })).into_response()
 }
 
@@ -40,11 +41,44 @@ pub fn router(hub: Arc<Hub>) -> Router {
         .route("/api/v1/upload/{id}/{name}", get(uploaded))
         .route("/api/v1/file/{thread}/{*path}", get(file))
         .route("/api/v1/tunnel/{port}", get(tunnel))
+        .route("/api/v1/glass/{kind}/{name}", get(crate::glass::serve))
         .layer(from_fn_with_state(Arc::clone(&hub), check))
         .route("/api/v1/pair", post(pair))
         .route("/mcp/{thread}", post(crate::own::serve))
+        .merge(outside())
+        .merge(crate::guests::router())
+        .route(
+            "/relay/{thread}/{server}",
+            post(crate::relay::serve).layer(DefaultBodyLimit::max(LIMIT)),
+        )
+        .route(
+            "/hook/{key}",
+            post(crate::hooks::serve).layer(DefaultBodyLimit::max(1 << 20)),
+        )
+        .route(
+            "/hook/{place}/{key}",
+            post(crate::hooks::hold).layer(DefaultBodyLimit::max(1 << 20)),
+        )
+        .route("/signed-in", get(crate::oauth::back))
         .route("/api/v1/health", get(|| async { "shed-ui" }))
         .with_state(hub)
+}
+
+fn outside() -> Router<Arc<Hub>> {
+    use crate::outside::{about, enter, given, join, part, register, resource, serve, ticket};
+    let near = DefaultBodyLimit::max(64 << 10);
+    Router::new()
+        .route("/mcp", post(serve))
+        .route("/.well-known/oauth-protected-resource", get(resource))
+        .route("/.well-known/oauth-protected-resource/mcp", get(resource))
+        .route("/.well-known/oauth-authorization-server", get(about))
+        .route("/outside/register", post(register).layer(near))
+        .route("/outside/enter", get(enter).post(given).layer(near))
+        .route("/outside/token", post(ticket).layer(near))
+        .route("/outside/link", post(join).delete(part).layer(near))
+        .route("/outside/bring", post(crate::far::bring))
+        .route("/outside/held", post(crate::hooks::fetch).delete(crate::hooks::release))
+        .route("/outside/file/{name}", post(crate::far::take_file))
 }
 
 async fn check(State(hub): State<Arc<Hub>>, mut request: Request, next: Next) -> Response {
@@ -68,12 +102,23 @@ async fn snapshot(State(hub): State<Arc<Hub>>) -> Json<Snapshot> {
 async fn call(
     State(hub): State<Arc<Hub>>,
     Extension(Who(device)): Extension<Who>,
+    headers: HeaderMap,
     Json(command): Json<Command>,
 ) -> Response {
-    let done = tokio::task::spawn_blocking(move || hub.call(command, &device)).await;
+    let area = command.area();
+    let own = Arc::clone(&hub);
+    let once = headers.get("x-once").and_then(|v| v.to_str().ok()).map(str::to_owned);
+    let done = tokio::task::spawn_blocking(move || match once {
+        Some(once) => own.call_once(command, &device, &once),
+        None => own.call(command, &device),
+    })
+    .await;
     match done.unwrap_or_else(|_| Err(Error("The service failed on that command".into()))) {
         Ok(reply) => Json(reply).into_response(),
-        Err(e) => refuse(StatusCode::UNPROCESSABLE_ENTITY, e.0),
+        Err(e) => {
+            hub.health.journal.write(Level::Bad, &format!("{area}: {}", e.0));
+            refuse(StatusCode::UNPROCESSABLE_ENTITY, e.0)
+        }
     }
 }
 

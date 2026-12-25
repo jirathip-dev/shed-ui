@@ -1,18 +1,24 @@
-mod helper;
+mod hearing;
+mod page;
+mod reading;
+mod said;
 mod view;
 
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
 use gpui::prelude::*;
-use gpui::{AnyElement, Context, Div, Entity, Window, actions};
+use gpui::{AnyElement, Context, Div, Entity, Modifiers, Subscription, WeakEntity, Window, actions};
 use serde::{Deserialize, Serialize};
-use shed_ui_core::Glyph;
-use shed_ui_core::markdown::spoken;
-use shed_ui_kit::Icon;
+use shed_ui_core::{Glyph, Speech};
+use shed_ui_kit::{Field, Icon};
 use tokio::sync::mpsc::UnboundedReceiver;
 
 use crate::base::feature::{Feature, Key, Offer, Page};
-use crate::base::here::{Here, News, fresh};
+use crate::base::helper::{Helper, follow};
+use crate::base::here::{Here, News};
 use crate::base::part::{Asks, Part, Slot, on, open};
-use helper::{Helper, Language, Said, helper};
+use said::{Named, Said, named};
 
 const ID: &str = "voice";
 const PLACE: &str = "app/voice";
@@ -27,11 +33,42 @@ pub(crate) const FEATURE: Feature = Feature {
     ..Feature::new(open::<Voice>)
 };
 
+#[derive(Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Way {
+    #[default]
+    Near,
+    Service,
+    Sound,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Press {
+    #[default]
+    Auto,
+    Hold,
+    Toggle,
+}
+
+impl Press {
+    const fn ends(self, held: Duration) -> bool {
+        match self {
+            Self::Auto => held.as_millis() > 500,
+            Self::Hold => true,
+            Self::Toggle => false,
+        }
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(default)]
 struct Own {
     dictation: bool,
     language: String,
+    way: Way,
+    press: Press,
+    microphones: Vec<Named>,
     pace: f32,
 }
 
@@ -40,9 +77,32 @@ impl Default for Own {
         Self {
             dictation: true,
             language: String::new(),
+            way: Way::Near,
+            press: Press::Auto,
+            microphones: Vec::new(),
             pace: 1.,
         }
     }
+}
+
+impl Own {
+    fn prefer(&mut self, microphone: Named) {
+        self.microphones.retain(|m| m.id != microphone.id);
+        self.microphones.insert(0, microphone);
+    }
+}
+
+#[derive(Clone)]
+enum Goal {
+    Prompt,
+    Field(WeakEntity<Field>),
+    Trial,
+}
+
+struct Down {
+    since: Instant,
+    keys: Modifiers,
+    began: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -56,10 +116,14 @@ enum Stage {
 struct Hearing {
     id: u64,
     helper: Helper,
+    goal: Goal,
+    tape: Option<PathBuf>,
     stage: Stage,
     text: String,
     level: f32,
     send: bool,
+    over: bool,
+    _held: Option<Subscription>,
 }
 
 struct Reading {
@@ -68,6 +132,7 @@ struct Reading {
     item: u64,
     done: f32,
     paused: bool,
+    speech: Speech,
 }
 
 /// What the microphone hears and what is read out.
@@ -76,7 +141,10 @@ pub struct Voice {
     own: Own,
     hearing: Option<Hearing>,
     reading: Option<Reading>,
-    languages: Vec<Language>,
+    down: Option<Down>,
+    tried: Option<String>,
+    languages: Vec<Named>,
+    connected: Vec<Named>,
 }
 
 impl Asks for Voice {
@@ -87,20 +155,24 @@ impl Asks for Voice {
 
 impl Part for Voice {
     fn new(here: Entity<Here>, _: &mut Window, cx: &mut Context<Self>) -> Self {
-        let own = here.read(cx).prefs.own(ID);
+        let own: Own = here.read(cx).prefs.own(ID);
+        here.update(cx, |here, _| here.dictates = own.dictation);
         Self {
             here,
             own,
             hearing: None,
             reading: None,
+            down: None,
+            tried: None,
             languages: Vec::new(),
+            connected: Vec::new(),
         }
     }
 
     fn fills(slot: &Slot) -> bool {
         match slot {
             Slot::Page(place) => place == PLACE,
-            Slot::AbovePrompt | Slot::PromptTop | Slot::PromptTool | Slot::Message(..) => true,
+            Slot::AbovePrompt | Slot::PromptTop | Slot::PromptTool | Slot::Over | Slot::Message(..) => true,
             _ => false,
         }
     }
@@ -108,7 +180,8 @@ impl Part for Voice {
     fn slot(&mut self, slot: &Slot, _: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         Some(match slot {
             Slot::AbovePrompt => self.player(cx)?.into_any_element(),
-            Slot::PromptTop => self.hearing_view(cx)?.into_any_element(),
+            Slot::PromptTop => self.prompt_view(cx)?.into_any_element(),
+            Slot::Over => self.over(cx)?.into_any_element(),
             Slot::PromptTool => self.mic_button(cx)?.into_any_element(),
             Slot::Message(item, text) => self.read_button(*item, text.clone(), cx).into_any_element(),
             _ => self.page(cx).into_any_element(),
@@ -117,16 +190,33 @@ impl Part for Voice {
 
     fn hear(&mut self, news: &News, window: &mut Window, cx: &mut Context<Self>) {
         match news {
-            News::Leaving => (self.hearing, self.reading) = (None, None),
-            News::Entered if self.here.read(cx).page_place() == Some(PLACE) => self.load_languages(window, cx),
+            News::Prefs => {
+                self.own = self.here.read(cx).prefs.own(ID);
+                let on = self.own.dictation;
+                self.here.update(cx, |here, _| here.dictates = on);
+            }
+            News::Active => self.down = None,
+            News::Leaving => {
+                self.drop_hearing(cx);
+                self.hush(cx);
+            }
+            News::Pressed(name, at) => self.read_on(name, *at),
+            News::ReadFrom(name, at) => self.read_from(name, *at, window, cx),
+            News::Entered if self.here.read(cx).page_place() == Some(PLACE) => Self::load(window, cx),
             News::Finish => self.stop_hearing(true),
             News::Forget => self.forget(cx),
+            News::Dictate(field) => self.toggle(Some(Goal::Field(field.clone())), window, cx),
             _ => {}
         }
     }
 
     fn actions(this: &Entity<Self>, root: Div) -> Div {
-        on::<_, Dictate>(root, this, |this, window, cx| this.dictate(window, cx))
+        let (keys, other) = (this.clone(), this.clone());
+        on::<_, Dictate>(root, this, |this, window, cx| this.key_down(window, cx))
+            .on_modifiers_changed(move |event, _, cx| {
+                keys.update(cx, |this, cx| this.key_up(Some(event.modifiers), cx));
+            })
+            .on_key_up(move |_, _, cx| other.update(cx, |this, cx| this.key_up(None, cx)))
     }
 }
 
@@ -137,184 +227,59 @@ impl Voice {
     }
 
     fn follow(
-        mut said: UnboundedReceiver<Said>,
+        said: UnboundedReceiver<Said>,
         window: &Window,
         cx: &Context<Self>,
         mut take: impl FnMut(&mut Self, Said, &mut Window, &mut Context<Self>) + 'static,
     ) {
+        follow(said, window, cx, move |this, said, window, cx| {
+            let said = said.unwrap_or_else(|| Said {
+                kind: "ended".into(),
+                ..Said::default()
+            });
+            take(this, said, window, cx);
+        });
+    }
+
+    fn load(window: &Window, cx: &Context<Self>) {
+        let asked = cx
+            .background_executor()
+            .spawn(async move { (named("languages"), named("microphones")) });
         cx.spawn_in(window, async move |this, cx| {
-            loop {
-                let next = said.recv().await;
-                let last = next.is_none();
-                let said = next.unwrap_or_else(|| Said {
-                    kind: "ended".into(),
-                    ..Said::default()
-                });
-                let kept = this.update_in(cx, |this, window, cx| {
-                    take(this, said, window, cx);
-                    cx.notify();
-                });
-                if last || kept.is_err() {
-                    return;
-                }
-            }
-        })
-        .detach();
-    }
-
-    fn dictate(&mut self, window: &Window, cx: &mut Context<Self>) {
-        if self.on_page(cx) || !self.own.dictation {
-            return;
-        }
-        if self.hearing.is_some() {
-            self.stop_hearing(false);
-            cx.notify();
-            return;
-        }
-        self.reading = None;
-        let language = self.own.language.clone();
-        let (helper, said) = match Helper::start(&["listen", "--language", &language]) {
-            Ok(started) => started,
-            Err(why) => return self.notice(why, true, cx),
-        };
-        let id = fresh();
-        self.hearing = Some(Hearing {
-            id,
-            helper,
-            stage: Stage::Starting,
-            text: String::new(),
-            level: 0.,
-            send: false,
-        });
-        self.hold(Some(String::new()), cx);
-        Self::follow(said, window, cx, move |this, said, _, cx| this.heard(id, said, cx));
-        cx.notify();
-    }
-
-    fn stop_hearing(&mut self, send: bool) {
-        if let Some(hearing) = &mut self.hearing {
-            hearing.send |= send;
-            hearing.stage = Stage::Finishing;
-            hearing.helper.finish();
-        }
-    }
-
-    fn heard(&mut self, id: u64, said: Said, cx: &mut Context<Self>) {
-        let Some(hearing) = self.hearing.as_mut().filter(|h| h.id == id) else {
-            return;
-        };
-        match said.kind.as_str() {
-            "loading" if hearing.stage == Stage::Starting => hearing.stage = Stage::Loading,
-            "listening" if hearing.stage != Stage::Finishing => hearing.stage = Stage::Listening,
-            "level" => hearing.level = said.amount,
-            "text" => {
-                hearing.text.clone_from(&said.text);
-                self.hold(Some(said.text), cx);
-            }
-            "failed" => {
-                self.keep_heard(cx);
-                self.notice(said.text, true, cx);
-            }
-            "ended" => {
-                self.keep_heard(cx);
-                self.notice("Dictation stopped. It needs macOS 26 or later.", true, cx);
-            }
-            "done" => {
-                let (silent, send) = (hearing.text.is_empty(), hearing.send);
-                self.keep_heard(cx);
-                if send {
-                    self.tell_all(News::Send, cx);
-                } else if silent {
-                    self.notice("Nothing was heard", false, cx);
-                }
-            }
-            _ => {}
-        }
-    }
-
-    fn keep_heard(&mut self, cx: &mut Context<Self>) {
-        self.hearing = None;
-        self.tell_all(News::Heard, cx);
-    }
-
-    fn hold(&self, heard: Option<String>, cx: &mut Context<Self>) {
-        self.here.update(cx, |here, cx| {
-            here.heard = heard;
-            cx.notify();
-        });
-    }
-
-    fn forget(&mut self, cx: &mut Context<Self>) {
-        self.hearing = None;
-        self.hold(None, cx);
-    }
-
-    fn read_out(&mut self, item: u64, text: &str, window: &Window, cx: &mut Context<Self>) {
-        let same = self.reading.take().is_some_and(|r| r.item == item);
-        cx.notify();
-        if same {
-            return;
-        }
-        let words = spoken(text);
-        if words.is_empty() {
-            return self.notice("There is only code in this message", false, cx);
-        }
-        let pace = self.own.pace.to_string();
-        let (mut helper, said) = match Helper::start(&["speak", "--rate", &pace]) {
-            Ok(started) => started,
-            Err(why) => return self.notice(why, true, cx),
-        };
-        helper.order(&serde_json::Value::from(words).to_string());
-        let id = fresh();
-        self.reading = Some(Reading {
-            id,
-            helper,
-            item,
-            done: 0.,
-            paused: false,
-        });
-        Self::follow(said, window, cx, move |this, said, _, cx| {
-            let Some(reading) = this.reading.as_mut().filter(|r| r.id == id) else {
-                return;
-            };
-            match said.kind.as_str() {
-                "progress" => reading.done = said.amount,
-                "done" => this.reading = None,
-                "ended" => {
-                    this.reading = None;
-                    this.notice("Reading aloud stopped. It needs macOS 26 or later.", true, cx);
-                }
-                _ => {}
-            }
-        });
-    }
-
-    fn set_pace(&mut self, pace: f32, cx: &mut Context<Self>) {
-        self.set(|own| own.pace = pace, cx);
-        if let Some(reading) = &mut self.reading {
-            reading.helper.order(&pace.to_string());
-            if std::mem::take(&mut reading.paused) {
-                reading.helper.order("resume");
-            }
-        }
-    }
-
-    fn load_languages(&self, window: &Window, cx: &Context<Self>) {
-        if !self.languages.is_empty() {
-            return;
-        }
-        let asked = cx.background_executor().spawn(async move {
-            let out = helper(&["languages"]).ok()?.output().ok()?;
-            serde_json::from_slice::<Vec<Language>>(&out.stdout).ok()
-        });
-        cx.spawn_in(window, async move |this, cx| {
-            let known = asked.await.unwrap_or_default();
+            let (languages, connected) = asked.await;
             this.update(cx, |this, cx| {
-                this.languages = known;
+                (this.languages, this.connected) = (languages, connected);
                 cx.notify();
             })
             .ok();
         })
         .detach();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_microphone_that_is_picked_goes_first() {
+        let named = |id: &str| Named {
+            id: id.into(),
+            name: id.to_uppercase(),
+        };
+        let mut own = Own::default();
+        for id in ["a", "b", "a"] {
+            own.prefer(named(id));
+        }
+        let ids: Vec<&str> = own.microphones.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(ids, ["a", "b"]);
+    }
+
+    #[test]
+    fn letting_go_stops_only_what_a_held_key_began() {
+        let short = Duration::from_millis(100);
+        let long = Duration::from_millis(900);
+        assert!(!Press::Auto.ends(short) && Press::Auto.ends(long));
+        assert!(Press::Hold.ends(short) && !Press::Toggle.ends(long));
     }
 }

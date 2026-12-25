@@ -2,6 +2,10 @@
 #![allow(unsafe_code, reason = "WebKit is only reachable through Objective-C")]
 
 mod awake;
+mod cookie;
+mod paper;
+mod sheet;
+mod store;
 
 use std::cell::RefCell;
 use std::ptr::NonNull;
@@ -12,14 +16,21 @@ use gpui::{App, NativeView, Window};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, NSObject, NSObjectProtocol, ProtocolObject};
 use objc2::{MainThreadMarker, MainThreadOnly, define_class, msg_send};
-use objc2_app_kit::{NSBitmapImageFileType, NSBitmapImageRep, NSImage};
-use objc2_foundation::{NSDictionary, NSError, NSPoint, NSRect, NSSize, NSString, NSURL, NSURLRequest};
+use objc2_app_kit::{
+    NSAppearance, NSAppearanceCustomization as _, NSAppearanceNameAqua, NSAppearanceNameDarkAqua,
+    NSBitmapImageFileType, NSBitmapImageRep, NSImage,
+};
+use objc2_foundation::{NSDictionary, NSError, NSNumber, NSPoint, NSRect, NSSize, NSString, NSURL, NSURLRequest};
 use objc2_web_kit::{
-    WKFindConfiguration, WKFindResult, WKNavigationAction, WKUIDelegate, WKWebView, WKWebViewConfiguration,
-    WKWindowFeatures,
+    WKFindConfiguration, WKFindResult, WKNavigationAction, WKSnapshotConfiguration, WKUIDelegate, WKWebView,
+    WKWebViewConfiguration, WKWindowFeatures,
 };
 
 pub use awake::Awake;
+pub use cookie::Cookie;
+pub use paper::Paper;
+pub use sheet::Sheet;
+pub use store::Store;
 
 const START: NSRect = NSRect::new(NSPoint::new(0., 0.), NSSize::new(800., 600.));
 
@@ -62,6 +73,14 @@ pub struct Seen {
     pub forward: bool,
 }
 
+/// Which picture to take of a page.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Shot {
+    Whole,
+    Part([f64; 4]),
+    Small(f64),
+}
+
 /// One page of the embedded browser. Dropping it closes the page.
 pub struct Web {
     view: Retained<WKWebView>,
@@ -85,14 +104,29 @@ fn png(image: &NSImage) -> Option<Vec<u8>> {
 
 impl Web {
     /// Put an empty page in this window; none when the window cannot hold one.
-    pub fn new(window: &mut Window, cx: &mut App) -> Option<Self> {
+    pub fn new(store: &Store, window: &mut Window, cx: &mut App) -> Option<Self> {
         let main = MainThreadMarker::new()?;
+        // SAFETY: These are WebKit's documented constructor and setter, on the main thread.
+        let config = unsafe {
+            let config = WKWebViewConfiguration::new(main);
+            let store = store.open(main)?;
+            config.setWebsiteDataStore(&store);
+            config
+        };
+        Self::with(&config, main, window, cx)
+    }
+
+    fn with(
+        config: &WKWebViewConfiguration,
+        main: MainThreadMarker,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Option<Self> {
         // SAFETY: Policy is a plain NSObject whose init takes nothing.
         let policy: Retained<Policy> = unsafe { msg_send![Policy::alloc(main), init] };
         // SAFETY: These are WebKit's documented constructors and setters, on the main thread.
         let view = unsafe {
-            let config = WKWebViewConfiguration::new(main);
-            let view = WKWebView::initWithFrame_configuration(WKWebView::alloc(main), START, &config);
+            let view = WKWebView::initWithFrame_configuration(WKWebView::alloc(main), START, config);
             view.setAllowsBackForwardNavigationGestures(true);
             view.setInspectable(true);
             view.setUIDelegate(Some(ProtocolObject::from_ref(&*policy)));
@@ -143,6 +177,21 @@ impl Web {
     pub fn zoom(&self, scale: f64) {
         // SAFETY: The view is live, on the main thread it was made on.
         unsafe { self.view.setPageZoom(scale) };
+    }
+
+    /// What the page is told the person's computer looks like; none: as it is.
+    pub fn shade(&self, dark: Option<bool>) {
+        // SAFETY: These are constants of AppKit.
+        let (night, day) = unsafe { (NSAppearanceNameDarkAqua, NSAppearanceNameAqua) };
+        let chosen = dark.and_then(|dark| NSAppearance::appearanceNamed(if dark { night } else { day }));
+        self.view.setAppearance(chosen.as_deref());
+    }
+
+    /// The browser the page is told it runs in; none: this one.
+    pub fn pose(&self, browser: Option<&str>) {
+        let browser = browser.map(NSString::from_str);
+        // SAFETY: The view is live, on the main thread it was made on.
+        unsafe { self.view.setCustomUserAgent(browser.as_deref()) };
     }
 
     #[must_use]
@@ -198,8 +247,8 @@ impl Web {
         }
     }
 
-    /// Take a picture of what is visible, as a PNG.
-    pub fn picture(&self, then: impl FnOnce(Option<Vec<u8>>) + 'static) {
+    /// Take a picture of what is visible, or of a part of it, as a PNG.
+    pub fn picture(&self, shot: Shot, then: impl FnOnce(Option<Vec<u8>>) + 'static) {
         let then = Rc::new(RefCell::new(Some(then)));
         let done = RcBlock::new(move |image: *mut NSImage, _: *mut NSError| {
             // SAFETY: WebKit passes a live image or null.
@@ -208,7 +257,19 @@ impl Web {
                 then(bytes);
             }
         });
+        let Some(main) = MainThreadMarker::new() else { return };
         // SAFETY: The view is live, and WebKit copies the block it calls once.
-        unsafe { self.view.takeSnapshotWithConfiguration_completionHandler(None, &done) };
+        unsafe {
+            let how = WKSnapshotConfiguration::new(main);
+            match shot {
+                Shot::Whole => {}
+                Shot::Part([left, top, width, height]) => {
+                    how.setRect(NSRect::new(NSPoint::new(left, top), NSSize::new(width, height)));
+                }
+                Shot::Small(width) => how.setSnapshotWidth(Some(&NSNumber::new_f64(width))),
+            }
+            self.view
+                .takeSnapshotWithConfiguration_completionHandler(Some(&how), &done);
+        }
     }
 }

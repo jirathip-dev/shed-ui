@@ -10,6 +10,10 @@ extension Row {
         case let .tools(id, _, _, _, _): "t\(id)"
         case let .plan(id, _): "p\(id)"
         case let .note(id, _): "n\(id)"
+        case let .chart(id, _): "c\(id)"
+        case let .board(id, _): "b\(id)"
+        case let .sketch(id, _): "k\(id)"
+        case let .applet(id, _): "v\(id)"
         }
     }
 }
@@ -29,7 +33,7 @@ struct RowView: View, Equatable {
             SaidView(id: id, at: at, text: text, files: files)
         case let .assistant(id, text):
             VStack(alignment: .leading, spacing: 6) {
-                MessageView(text: text)
+                MessageView(text: text, id: id)
                 AnswerTools(id: id, text: text)
             }
         case let .worked(id, label, open):
@@ -68,6 +72,14 @@ struct RowView: View, Equatable {
             PlanView(steps: steps)
         case let .note(_, text):
             Text(text).font(.caption).foregroundStyle(Tone.muted)
+        case let .chart(_, chart):
+            GraphView(graph: chart)
+        case let .board(_, board):
+            TileCard(board: board)
+        case let .sketch(_, sketch):
+            SketchView(sketch: sketch)
+        case let .applet(_, applet):
+            AppletView(applet: applet)
         }
     }
 }

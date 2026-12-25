@@ -10,7 +10,7 @@ const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 const DIFF_LIMIT: usize = 4 << 20;
 const UNTRACKED_LIMIT: usize = 200;
 
-fn path_var() -> String {
+pub(crate) fn path_var() -> String {
     let home = std::env::var("HOME").unwrap_or_default();
     let have = std::env::var("PATH").unwrap_or_default();
     format!("{have}:/opt/homebrew/bin:/usr/local/bin:{home}/.local/bin:/usr/bin:/bin")
@@ -40,7 +40,7 @@ pub fn run_with(
     Ok((out.status.success(), text(&out.stdout), text(&out.stderr)))
 }
 
-fn git(dir: &Path, args: &[&str]) -> Result<String, Error> {
+pub(crate) fn git(dir: &Path, args: &[&str]) -> Result<String, Error> {
     git_with(dir, args, &[])
 }
 
@@ -54,7 +54,7 @@ pub fn git_with(dir: &Path, args: &[&str], env: &[(&str, &str)]) -> Result<Strin
     fail(format!("git: {}", why.trim()))
 }
 
-fn line(dir: &Path, args: &[&str]) -> Option<String> {
+pub(crate) fn line(dir: &Path, args: &[&str]) -> Option<String> {
     git(dir, args)
         .ok()
         .map(|t| t.trim().to_owned())
@@ -84,6 +84,11 @@ pub fn plain(url: &str) -> String {
     }
 }
 
+#[must_use]
+pub fn has_commit(dir: &Path) -> bool {
+    line(dir, &["rev-parse", "--verify", "-q", "HEAD"]).is_some()
+}
+
 /// The repository a worktree belongs to.
 #[must_use]
 pub fn main_folder(tree: &Path) -> Option<String> {
@@ -96,7 +101,9 @@ pub fn branch(dir: &Path) -> Option<String> {
     line(dir, &["symbolic-ref", "--short", "-q", "HEAD"]).or_else(|| line(dir, &["rev-parse", "--short", "HEAD"]))
 }
 
-fn base(dir: &Path, current: &str) -> Option<String> {
+/// The branch that others are made from, as `main` or `origin/main`, unless that is `current`.
+#[must_use]
+pub fn base(dir: &Path, current: &str) -> Option<String> {
     if let Some(head) = line(dir, &["symbolic-ref", "--short", "-q", "refs/remotes/origin/HEAD"]) {
         return Some(head);
     }
@@ -113,7 +120,47 @@ fn head(dir: &Path) -> String {
 
 fn untracked(dir: &Path) -> Vec<String> {
     let out = git(dir, &["ls-files", "--others", "--exclude-standard", "-z"]).unwrap_or_default();
-    out.split('\0').filter(|p| !p.is_empty()).map(str::to_owned).collect()
+    let own = |p: &&str| !p.is_empty() && !p.ends_with('/');
+    out.split('\0').filter(own).map(str::to_owned).collect()
+}
+
+/// How many files differ from the last commit.
+#[must_use]
+pub fn changed(dir: &Path) -> usize {
+    let args = ["status", "--porcelain", "-z", "--no-renames", "--untracked-files=all"];
+    let out = git(dir, &args).unwrap_or_default();
+    out.split('\0').filter(|l| !l.is_empty() && !l.ends_with('/')).count()
+}
+
+/// Whether a folder is on a commit that no remote has.
+#[must_use]
+pub fn ahead(dir: &Path) -> bool {
+    line(dir, &["rev-list", "-n1", "HEAD", "--not", "--remotes"]).is_some()
+}
+
+/// The commit a branch or a name stands for.
+#[must_use]
+pub fn tip(dir: &Path, name: &str) -> Option<String> {
+    let name = format!("{name}^{{commit}}");
+    line(dir, &["rev-parse", "--verify", "-q", "--end-of-options", &name])
+}
+
+/// Whether a remote has a commit, as far as this repository knows.
+#[must_use]
+pub fn pushed(dir: &Path, commit: &str) -> bool {
+    knows(dir, commit) && line(dir, &["rev-list", "-n1", commit, "--not", "--remotes"]).is_none()
+}
+
+/// Whether a repository has a branch or commit, once its remote was asked for it.
+#[must_use]
+pub fn finds(dir: &Path, name: &str) -> bool {
+    knows(dir, name) || git(dir, &["fetch", "-q", "origin"]).is_ok() && knows(dir, name)
+}
+
+/// Whether a repository has this branch or commit.
+#[must_use]
+pub fn knows(dir: &Path, name: &str) -> bool {
+    !name.starts_with('-') && line(dir, &["rev-parse", "--verify", "-q", &format!("{name}^{{commit}}")]).is_some()
 }
 
 fn counts(dir: &Path, against: &str) -> Vec<Changed> {
@@ -181,6 +228,7 @@ pub fn status(dir: &Path) -> Git {
         branch,
         base,
         files,
+        ..Git::default()
     }
 }
 
@@ -239,7 +287,8 @@ pub fn branches(dir: &Path) -> Result<Vec<String>, Error> {
         .collect())
 }
 
-pub fn add_worktree(repo: &Path, at: &Path, branch: &str, base: Option<&str>) -> Result<(), Error> {
+/// Make a worktree on a new branch, with its files when `filled`.
+pub fn add_worktree(repo: &Path, at: &Path, branch: &str, base: Option<&str>, filled: bool) -> Result<(), Error> {
     if let Some(parent) = at.parent() {
         std::fs::create_dir_all(parent)?;
     }
@@ -248,7 +297,21 @@ pub fn add_worktree(repo: &Path, at: &Path, branch: &str, base: Option<&str>) ->
     if base.starts_with('-') {
         return fail("That base branch name is not valid");
     }
-    git(repo, &["worktree", "add", "--no-track", "-b", branch, &at, base]).map(drop)
+    let checkout = if filled { "--checkout" } else { "--no-checkout" };
+    git(
+        repo,
+        &["worktree", "add", checkout, "--no-track", "-b", branch, &at, base],
+    )
+    .map(drop)
+}
+
+/// Give the branch a folder is on another name, unless it was pushed.
+pub fn rename_branch(at: &Path, old: &str, new: &str) -> Result<(), Error> {
+    let kept = git(at, &["config", "--get", &format!("branch.{old}.remote")]);
+    if kept.is_ok() || branch(at).as_deref() != Some(old) {
+        return fail("That branch is in use elsewhere");
+    }
+    git(at, &["branch", "-m", old, new]).map(drop)
 }
 
 /// Remove a clean worktree; git refuses one that still holds changes.
@@ -269,12 +332,46 @@ pub fn add_bare_worktree(repo: &Path, at: &Path) -> Result<(), Error> {
     git(repo, &["worktree", "add", "--detach", &at.display().to_string()]).map(drop)
 }
 
-pub fn commit(dir: &Path, message: &str) -> Result<(), Error> {
+/// Fetch one ref from the origin and look at it, on no branch.
+pub fn peek(at: &Path, from: &str) -> Result<(), Error> {
+    git(at, &["fetch", "origin", from])?;
+    git(at, &["checkout", "--detach", "FETCH_HEAD", "--"]).map(drop)
+}
+
+/// Tell worktrees where their repository moved to.
+pub fn mend(repo: &Path, worktrees: &[String]) -> Result<(), Error> {
+    let trees = worktrees.iter().map(String::as_str);
+    let args: Vec<&str> = ["worktree", "repair"].into_iter().chain(trees).collect();
+    git(repo, &args).map(drop)
+}
+
+/// Forget worktrees whose folders are gone.
+pub fn prune(repo: &Path) {
+    git(repo, &["worktree", "prune"]).ok();
+}
+
+/// What the last commits are called, newest first.
+#[must_use]
+pub fn subjects(dir: &Path) -> Vec<String> {
+    let out = git(dir, &["log", "--no-merges", "--format=%s", "-12"]).unwrap_or_default();
+    out.lines().map(str::to_owned).collect()
+}
+
+/// Commit everything but the folders in `leave`.
+pub fn commit(dir: &Path, message: &str, leave: &[String]) -> Result<(), Error> {
     if message.trim().is_empty() {
         return fail("Write a commit message first");
     }
-    git(dir, &["add", "-A"])?;
+    add_all(dir, leave, &[])?;
     git(dir, &["commit", "-m", message.trim()]).map(drop)
+}
+
+/// Stage everything but the folders in `leave`.
+pub fn add_all(dir: &Path, leave: &[String], env: &[(&str, &str)]) -> Result<(), Error> {
+    let leave: Vec<String> = leave.iter().map(|l| format!(":(exclude,literal){l}")).collect();
+    let leave = leave.iter().map(String::as_str);
+    let args: Vec<&str> = ["add", "-A", "--", "."].into_iter().chain(leave).collect();
+    git_with(dir, &args, env).map(drop)
 }
 
 pub fn push(dir: &Path) -> Result<(), Error> {
@@ -287,10 +384,24 @@ pub fn push(dir: &Path) -> Result<(), Error> {
 
 /// Fetch one ref from the origin and check it out as `branch`, keeping what a branch of that name already holds.
 pub fn take(at: &Path, from: &str, branch: &str) -> Result<(), Error> {
+    take_from(at, "origin", from, branch)?;
+    let upstream = format!("origin/{branch}");
+    git(at, &["branch", "--set-upstream-to", &upstream]).ok();
+    Ok(())
+}
+
+pub(crate) fn beside(dir: &Path, repo: &str, other: &str, end: &str) -> Option<String> {
+    let address = remote(dir)?;
+    let at = address.to_lowercase().rfind(&repo.to_lowercase())?;
+    let front = address.get(..at)?;
+    Some(format!("{front}{other}{end}.git"))
+}
+
+pub(crate) fn take_from(at: &Path, place: &str, from: &str, branch: &str) -> Result<(), Error> {
     if branch.is_empty() || branch.starts_with('-') {
         return fail("That branch has no usable name");
     }
-    git(at, &["fetch", "origin", from])?;
+    git(at, &["fetch", "--", place, from])?;
     let known = line(at, &["rev-parse", "--verify", "-q", &format!("refs/heads/{branch}")]).is_some();
     if known {
         git(at, &["checkout", branch, "--"])?;
@@ -298,9 +409,36 @@ pub fn take(at: &Path, from: &str, branch: &str) -> Result<(), Error> {
     } else {
         git(at, &["checkout", "--no-track", "-b", branch, "FETCH_HEAD"])?;
     }
-    let upstream = format!("origin/{branch}");
-    git(at, &["branch", "--set-upstream-to", &upstream]).ok();
     Ok(())
+}
+
+/// What a pull request changes, by the commits it goes from and to; `refs` are the branches that had them.
+pub fn between(dir: &Path, ends: &[String; 2], refs: &[String; 2]) -> Result<String, Error> {
+    let [base, head] = ends;
+    let known = |sha: &String| {
+        let whole = sha.len() >= 40 && sha.chars().all(|c| c.is_ascii_hexdigit());
+        whole && line(dir, &["cat-file", "-t", sha]).as_deref() == Some("commit")
+    };
+    if !known(base) || !known(head) {
+        let [into, from] = refs;
+        let exact = git(
+            dir,
+            &["fetch", "--quiet", "--no-write-fetch-head", "--", "origin", base, head],
+        );
+        exact.or_else(|_| {
+            git(
+                dir,
+                &["fetch", "--quiet", "--no-write-fetch-head", "--", "origin", into, from],
+            )
+        })?;
+    }
+    if !known(base) || !known(head) {
+        return fail("The commits of this pull request are gone");
+    }
+    git(
+        dir,
+        &["diff", "--no-color", "--no-ext-diff", &format!("{base}...{head}")],
+    )
 }
 
 pub fn clone(url: &str, parent: &Path) -> Result<PathBuf, Error> {
@@ -325,14 +463,17 @@ pub fn clone(url: &str, parent: &Path) -> Result<PathBuf, Error> {
 
 pub fn files(dir: &Path) -> Vec<String> {
     let out = git(dir, &["ls-files", "--cached", "--others", "--exclude-standard", "-z"]).unwrap_or_default();
-    out.split('\0').filter(|p| !p.is_empty()).map(str::to_owned).collect()
+    out.split('\0')
+        .filter(|p| !p.is_empty() && !p.ends_with('/'))
+        .map(str::to_owned)
+        .collect()
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
-    fn repo() -> tempfile::TempDir {
+    pub fn repo() -> tempfile::TempDir {
         let dir = tempfile::tempdir().unwrap();
         for args in [
             vec!["init", "-q", "-b", "main"],
@@ -351,7 +492,7 @@ mod tests {
         let at = dir.path();
         assert_eq!((status(at).branch.as_str(), status(at).files.len()), ("main", 1));
         assert!(diff(at, DiffScope::Working).unwrap().contains("+two"));
-        commit(at, "first").unwrap();
+        commit(at, "first", &[]).unwrap();
         assert_eq!(status(at).files, []);
         std::fs::write(at.join("a.txt"), "one\n2\n").unwrap();
         std::fs::write(at.join("new file.txt"), "x\n").unwrap();
@@ -362,22 +503,41 @@ mod tests {
             files.iter().map(|f| f.path.as_str()).collect::<Vec<_>>(),
             ["a.txt", "new file.txt"]
         );
-        assert!(commit(at, "  ").is_err());
+        assert!(commit(at, "  ", &[]).is_err());
+    }
+
+    #[test]
+    fn a_copy_of_a_repository_is_beside_it() {
+        let dir = repo();
+        let other = |address: &str| {
+            git(dir.path(), &["config", "remote.origin.url", address]).unwrap();
+            beside(dir.path(), "team/app", "sam/app", "")
+        };
+        assert_eq!(other("ssh@x:Team/App.git").as_deref(), Some("ssh@x:sam/app.git"));
+        assert_eq!(other("https://x/team/app").as_deref(), Some("https://x/sam/app.git"));
+        assert_eq!(other("https://x/else/app"), None);
     }
 
     #[test]
     fn a_worktree_has_its_own_branch_and_one_with_changes_is_kept() {
         let dir = repo();
-        commit(dir.path(), "first").unwrap();
+        commit(dir.path(), "first", &[]).unwrap();
         let home = tempfile::tempdir().unwrap();
         let at = home.path().join("p/w");
-        add_worktree(dir.path(), &at, "ui/x", None).unwrap();
+        add_worktree(dir.path(), &at, "ui/x", None, true).unwrap();
         assert_eq!(branch(&at).as_deref(), Some("ui/x"));
         std::fs::write(at.join("b.txt"), "b").unwrap();
         assert!(diff(&at, DiffScope::Branch).unwrap().contains("b.txt"));
         assert!(remove_worktree(dir.path(), &at).is_err());
-        commit(&at, "b").unwrap();
+        commit(&at, "b", &[]).unwrap();
         assert_eq!(status(&at).files, []);
+        let moved = home.path().join("repo");
+        std::fs::rename(dir.path(), &moved).unwrap();
+        assert!(branch(&at).is_none());
+        mend(&moved, &[at.display().to_string()]).unwrap();
+        assert_eq!(branch(&at).as_deref(), Some("ui/x"));
+        std::fs::rename(&moved, dir.path()).unwrap();
+        mend(dir.path(), &[at.display().to_string()]).unwrap();
         remove_worktree(dir.path(), &at).unwrap();
         assert!(branches(dir.path()).unwrap().contains(&"ui/x".to_owned()));
     }

@@ -1,3 +1,4 @@
+mod outbox;
 mod tunnel;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -12,6 +13,9 @@ use shed_ui_core::call::{Failure, PairRequest, Paired};
 use shed_ui_core::{Command, Event, Reply, Snapshot, Store, TerminalCall, ThreadCall};
 use tokio::runtime::Runtime;
 use tokio::sync::Notify;
+
+use outbox::Kept;
+pub use outbox::{Letter, Packed};
 
 const QUIET_LIMIT: Duration = Duration::from_secs(40);
 const RETRY: Duration = Duration::from_secs(2);
@@ -60,6 +64,7 @@ struct Shared {
     link: Mutex<Link>,
     open: Mutex<BTreeSet<String>>,
     tunnels: Mutex<BTreeMap<u16, u16>>,
+    kept: Mutex<Kept>,
     wake: Notify,
     changed: Box<dyn Fn() + Send + Sync>,
 }
@@ -141,11 +146,24 @@ pub fn pair(url: &str, code: &str, name: &str) -> Result<Paired, Error> {
 impl Session {
     /// Connect and stay connected; `changed` runs whenever the store or the link did.
     pub fn open(url: &str, token: &str, changed: impl Fn() + Send + Sync + 'static) -> Result<Self, Error> {
+        Self::begin(url, token, Kept::default(), Snapshot::default(), changed)
+    }
+
+    fn begin(
+        url: &str,
+        token: &str,
+        kept: Kept,
+        snapshot: Snapshot,
+        changed: impl Fn() + Send + Sync + 'static,
+    ) -> Result<Self, Error> {
+        let mut store = Store::default();
+        store.snapshot = snapshot;
         let shared = Arc::new(Shared {
             http: http()?,
             url: address(url)?,
             token: token.to_owned(),
-            store: Mutex::default(),
+            store: Mutex::new(store),
+            kept: Mutex::new(kept),
             link: Mutex::default(),
             open: Mutex::default(),
             tunnels: Mutex::default(),
@@ -179,14 +197,7 @@ impl Session {
         let Some(runtime) = &self.runtime else {
             return Err(Error::Offline(String::new()));
         };
-        if let Command::Thread(ThreadCall::Open { thread }) = &command {
-            lock(&self.shared.open).insert(thread.clone());
-        }
-        let reply = runtime.block_on(self.shared.call(&command))?;
-        if self.shared.take(&command, &reply) {
-            (self.shared.changed)();
-        }
-        Ok(reply)
+        runtime.block_on(Arc::clone(&self.shared).perform(command))
     }
 
     /// [`Session::call`] for callers that can await it, on any runtime.
@@ -194,17 +205,7 @@ impl Session {
         let Some(runtime) = &self.runtime else {
             return Err(Error::Offline(String::new()));
         };
-        if let Command::Thread(ThreadCall::Open { thread }) = &command {
-            lock(&self.shared.open).insert(thread.clone());
-        }
-        let shared = Arc::clone(&self.shared);
-        let work = runtime.spawn(async move {
-            let reply = shared.call(&command).await?;
-            if shared.take(&command, &reply) {
-                (shared.changed)();
-            }
-            Ok(reply)
-        });
+        let work = runtime.spawn(Arc::clone(&self.shared).perform(command));
         work.await.map_err(|e| Error::Offline(e.to_string()))?
     }
 
@@ -213,16 +214,9 @@ impl Session {
         let Some(runtime) = &self.runtime else {
             return Err(Error::Offline(String::new()));
         };
-        let mut url = Url::parse(&self.shared.at("upload")).map_err(|_| Error::Offline(String::new()))?;
-        if let Ok(mut parts) = url.path_segments_mut() {
-            parts.push(name);
-        }
-        let request = self.shared.http.post(url).bearer_auth(&self.shared.token).body(bytes);
-        let work = runtime.spawn(answer(request.timeout(Duration::from_mins(5))));
-        match work.await.map_err(|e| Error::Offline(e.to_string()))?? {
-            Reply::Text { text } => Ok(text),
-            _ => Err(Error::Refused("The upload went nowhere".into())),
-        }
+        let (shared, name) = (Arc::clone(&self.shared), name.to_owned());
+        let work = runtime.spawn(async move { shared.upload(&name, bytes).await });
+        work.await.map_err(|e| Error::Offline(e.to_string()))?
     }
 
     /// The bytes of a sent file.
@@ -233,6 +227,25 @@ impl Session {
     /// The bytes of a file in a thread's folder.
     pub async fn file(&self, thread: &str, path: &str) -> Result<Vec<u8>, Error> {
         self.bytes("file", std::iter::once(thread).chain(path.split('/'))).await
+    }
+
+    /// The next picture of a glass that differs from the one with `mark`, or nothing when it stays the same.
+    pub async fn glass(&self, id: &str, mark: &str) -> Result<Option<Sight>, Error> {
+        let Some(runtime) = &self.runtime else {
+            return Err(Error::Offline(String::new()));
+        };
+        let asked = self.shared.http.get(self.shared.at(&format!("glass/{id}")));
+        let request = asked.header("x-mark", mark).bearer_auth(&self.shared.token);
+        let work = runtime.spawn(async move {
+            let answer = reach(request).await?;
+            let mark = answer.headers().get("x-mark").and_then(|m| m.to_str().ok());
+            let Some(mark) = mark.map(str::to_owned) else {
+                return Ok(None);
+            };
+            let bytes = answer.bytes().await?.to_vec();
+            Ok(Some(Sight { mark, bytes }))
+        });
+        work.await.map_err(|e| Error::Offline(e.to_string()))?
     }
 
     async fn bytes(&self, route: &str, names: impl Iterator<Item = &str>) -> Result<Vec<u8>, Error> {
@@ -251,8 +264,19 @@ impl Session {
     /// Stop keeping a thread's timeline.
     pub fn close(&self, thread: &str) {
         lock(&self.shared.open).remove(thread);
-        self.store().details.remove(thread);
+        let detail = self.store().details.remove(thread);
+        if let Some(detail) = detail {
+            lock(&self.shared.kept).hold(&detail);
+        }
     }
+}
+
+/// A picture of a live glass.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Sight {
+    /// Names this picture when asking for the next one.
+    pub mark: String,
+    pub bytes: Vec<u8>,
 }
 
 impl Drop for Session {
@@ -268,9 +292,47 @@ impl Shared {
         format!("{}api/v1/{path}", self.url)
     }
 
+    async fn perform(self: Arc<Self>, command: Command) -> Result<Reply, Error> {
+        let mut seen = false;
+        if let Command::Thread(ThreadCall::Open { thread }) = &command {
+            lock(&self.open).insert(thread.clone());
+            seen = self.recall(thread);
+        }
+        if seen {
+            (self.changed)();
+        }
+        let reply = match self.call(&command).await {
+            Err(Error::Offline(_)) if seen => return Ok(Reply::Done),
+            reply => reply?,
+        };
+        if self.take(&command, &reply) {
+            (self.changed)();
+        }
+        Ok(reply)
+    }
+
     async fn call(&self, command: &Command) -> Result<Reply, Error> {
-        let request = self.http.post(self.at("call")).bearer_auth(&self.token).json(command);
+        self.call_once(command, None).await
+    }
+
+    async fn call_once(&self, command: &Command, once: Option<&str>) -> Result<Reply, Error> {
+        let mut request = self.http.post(self.at("call")).bearer_auth(&self.token).json(command);
+        if let Some(once) = once {
+            request = request.header("x-once", once);
+        }
         answer(request.timeout(Duration::from_mins(3))).await
+    }
+
+    async fn upload(&self, name: &str, bytes: Vec<u8>) -> Result<String, Error> {
+        let mut url = Url::parse(&self.at("upload")).map_err(|_| Error::Offline(String::new()))?;
+        if let Ok(mut parts) = url.path_segments_mut() {
+            parts.push(name);
+        }
+        let request = self.http.post(url).bearer_auth(&self.token).body(bytes);
+        match answer(request.timeout(Duration::from_mins(5))).await? {
+            Reply::Text { text } => Ok(text),
+            _ => Err(Error::Refused("The upload went nowhere".into())),
+        }
     }
 
     fn take(&self, command: &Command, reply: &Reply) -> bool {
@@ -344,7 +406,7 @@ impl Shared {
         }
     }
 
-    async fn follow(&self) -> Result<(), Error> {
+    async fn follow(self: &Arc<Self>) -> Result<(), Error> {
         let response = self.http.get(self.at("stream")).bearer_auth(&self.token).send().await?;
         if response.status() == StatusCode::UNAUTHORIZED {
             return Err(Error::Unpaired);
@@ -378,6 +440,7 @@ impl Shared {
                 if resync {
                     self.load().await?;
                     self.say(Link::Online);
+                    tokio::spawn(Arc::clone(self).deliver());
                 }
                 dirty = true;
             }

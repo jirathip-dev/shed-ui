@@ -1,34 +1,70 @@
 mod dialogs;
+mod folders;
 mod menu;
+mod nap;
+mod relocate;
+mod shelf;
+mod undo;
 mod view;
 
 use std::collections::BTreeSet;
 
 use gpui::prelude::*;
 use gpui::{AnyElement, Context, Div, Entity, Focusable as _, KeyDownEvent, Subscription, Window, actions};
-use shed_ui_core::Thread;
+use serde::{Deserialize, Serialize};
 use shed_ui_kit::{Field, FieldEvent, Icon};
 
+use crate::base::apart::own_window;
 use crate::base::feature::{Feature, Key, Offer};
 use crate::base::here::{Here, News, View};
-use crate::base::part::{Asks, Part, Slot, on, open};
+use crate::base::part::{Asks, Part, Slot, fill, on, open};
+use undo::Moved;
 
-actions!(sidebar, [NewThread, Search, ToggleSidebar, Next, Previous]);
+actions!(
+    sidebar,
+    [
+        NewThread,
+        Search,
+        ToggleSidebar,
+        NewAlone,
+        Next,
+        Previous,
+        Undo,
+        ByProject
+    ]
+);
+
+const ID: &str = "sidebar";
+
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default)]
+struct Own {
+    turned: BTreeSet<String>,
+    by_project: bool,
+}
 
 pub(crate) const FEATURE: Feature = Feature {
     keys: &[
         Key::new::<NewThread>("new", "New thread", "cmd-n", 1)
             .item("File", 10, "New Thread")
             .everywhere::<NewThread>(),
+        Key::new::<NewAlone>("new-alone", "New thread without a project", "cmd-alt-n", 61).item(
+            "File",
+            11,
+            "New Thread Without a Project",
+        ),
         Key::new::<Search>("search", "Search threads", "cmd-shift-f", 5).item("View", 12, "Search Threads"),
         Key::new::<ToggleSidebar>("sidebar", "Show or hide the sidebar", "cmd-b", 6)
             .item("View", 20, "Sidebar")
             .everywhere::<ToggleSidebar>(),
         Key::new::<Next>("next", "Next thread", "cmd-shift-]", 18).item("View", 40, "Next Thread"),
         Key::new::<Previous>("previous", "Previous thread", "cmd-shift-[", 19).item("View", 41, "Previous Thread"),
+        Key::new::<Undo>("undo-move", "Take back what moved a thread", "cmd-z", 60),
     ],
     offers: &[
         Offer::new::<NewThread>("New thread", Icon::Compose, 1),
+        Offer::new::<NewAlone>("New thread without a project", Icon::Compose, 1),
+        Offer::new::<ByProject>("Group threads by project, or not", Icon::Folder, 7),
         Offer::new::<ToggleSidebar>("Toggle sidebar", Icon::Sidebar, 7),
     ],
     ..Feature::new(open::<Sidebar>)
@@ -39,6 +75,9 @@ pub struct Sidebar {
     here: Entity<Here>,
     search: Entity<Field>,
     unfolded: BTreeSet<&'static str>,
+    own: Own,
+    picked: BTreeSet<String>,
+    moved: Vec<Moved>,
     _held: Subscription,
 }
 
@@ -56,8 +95,12 @@ impl Part for Sidebar {
                 this.resection(cx);
             }
         });
+        let own = here.read(cx).prefs.own(ID);
         Self {
             here,
+            own,
+            picked: BTreeSet::new(),
+            moved: Vec::new(),
             search,
             unfolded: BTreeSet::from(["Working"]),
             _held: held,
@@ -68,13 +111,16 @@ impl Part for Sidebar {
         matches!(slot, Slot::Sidebar)
     }
 
-    fn slot(&mut self, _: &Slot, _: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
-        Some(self.body(cx).into_any_element())
+    fn slot(&mut self, _: &Slot, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let foot = fill(&self.here, &Slot::SidebarFoot, window, cx);
+        Some(self.body(foot, cx).into_any_element())
     }
 
     fn hear(&mut self, news: &News, window: &mut Window, cx: &mut Context<Self>) {
         match news {
             News::Synced(_) => self.resection(cx),
+            News::Undo => self.undo(window, cx),
+            News::Next => self.onward(cx),
             News::Search => self.find(window, cx),
             _ => {}
         }
@@ -82,11 +128,14 @@ impl Part for Sidebar {
 
     fn actions(this: &Entity<Self>, root: Div) -> Div {
         let root = on::<_, NewThread>(root, this, |this, _, cx| this.new_thread(cx));
-        let root = on::<_, Search>(root, this, |this, window, cx| this.find(window, cx));
+        let root = on::<_, NewAlone>(root, this, |this, _, cx| this.show(View::Draft(None), cx));
+        let root = on::<_, Search>(root, this, |this, _, cx| this.tell_all(News::Search, cx));
         let root = on::<_, ToggleSidebar>(root, this, |this, _, cx| {
             this.set_prefs(|p| p.sidebar_open = !p.sidebar_open, cx);
         });
         let root = on::<_, Next>(root, this, |this, _, cx| this.step(true, cx));
+        let root = on::<_, Undo>(root, this, |this, _, cx| this.tell_all(News::Undo, cx));
+        let root = on::<_, ByProject>(root, this, |this, _, cx| this.by_project(cx));
         let root = on::<_, Previous>(root, this, |this, _, cx| this.step(false, cx));
         let this = this.clone();
         root.on_key_down(move |event: &KeyDownEvent, _, cx| {
@@ -119,40 +168,45 @@ impl Sidebar {
 
     fn new_thread(&self, cx: &mut Context<Self>) {
         let here = self.here.read(cx);
-        let own = here.open.as_ref().and_then(|o| o.thread.project.clone());
-        let project = own
-            .or_else(|| here.filter.clone())
-            .or_else(|| here.snap.projects.last().map(|p| p.id.clone()));
+        let last = || here.snap.newest().map(|p| p.id.clone());
+        let project = match &here.open {
+            Some(open) => open.thread.project.clone(),
+            None => here.filter.clone().or_else(last),
+        };
         self.show(View::Draft(project), cx);
     }
 
-    fn step(&self, down: bool, cx: &mut Context<Self>) {
+    fn beside(&self, down: bool, cx: &Context<Self>) -> Option<String> {
         let here = self.here.read(cx);
-        let s = &here.sections;
-        let all: Vec<&Thread> = s
-            .open
-            .iter()
-            .chain(&s.working)
-            .chain(&s.settled)
-            .chain(&s.snoozed)
-            .collect();
+        let mut all = self.in_order(cx);
+        all.retain(|t| own_window(&t.id, cx).is_none());
         let at = all.iter().position(|t| Some(t.id.as_str()) == here.thread_id());
         let to = match (at, down) {
             (None, _) => Some(0),
             (Some(i), true) => Some(i + 1),
             (Some(i), false) => i.checked_sub(1),
         };
-        if let Some(thread) = to.and_then(|i| all.get(i)) {
-            let id = thread.id.clone();
+        to.and_then(|i| all.get(i)).map(|t| t.id.clone())
+    }
+
+    fn step(&self, down: bool, cx: &mut Context<Self>) {
+        if let Some(id) = self.beside(down, cx) {
             self.show(View::Thread(id), cx);
         }
     }
 
+    fn onward(&self, cx: &mut Context<Self>) {
+        match self.beside(true, cx) {
+            Some(id) => self.show(View::Thread(id), cx),
+            None => self.new_thread(cx),
+        }
+    }
+
     fn jump(&self, at: usize, cx: &mut Context<Self>) {
-        let s = &self.here.read(cx).sections;
-        let id = s.open.iter().chain(&s.working).nth(at).map(|x| x.id.clone());
-        if let Some(id) = id {
-            self.show(View::Thread(id), cx);
+        let mut all = self.in_order(cx);
+        all.retain(|t| !t.settled && t.snoozed.is_none());
+        if let Some(thread) = all.get(at) {
+            self.show(View::Thread(thread.id.clone()), cx);
         }
     }
 }

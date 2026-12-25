@@ -6,48 +6,79 @@ Every row works on macOS and iOS alike unless it says otherwise.
 
 | Area | What works |
 |---|---|
-| Threads | Start, rename, pin, settle, snooze, archive, delete, search, filter by project, unread and live status, rules that tidy up |
-| Conversation | Streaming Markdown, tables, code colours, pictures, folded work, tool calls with edits, subagents, plans |
-| Prompt | `@` files, threads, projects and models, `#` pull requests, `/` commands, long pastes as files, attached files, pictures and photos (iOS), dictation on the device, stop, model, effort, access and mode |
+| Threads | Start, rename, pin, settle, mark as unread, snooze until any time or for good, archive, delete, search, filter or group by project, unread and live status, rules that tidy up, also the worktrees of settled threads, which come back with the next message. The computer stays awake while an agent works |
+| Finding | Threads by title, and messages by their words or by a phrase in quotes; a result opens the thread at that message |
+| Earlier conversations | What you said to Claude and Codex outside this app in the last 30 days becomes settled threads, folder by folder or all at once |
+| Where a thread works | In a project, in a worktree, or in a folder of its own that can become a project later; an idle thread moves to another project and keeps its conversation; one prompt goes to several models, each in its own worktree; ⌘↩ starts a thread and stays for the next one, or sends and goes to the next thread (macOS) |
+| Several repositories | A project can be a folder of repositories, found one or two steps in, with others added from elsewhere and any left out. A worktree holds the ones you choose, and more can join later. Each has its own branch, changes, commit and pull request. The project can lay out its worktrees with its own command |
+| Order | Groups of threads that share a goal, across projects, which new threads and forks join and agents can arrange, with an emoji in the name as their icon; an order of your own, by dragging on macOS and from the menu on iOS; several threads at once with ⌘ and ⇧, and ⌘Z or Undo for what moved a thread (macOS); files dropped on a thread (macOS) |
+| Conversation | Streaming Markdown, tables, formulas, code colours, pictures from the project, folded work, tool calls with edits, subagents, plans; less of it when you want: only failed tool calls, none, or only prompts and final replies |
+| Prompt | `@` files, threads, projects and models, `#` pull requests, `/` commands at the start, `/` or `$` for skills and commands anywhere, long pastes as files, attached files, folders (macOS), pictures and photos (iOS), stop, model, effort, access and mode, also before the first message; another agent can take over an idle thread and hears what was said; a pasted key is noticed and can go to a private file |
+| Typing | Markdown takes its look while you type and shows its signs where the cursor is; lists, quotes and code go on by themselves, ⇥ moves them, and signs go around selected words; you choose whether ↩ or ⌘↩ sends (macOS; T3's phone app has none of these) |
 | While the agent works | A message joins the running turn or waits for the next one; waiting messages can be sent now, edited, removed, and resumed after a stop |
 | Agents together | An agent hands work to another agent or model, in its folder or a worktree, and hears the answer; it can start, read, message, stop, rename and settle threads and schedule tasks, never with more rights than it has |
 | Beside a thread | Side chats that know the conversation, forks from any reply, a new session in the same thread, a reply quoted in the prompt (macOS: any selected text) |
 | Prompts kept | Earlier prompts with the up arrow and prompts put aside with ⌘S (macOS) |
-| Reading | Messages read aloud with pause and speed, find in the thread (macOS) |
+| Windows | A thread in a window of its own, with its panels and what was typed; the list stays in the main one (macOS) |
+| Selecting | One selection over many paragraphs, messages, lines of code or of the terminal, copied with its lists and tables; quoted, asked about beside, or read aloud from there (macOS) |
+| Reading | Messages read aloud with pause and speed, the word being read marked and kept in view, going on from the word you press (iOS: the paragraph), find in the thread (macOS) |
 | Approvals | The agent's own choices; "Ask first" holds for every agent mode; an agent can ask for a key in a private form and gets a file that lasts a day |
 | Going back | What one message changed, the files as they were before it, and the conversation too |
-| Changes | Worktree per thread, base branch, unified diff, side by side (macOS), a question about a line, commit, push |
-| Pull requests | List, conversation, files, checks and commits; open, review, comment, merge, start a thread from one |
-| Issues | List, read, open, comment and close; start a thread from one |
-| Sites | GitHub, GitLab, Forgejo, Gitea and Anvil, also your own servers |
-| Files | Browse, search, read, preview and edit |
-| Terminal | Several shells per thread, scrolling back, project scripts, split view (macOS) |
-| Browser | Pages beside a thread, local servers found by themselves and reached from the phone, a page's picture or one element sent to the prompt |
+| Changes | Worktree per thread, base branch, unified diff, one commit after another, side by side (macOS), changes of white space left out, files that start closed (macOS), blue and orange instead of green and red, finding a word (macOS), notes on lines collected in the prompt (several lines at once on macOS), commit, push, pull; the default branch of a project can be pulled by itself |
+| Pull requests | List, conversation, files, checks and commits; open, edit, ask for reviewers, review, comment, merge, start a thread from one. When commits are pushed while you have one open, it says so and neither merges nor reviews until you loaded them. An agent reads them, and opens, changes or merges one only when you ask, and only at the commit it read. On GitHub also: take a merged one back, let the workflows of a fork run, leave agents out of merge commits. Azure DevOps and Anvil take no reviewers from here |
+| Stacks | Pull requests made on top of each other show their place and the others in the stack, on every site. Merge the open one with all below it, or put the whole stack on the newest commits without touching your folders. Anvil cannot move a pull request to another base, so there a stack merges from the top down |
+| Links | A thread holds links to more pull requests, issues and pages, by number, key or address, added by you, from their page, or by the agent. They show how they stand, and a thread does not settle by itself while one of its pull requests is open |
+| Reading a change | Notes on lines of a pull request, kept until you send them with your review, replies to what others said on a line, an agent asked about a line, and files marked as viewed, which open again when they change. The marks stay in shed-ui and are not sent to the site; a note is on one line, not several. Anvil has no line comments, so the notes go as one comment |
+| Issues | List, read, open, edit, comment and close; start a thread from one. An agent does the same, and changes one only when you ask |
+| Linear and Jira | Connect them with a key, and let a project follow their teams or projects. Issues move between the states of their own workflow. On a Jira service desk a comment stays inside unless you say the customer may see it |
+| Lists | Pull requests and issues filtered, sorted and kept as named views, over the last 50 of each project; several pull requests closed at once |
+| Review guides | An agent that can only read puts a pull request in order, with what to look at closely, its lines and questions to ask. You choose the agent and what it looks at, for all or one project |
+| GitHub accounts | With several accounts in the GitHub command line, choose one for everything of an owner or for one repository. Pull requests and issues use it, and so do agents and terminals started there |
+| Sites | GitHub, GitLab, Forgejo, Gitea, Bitbucket in the cloud and as your own server (Data Center), Azure DevOps with its work items, GitCafe, TanStack Source, Cursor Origin and Anvil, also your own servers. GitCafe's issues can only be read; TanStack Source and Cursor Origin merge without rebasing; Cursor Origin keeps no issues and cannot be asked for reviewers. Bitbucket in the cloud has no way to open a declined pull request again or to merge when the checks pass, and neither it nor Azure DevOps updates a branch |
+| Files | Browse, search, read and edit. Edits save by themselves, and when the file changed on disk meanwhile you choose which text stays. Pictures, Markdown, tables, web pages, PDF, letters, sheets, film and sound are shown as what they are, and a file inside an archive opens without unpacking the rest. Attached and sent files open the same way. A file outside the project opens when a message names it, to read only. On macOS also find a word, write about some lines, and choose whether a file link opens beside the thread or over it |
+| Terminal | Several shells per thread, scrolling back, split view (macOS) |
+| New projects | A folder, a clone, or a new repository with a README and a first commit, which can start on GitHub right away. A project that is only on this computer can be published to GitHub or to any site you added with a token |
+| Project scripts | Run from the terminal, or on macOS with ⌘K and ⌘⌥1 to ⌘⌥5. A script can open its page beside the thread once its server answers (macOS), stop when the thread settles, or run at that moment |
+| Shared settings | [A file in the project's folder](project-file.md) gives everyone the same scripts, preparation, left out repositories and way to make worktrees. Its commands wait until you allow them, and again after a change. New worktrees go to a folder of your choice |
+| Browser | Pages beside a thread, local servers found by themselves and reached from the phone, a page's picture, a part you mark or one element sent to the prompt, a server stopped from the list. On macOS also the sizes of phones, tablets and screens, light and dark, a recording of a page for the prompt, and profiles with their own sign-ins, new or copied once from Arc, Brave, Chrome, Chromium, Edge, Firefox, Helium, Opera, Safari, Vivaldi or Zen. With no macOS app open, agents use a browser without a window on the service's computer: an installed Chrome, Chromium, Brave or Edge, or one fetched under Settings, Agents' browser. It has none of your sign-ins. You watch the page live under Live on both apps, and can click, scroll and write in it |
 | Agents in the browser | An agent opens, reads, presses, types and takes pictures in the page beside its thread, in the open macOS app. "Ask first" threads ask once for each site; local servers need no question. The agent names what it presses, and the page refuses when the name does not fit |
-| Automation | Scheduled tasks and workflows, which the service runs with both apps closed |
-| Usage | Tokens and cost by day, agent and account |
-| Settings | Projects with their environment values, worktrees, storage, agents, MCP servers for every agent or one project, accounts, secrets, machines, devices, source control, diagnostics, licences |
-| Apps | Command palette and custom shortcuts (macOS), pairing, notifications, one light and one dark theme |
+| Charts | An agent shows numbers as bars or lines in its thread, with every value on hover and a copy as a table |
+| Pages an agent makes | An agent shows a page of its own HTML and pictures in the thread, live, in your theme, and opened in the browser or full screen. It runs apart from everything else and keeps nothing |
+| Signing in to MCP servers | A server with an address can let you in through your browser (OAuth). When it refuses an agent, a card in the thread offers "Sign in"; the button is also under Settings, MCP servers, with "Sign out". The service gets new tokens by itself, for every agent and thread at once, and shed keeps them in the keychain. A server that takes only a client you registered yourself asks for its ID and secret. Away from the service's own computer the last page does not open: copy its address into "Finish signing in" |
+| Views from servers | What an MCP server draws for its tool (the MCP Apps standard) is shown under the call, live, in your theme and in full size. It uses its server through the agent's session, reaches only the websites its server names, and asks you before it changes something, sends a message or, on iOS, opens a link. This works for the servers you add in the settings, not for old SSE ones or those in an agent's own settings. Saving a file from a view is not there |
+| Watched pull requests | A thread's agent hears when a check fails, all checks pass, somebody else comments or reviews, the pull request conflicts, and when it is merged or closed; you turn it on, or ask the agent to |
+| Usage limits | A thread whose agent reached its limit says when that resets. It can go on by itself then, stay snoozed until then, or both, for one thread or always. A refused attempt is made again after 2, 5 and 15 minutes |
+| Voice | Dictation into the prompt, notes on lines, comments and any other form (macOS), written down on the device, by a speech service with your key, or sent as a recording to a model that listens. Hold the shortcut while you speak or press it twice. Your order of microphones, names to spell right, a test, corrections, and reading aloud |
+| Keys | A model behind your own API key can write titles, commit messages, suggestions and corrections in place of an agent: Anthropic, OpenAI, OpenRouter or your own server. A key, a token, a project's value or what an agent asks for can stay in 1Password: write where it is, and it is read when needed. MCP servers and shed's own secrets cannot, since shed reads those itself |
+| Other apps | Claude Code or Codex in a terminal, or any app that speaks MCP with OAuth, can read, start, message, wait for, stop and settle threads. A page asks you for a code from the settings and what the app may do: read, work that asks first, or full access, for 30 days or until you remove it. The same from a script with `shed-ui thread …`. They can also [follow what happens](news.md): threads that stop or need you, guests, watched pull requests and workflows, by asking, on an open line, or with signed web hooks |
+| Several computers | [Link another computer](computers.md) with shed-ui, with a code from there and a level of access. Or give an SSH address: shed-ui [sets itself up there](computers.md#over-ssh) and keeps the connection. Agents start, read, message and stop threads there and hand it work, never with more than the link or their own thread allows. You follow its threads live, start new ones and answer in them. An agent can ask you for a link with a card. A thread can [continue there](computers.md#continue-a-thread-there) with its conversation and all its work, by hand or when its agent asks. A new thread can [start there](computers.md#start-a-thread-there), by your choice or where there is room |
+| Guests | [A link](guests.md) lets one person read one thread live in a browser, for a day. What they write waits until you send it to the agent or dismiss it. They reach your computer over an address you name, since there is no relay in between |
+| First steps | On a computer where nothing was done yet, a page leads from installing and signing in to an agent, over your folders and earlier conversations, to pairing a phone. It is in the command palette later |
+| Away from the computer | What you read last stays on the phone; messages, new threads, settling and snoozing wait there and go out once, when the computer is back. Text, links, pictures and files shared from other apps, to a thread or as a new one, picked up when shed-ui is next open. Widgets for the Home and Lock Screen with what the agents do and how much of each subscription is used, a live activity, and reading aloud that goes on while the phone is locked. Without Apple's push service, widgets and the live activity move only when the app looks, and say when they last heard (iOS) |
+| Widgets agents make | Ask any agent for a widget: text, facts, gauges, a checklist, counters and buttons that open a page, message the thread or run a scheduled task. It shows as a card in the thread with both apps, and goes on the Home Screen with the iPhone app, where ticking and counting work without opening it. A scheduled task can keep it up to date; the phone sees that when the app looks |
+| Written for you | A small model names a thread with a long first message and its worktree's branch, and writes the commit message and pull request text when you ask. When you turn them on, it also suggests your next message (⇥ takes it) and corrects what you dictated. It cannot change anything |
+| Simulators and phones | [Beside a thread](devices.md): iPhone simulators, Android emulators and Android phones of this computer or one over SSH, with touch, writing, buttons and settings on both apps, and tools for agents |
+| Automation | Scheduled tasks, in a project or without one, in a new thread each time or in one thread that goes on or starts over; a run with nothing to say settles its thread without a notification; a call from [another program](hooks.md) starts one, with conditions, signatures and events gathered into one run, and a linked computer that stays on can hold the calls while this one is off; workflows, which the service runs with both apps closed, made of prompts or [written as code](workflows.md) in TypeScript with steps, agents, questions and waits that go on after a restart |
+| Usage | Tokens and cost by day, agent and account. By model too, with a chart, from the logs Claude and Codex keep, once you allow that. You set what a model costs; there is no built-in price list |
+| Window pictures | A picture of any window on the Mac for the prompt, chosen from a list, or of the window in front with a shortcut that works in every app when you turn that on. With what the app tells screen readers as a file beside it, if you like (macOS) |
+| Settings | Projects, pinned, put in order or archived, with their environment values and a folder that can change, worktrees, storage, agents, MCP servers for every agent or one project, accounts, secrets, machines, devices, source control, diagnostics, licences |
+| Diagnostics | Free memory, disk and load with the last two hours as a chart, the programs shed and the service started, with a way to end one, and the service's log. A computer short of memory or disk, or overloaded, says so below the thread list; hide that until it is over, for an hour or a day |
+| Apps | Command palette, back and forward, the last thread, the last threads first in the palette, choosing the model, effort, access and branch by typing, going from prompt to prompt, and custom shortcuts (macOS); links to files, pull requests and issues open in the app, pairing, notifications, one light and one dark theme |
 
 ## Missing
 
+Found by comparing T3 Code's user guide with this code in December 2026, area by area.
+
+| Area | What |
+|---|---|
+| Devices | Devices leased from a Simlock pool or from Expo's cloud, a device drawn in 3D, and video instead of stills |
+
+Blocked by something outside this repository:
+
 | What | Why |
 |---|---|
-| Bitbucket, Azure DevOps, Linear, Jira | Not started |
-| Agents using a browser with no macOS app open, recordings, browser profiles | Not started |
-| Agents showing charts in a thread | Not started |
-| Saved views, review guides, projects of several repositories | Not started |
-| A suggested next prompt | shed does not offer one |
 | Steering Codex | shed holds a second prompt until the turn ends and has no call for Codex's own steering. The message waits in the queue; "Send now" on it interrupts the turn |
-| MCP servers that sign in with OAuth, hiding skills | shed passes headers and variables only, and has no way to hide a skill |
-| Markdown styled while typing | Not started |
-| Speech models other than Apple's, sending a recording, cleaning up what was dictated | Not started |
-| The word being read | It is not marked in the message |
+| Hiding skills | shed has no way to hide a skill |
 | The output of an agent's commands | shed's events carry the command and its exit code, not its output |
-| Selecting across paragraphs (macOS) | A selection stays inside one paragraph; a button copies the whole message |
-| Push notifications on iOS | The app looks from time to time in the background, when iOS lets it |
-| Threads on another computer, guests | Machines shows computers and their load only |
-| Widgets, live activities | Not started |
-| Automatic updates, a notarized release, TestFlight | Not started |
-
-T3 Code's theme picker is left out on purpose.
+| Files in the answer to an agent's question | Agents ask over ACP with a fixed set of answers. Send the files with the next message |
+| Push notifications on iOS | They need an Apple push key. The app looks from time to time in the background, when iOS lets it |

@@ -5,15 +5,16 @@ use gpui::{
 use shed_ui_core::diff::{self, Kind as Change};
 use shed_ui_core::timeline::{Row, ended};
 use shed_ui_core::{Status, Step, Tool, fmt};
-use shed_ui_kit::{Icon, MONO, Theme, dots, icon, icon_button, spinner};
+use shed_ui_kit::{Icon, MONO, Passage, Theme, dots, icon, icon_button, spinner};
 
 use super::Chat;
 use super::rewind::Rewind;
+use crate::base::charts::chart_card;
 use crate::base::diffs::shade;
-use crate::base::here::News;
+use crate::base::here::{News, Wish};
 use crate::base::look::COLUMN;
-use crate::base::part::{Asks, Slot, fill};
-use crate::base::text::{code, copy_button, message, now, plain, prompt};
+use crate::base::part::{Asks, Drawn, Slot, fill};
+use crate::base::text::{code_words, copy_button, message, now, plain, prompt};
 use crate::base::uploads::picture;
 
 fn tool_icon(kind: &str) -> Icon {
@@ -28,46 +29,33 @@ fn tool_icon(kind: &str) -> Icon {
 }
 
 impl Chat {
+    fn drawn(&self, id: u64, drawn: Drawn, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let slot = Slot::Drawn(id, drawn, Some(self.list.clone()));
+        div().children(fill(&self.here, &slot, window, cx)).into_any_element()
+    }
+
     pub(super) fn body(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let t = Theme::of(cx);
         let rows = list(self.list.clone(), cx.processor(Self::line)).size_full();
         let away = self.list.is_scrolled_to_end() == Some(false) && !self.list.is_following_tail();
+        let pulled = self.list.clone();
         let body = div()
             .relative()
             .flex_1()
             .min_h_0()
             .w_full()
-            .child(rows)
+            .child(Passage::new("talk", rows).pulled(move |by, _, _| pulled.scroll_by(by)))
             .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| this.unpick(cx)))
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|this, event: &MouseUpEvent, _, cx| this.picked(event.position, cx)),
             )
-            .on_scroll(cx.listener(|this, _, _, cx| this.unpick(cx)))
+            .on_scroll(cx.listener(|this, _, _, cx| {
+                this.along = false;
+                this.unpick(cx);
+            }))
             .children(self.picked_bar(cx))
-            .when(away, |s| {
-                s.child(
-                    div()
-                        .absolute()
-                        .bottom(px(8.))
-                        .left_0()
-                        .right_0()
-                        .flex()
-                        .justify_center()
-                        .child(
-                            icon_button("to-end", Icon::Down, "Newest", cx)
-                                .rounded_full()
-                                .border_1()
-                                .border_color(t.border)
-                                .bg(t.popover)
-                                .shadow_md()
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.list.scroll_to_end();
-                                    cx.notify();
-                                })),
-                        ),
-                )
-            });
+            .when(away, |s| s.child(Self::newest(cx)));
         let loading = self.here.read(cx).open.is_none();
         let prompt = fill(&self.here, &Slot::Prompt, window, cx);
         div()
@@ -89,6 +77,30 @@ impl Chat {
             .when(!loading, |s| s.child(body))
             .children(self.working(cx))
             .children(prompt)
+    }
+
+    fn newest(cx: &Context<Self>) -> Div {
+        let t = Theme::of(cx);
+
+        div()
+            .absolute()
+            .bottom(px(8.))
+            .left_0()
+            .right_0()
+            .flex()
+            .justify_center()
+            .child(
+                icon_button("to-end", Icon::Down, "Newest", cx)
+                    .rounded_full()
+                    .border_1()
+                    .border_color(t.border)
+                    .bg(t.popover)
+                    .shadow_md()
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.list.scroll_to_end();
+                        cx.notify();
+                    })),
+            )
     }
 
     fn working(&self, cx: &App) -> Option<impl IntoElement + use<>> {
@@ -157,6 +169,12 @@ impl Chat {
                 running,
             } => self.group(id, label, &tools, open, running, cx),
             Row::Plan { id, steps } => Self::plan(id, &steps, cx),
+            Row::Sketch { id, sketch } => self.drawn(id, Drawn::Sketch(sketch), window, cx),
+            Row::Applet { id, applet } => self.drawn(id, Drawn::Applet(applet), window, cx),
+            Row::Chart { id, chart } => chart_card(&id.to_string(), &chart, cx),
+            Row::Board { id, board } => div()
+                .children(fill(&self.here, &Slot::Board(id.to_string(), board), window, cx))
+                .into_any_element(),
             Row::Note { text, .. } => {
                 let t = Theme::of(cx);
                 div()
@@ -175,20 +193,25 @@ impl Chat {
             .into_any_element()
     }
 
-    fn sent_file(at: usize, id: u64, file: &str, cx: &App) -> AnyElement {
+    fn sent_file(&self, at: usize, id: u64, file: &str, cx: &App) -> AnyElement {
         let t = Theme::of(cx);
+        let (here, upload) = (self.here.clone(), file.to_owned());
+        let look = move |_: &gpui::ClickEvent, _: &mut Window, cx: &mut App| {
+            here.update(cx, |_, cx| cx.emit(Wish::Tell(News::Look(upload.clone()))));
+        };
+        let name = SharedString::from(format!("sent-{id}-{at}"));
         if let Some(path) = picture(file) {
-            let open = path.clone();
             return img(path)
-                .id(SharedString::from(format!("sent-{id}-{at}")))
+                .id(name)
                 .max_w(px(280.))
                 .max_h(px(220.))
                 .rounded(px(12.))
                 .cursor_pointer()
-                .on_click(move |_, _, cx| cx.open_with_system(&open))
+                .on_click(look)
                 .into_any_element();
         }
         div()
+            .id(name)
             .flex()
             .items_center()
             .gap(px(6.))
@@ -199,6 +222,9 @@ impl Chat {
             .border_color(t.border)
             .text_size(px(12.))
             .text_color(t.muted)
+            .cursor_pointer()
+            .hover(move |s| s.bg(t.hover).text_color(t.fg))
+            .on_click(look)
             .child(icon(Icon::File, 13., t.faint))
             .child(fmt::upload_name(file).to_owned())
             .into_any_element()
@@ -247,7 +273,7 @@ impl Chat {
     fn said(&self, id: u64, at: u64, text: &str, files: &[String], cx: &Context<Self>) -> AnyElement {
         let t = Theme::of(cx);
         let tools = self.said_tools(id, at, text, cx);
-        let shown = files.iter().enumerate().map(|(i, f)| Self::sent_file(i, id, f, cx));
+        let shown = files.iter().enumerate().map(|(i, f)| self.sent_file(i, id, f, cx));
         div()
             .group("said")
             .flex()
@@ -407,7 +433,7 @@ impl Chat {
                         .bg(t.code)
                         .font_family(MONO)
                         .text_size(px(11.5))
-                        .child(code("sh", &tool.detail, cx)),
+                        .child(code_words(format!("detail-{id}-{at}"), "sh", &tool.detail, cx)),
                 )
             })
             .when_some(tool.edit.as_ref(), |s, edit| {
@@ -475,7 +501,7 @@ impl Chat {
 fn edit_block(id: &str, path: &str, lines: &[diff::Line], cx: &App) -> impl IntoElement + use<> {
     let t = Theme::of(cx);
     let language = shed_ui_core::highlight::language(path);
-    let rows = lines.iter().take(400).map(|line| {
+    let rows = lines.iter().take(400).enumerate().map(|(i, line)| {
         let sign = match line.kind {
             Change::Added => "+",
             Change::Removed => "-",
@@ -489,7 +515,11 @@ fn edit_block(id: &str, path: &str, lines: &[diff::Line], cx: &App) -> impl Into
             .px(px(8.))
             .gap(px(8.))
             .child(div().flex_none().text_color(t.faint).child(sign))
-            .child(div().whitespace_nowrap().child(code(language, &line.text, cx)))
+            .child(
+                div()
+                    .whitespace_nowrap()
+                    .child(code_words(format!("{id}-{i}"), language, &line.text, cx)),
+            )
     });
     div()
         .flex()

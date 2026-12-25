@@ -10,4 +10,5 @@ The service listens on its own computer only. Tailscale Serve puts it on your ta
 The code works once and for five minutes. To cut a device off, remove it under Devices. `tailscale serve reset` takes the
 service off the tailnet; it also removes anything else you serve that way.
 
-Do not use `tailscale funnel`, which would put the service on the public internet.
+Do not use `tailscale funnel`, which would put the service on the public internet. [Web hooks](hooks.md) and [guest links](guests.md) have
+ways of their own.

@@ -4,16 +4,19 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-use gpui::{AnyView, Context, EventEmitter, FocusHandle};
+use gpui::{AnyView, Context, EntityId, EventEmitter, FocusHandle, WeakEntity};
 use shed_ui_client::{Link, Session};
+use shed_ui_core::place::within;
 use shed_ui_core::store::Sections;
-use shed_ui_core::timeline::{self, Row};
-use shed_ui_core::{Action, Approval, Defaults, Git, Named, Project, Snapshot, Thread};
+use shed_ui_core::timeline::{self, Noise, Row};
+use shed_ui_core::{Action, Approval, Defaults, Git, Named, Project, Script, Snapshot, Thread};
 
 use crate::base::feature::Feature;
 use crate::base::part::Fitted;
 use crate::base::prefs::Prefs;
 use crate::base::stops::inside;
+use crate::base::trail::Trail;
+use shed_ui_kit::Field;
 
 /// What the main area shows.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -47,10 +50,13 @@ pub struct Dialog {
 pub enum Wish {
     Show(View),
     Notice(String, bool),
+    Offer(String),
     Open(Dialog),
     Dismiss,
     Panel(&'static str),
+    Apart(String),
     Git,
+    Repo(Option<String>),
     Again,
     Tell(News),
 }
@@ -59,6 +65,7 @@ pub enum Wish {
 #[derive(Clone)]
 pub enum News {
     Leaving,
+    Prefs,
     Entered,
     Active,
     Synced(Rc<Synced>),
@@ -67,22 +74,39 @@ pub enum News {
     Stale(&'static str),
     Prompt,
     Words(String),
+    Join(String),
+    Undo,
     Quote(String),
     Aside(String),
     Slash(&'static str, String),
     Fill(Action, Option<String>),
     Unsaid(Option<String>),
     Heard,
+    Dictate(WeakEntity<Field>),
+    Kept(String, String),
+    Reading(u64),
+    Along,
+    Pressed(String, usize),
+    ReadFrom(String, usize),
     Finish,
     Forget,
     Send,
     Sent,
+    Next,
     Attach(Vec<PathBuf>),
     Picture(String, Vec<u8>),
     Changes(u64),
     Ship,
     AddProject,
     Search,
+    Follow(String),
+    File(String, Option<u32>),
+    Look(String),
+    Reach(String, u64),
+    Run(String),
+    Address(String),
+    Beside,
+    Pull,
 }
 
 /// What a round of events from the service changed.
@@ -96,6 +120,8 @@ pub struct Synced {
 pub struct Here {
     pub session: Option<Arc<Session>>,
     pub link: Link,
+    /// The one thread this window is for.
+    pub alone: Option<String>,
     pub view: View,
     /// Where leaving the settings goes.
     pub before: View,
@@ -110,10 +136,15 @@ pub struct Here {
     pub tab: Option<&'static str>,
     /// What is being dictated, while something is.
     pub heard: Option<String>,
+    /// Dictation is on.
+    pub dictates: bool,
+    /// The prompt's field.
+    pub prompt: Option<EntityId>,
     /// The open page's title, and whether another page is above it.
     pub page: Option<(String, Option<String>)>,
     pub features: &'static [Feature],
     pub parts: Rc<[Rc<dyn Fitted>]>,
+    trail: Trail,
     menu: Option<String>,
     shut: Option<(String, Instant)>,
 }
@@ -128,11 +159,12 @@ pub fn fresh() -> u64 {
 }
 
 impl Here {
-    pub fn new(features: &'static [Feature]) -> Self {
+    pub fn new(alone: Option<String>, features: &'static [Feature]) -> Self {
         Self {
             session: None,
             link: Link::Connecting,
-            view: View::Draft(None),
+            view: alone.clone().map_or(View::Draft(None), View::Thread),
+            alone,
             before: View::Draft(None),
             snap: Snapshot::default(),
             sections: Sections::default(),
@@ -143,12 +175,46 @@ impl Here {
             prefs: Prefs::load(),
             tab: None,
             heard: None,
+            dictates: false,
+            prompt: None,
             page: None,
             features,
             parts: Rc::from([]),
+            trail: Trail::default(),
             menu: None,
             shut: None,
         }
+    }
+
+    fn there(&self) -> impl Fn(&View) -> bool + use<> {
+        let known: Vec<String> = self.snap.threads.iter().map(|t| t.id.clone()).collect();
+        move |view| !matches!(view, View::Thread(id) if !known.contains(id))
+    }
+
+    pub fn step(&mut self, back: bool) -> Option<View> {
+        let there = self.there();
+        self.trail.step(back, there).filter(|_| self.alone.is_none())
+    }
+
+    pub(crate) fn last_thread(&self) -> Option<View> {
+        let last = self.trail.last_thread(self.thread_id(), self.there());
+        last.filter(|_| self.alone.is_none())
+    }
+
+    pub(crate) fn recent(&self, count: usize) -> Vec<&Thread> {
+        let ids = self.trail.threads();
+        let open = self.sections.open.iter().chain(&self.sections.working);
+        let known = ids
+            .iter()
+            .filter_map(|id| self.snap.threads.iter().find(|t| t.id == *id));
+        let mut out: Vec<&Thread> = Vec::new();
+        for thread in known.chain(open) {
+            if Some(thread.id.as_str()) != self.thread_id() && out.iter().all(|t| t.id != thread.id) {
+                out.push(thread);
+            }
+        }
+        out.truncate(count);
+        out
     }
 
     /// Show something else.
@@ -167,6 +233,8 @@ impl Here {
             };
             self.tab = self.tab.filter(|id| !needs_thread(*id));
         }
+        self.trail.visit(&self.view);
+        self.trail.visit(&view);
         (self.view, self.open, self.git) = (view, None, None);
     }
 
@@ -175,6 +243,11 @@ impl Here {
             View::Thread(id) => Some(id),
             View::Draft(_) | View::Page(_) => None,
         }
+    }
+
+    pub(crate) fn repo_id(&self) -> Option<String> {
+        let at = self.git.as_ref().and_then(|g| g.at.as_deref());
+        self.thread_id().map(|id| within(id, at))
     }
 
     /// The thread, or the project of a new one: where files are looked up.
@@ -186,6 +259,13 @@ impl Here {
         }
     }
 
+    /// Where the files of what is shown are.
+    pub fn folder(&self) -> Option<PathBuf> {
+        let cwd = self.open.as_ref().map(|o| o.thread.cwd.clone());
+        cwd.or_else(|| Some(self.project(&self.place()?)?.path.clone()))
+            .map(PathBuf::from)
+    }
+
     pub(crate) fn page_place(&self) -> Option<&str> {
         match &self.view {
             View::Page(place) => Some(place),
@@ -193,12 +273,18 @@ impl Here {
         }
     }
 
+    pub(crate) fn scripts(&self) -> Vec<Script> {
+        let project = self.open.as_ref().and_then(|o| o.thread.project.as_ref());
+        let project = project.and_then(|id| self.project(id));
+        project.map_or_default(Project::all_scripts)
+    }
+
     pub fn project(&self, id: &str) -> Option<&Project> {
         self.snap.projects.iter().find(|p| p.id == id)
     }
 
     /// The open thread's rows, with these groups turned over.
-    pub fn rows(&self, folds: &std::collections::BTreeSet<u64>) -> Vec<Row> {
+    pub fn rows(&self, folds: &std::collections::BTreeSet<u64>, noise: Noise) -> Vec<Row> {
         let (Some(id), Some(session)) = (self.thread_id(), &self.session) else {
             return Vec::new();
         };
@@ -206,7 +292,12 @@ impl Here {
         store
             .details
             .get(id)
-            .map_or_default(|d| timeline::rows(&d.items, folds))
+            .map_or_default(|d| timeline::rows(&d.items, folds, noise))
+    }
+
+    /// How wide the list of threads is, when it is shown.
+    pub fn side(&self) -> Option<f32> {
+        (self.prefs.sidebar_open && self.alone.is_none()).then_some(self.prefs.sidebar)
     }
 
     pub fn menu(&self, id: &str) -> bool {

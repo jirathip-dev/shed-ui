@@ -1,17 +1,26 @@
 use std::rc::Rc;
 
 use gpui::prelude::*;
-use gpui::{Action, AnyElement, App, Context, Div, Entity, Window};
+use gpui::{Action, AnyElement, App, Context, Div, Entity, ListState, Window};
 use serde::Serialize;
-use shed_ui_core::{Command, Reply};
+use shed_ui_core::{Applet, Board, Command, Reply, Sketch};
 
+use crate::base::apart::own_window;
 use crate::base::here::{Dialog, Here, News, View, Wish};
 use crate::base::prefs::Prefs;
+
+/// A page shown inside a thread.
+#[derive(Clone)]
+pub enum Drawn {
+    Sketch(Sketch),
+    Applet(Applet),
+}
 
 /// A place in the window that a feature can fill.
 pub enum Slot {
     Main,
     Sidebar,
+    SidebarFoot,
     Panel(&'static str),
     Page(String),
     Prompt,
@@ -19,7 +28,10 @@ pub enum Slot {
     PromptTop,
     PromptTool,
     Message(u64, String),
+    Drawn(u64, Drawn, Option<ListState>),
+    Board(String, Board),
     Details,
+    Over,
 }
 
 /// Asking the service and the window for things.
@@ -54,6 +66,13 @@ pub trait Asks: Sized + 'static {
         self.here().read(cx).place()
     }
 
+    fn minds(&self, thread: &str, cx: &App) -> bool {
+        match &self.here().read(cx).alone {
+            Some(own) => own == thread,
+            None => own_window(thread, cx).is_none(),
+        }
+    }
+
     fn on_page(&self, cx: &App) -> bool {
         self.here().read(cx).page_place().is_some()
     }
@@ -81,7 +100,7 @@ pub trait Asks: Sized + 'static {
     fn set_prefs(&self, change: impl FnOnce(&mut Prefs), cx: &mut App) {
         self.here().update(cx, |here, cx| {
             change(&mut here.prefs);
-            here.prefs.save();
+            here.prefs.save(cx);
             cx.notify();
         });
     }

@@ -10,7 +10,7 @@ impl Hub {
     pub(super) fn terminal_call(self: &Arc<Self>, call: TerminalCall, device: &str) -> Result<Reply, Error> {
         match call {
             TerminalCall::Open { thread } => Ok(Reply::Terminal {
-                terminal: self.open_shell(&thread)?,
+                terminal: self.open_shell(&thread, None)?,
             }),
             TerminalCall::Run { thread, name } => Ok(Reply::Terminal {
                 terminal: self.run_script(&thread, &name)?,

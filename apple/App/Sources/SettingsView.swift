@@ -9,6 +9,10 @@ struct SettingsView: View {
     @AppStorage("tellDone") private var tellDone = false
     @AppStorage("tellAsks") private var tellAsks = false
     @AppStorage("follow") private var follow = Follow.steer
+    @AppStorage(Calls.key) private var calls = Calls.all
+    @AppStorage(Tone.blueKey) private var blue = false
+    @AppStorage("calm") private var calm = false
+    @AppStorage(Progressing.key) private var progress = false
     @State private var leaving = false
     @State private var path: [String] = []
 
@@ -21,6 +25,13 @@ struct SettingsView: View {
                     }
                     .pickerStyle(.segmented)
                 }
+                Section("Changes") {
+                    Picker("Colours", selection: $blue) {
+                        Text("Green and red").tag(false)
+                        Text("Blue and orange").tag(true)
+                    }
+                    Toggle("Hide changes of white space", isOn: $calm)
+                }
                 let all = stops(settings: true)
                 ForEach(all.map(\.group).reduce(into: [String]()) { if !$0.contains($1) { $0.append($1) } }, id: \.self) { group in
                     Section(group) {
@@ -32,6 +43,7 @@ struct SettingsView: View {
                 Section {
                     Toggle("When a thread finishes", isOn: $tellDone)
                     Toggle("When a thread needs an answer", isOn: $tellAsks)
+                    Toggle("Progress on the Lock Screen", isOn: $progress)
                 } header: {
                     Text("Notifications")
                 } footer: {
@@ -46,6 +58,14 @@ struct SettingsView: View {
                 } footer: {
                     Text("Steer adds them to the running turn, if the agent takes them. Queue holds them for the next turn. "
                         + "Hold the send button for the other one.")
+                }
+                Section {
+                    Picker("Tool calls in chat", selection: $calls) {
+                        ForEach(Calls.allCases, id: \.self) { Text($0.rawValue.capitalized).tag($0) }
+                    }
+                } footer: {
+                    Text("“Failed” shows a call while it runs and keeps it when it did not work. “Zen” shows only what you wrote "
+                        + "and the final replies. Questions and errors always show.")
                 }
                 VoiceSection()
                 Section {
@@ -66,6 +86,8 @@ struct SettingsView: View {
         }
         .environment(\.way, Way(place: { path.append($0) }, thread: open))
         .preferredColorScheme(look.scheme)
+        .onChange(of: calls) { model.reread() }
+        .onChange(of: progress) { Progressing.shared.follow(Glance.load()) }
         .onChange(of: tellDone) { if tellDone { permit() } }
         .onChange(of: tellAsks) { if tellAsks { permit() } }
         .confirmationDialog("Disconnect from your Mac?", isPresented: $leaving, titleVisibility: .visible) {

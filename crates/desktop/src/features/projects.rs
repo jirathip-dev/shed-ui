@@ -1,14 +1,43 @@
 use gpui::prelude::*;
 use gpui::{App, Context, Div, Entity, Focusable as _, PathPromptOptions, Subscription, Window, actions, div, px};
 use shed_ui_core::{ProjectCall, Reply};
-use shed_ui_kit::{Field, FieldEvent, Icon, Kind, Theme, button, icon, segment};
+use shed_ui_kit::{Field, FieldEvent, Icon, Kind, Theme, button, icon, segment, switch};
 
 use crate::base::feature::{Feature, Key, Offer};
 use crate::base::here::{Here, News, View, Wish};
 use crate::base::look::{boxed, cancel, feet, field, titled};
 use crate::base::part::{Asks, Part, cover, on, open};
 
-const FOLDER: &str = "Folder, such as ~/Projects/app";
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Way {
+    Folder,
+    Clone,
+    New,
+}
+
+impl Way {
+    const ALL: [Self; 3] = [Self::Folder, Self::Clone, Self::New];
+
+    fn words(self) -> [&'static str; 5] {
+        match self {
+            Self::Folder => ["folder", "Folder", "Folder, such as ~/Projects/app", "", "Add project"],
+            Self::Clone => [
+                "clone",
+                "Clone",
+                "Repository address",
+                "Clone into, such as ~/Projects",
+                "Clone and add",
+            ],
+            Self::New => [
+                "new",
+                "New",
+                "Name, such as app",
+                "Create in, such as ~/Projects",
+                "Create",
+            ],
+        }
+    }
+}
 
 actions!(projects, [PickFolder, AddProject]);
 
@@ -95,7 +124,8 @@ struct Adding {
     projects: Entity<Projects>,
     folder: Entity<Field>,
     parent: Entity<Field>,
-    clone: bool,
+    way: Way,
+    publish: bool,
     _held: [Subscription; 2],
 }
 
@@ -107,8 +137,9 @@ impl Asks for Adding {
 
 impl Adding {
     fn cover(here: &Entity<Here>, projects: Entity<Projects>, window: &Window, cx: &mut App) {
-        let folder = field(FOLDER, String::new(), false, cx);
-        let parent = field("Clone into, such as ~/Projects", String::new(), false, cx);
+        let [_, _, hint, ..] = Way::Folder.words();
+        let folder = field(hint, String::new(), false, cx);
+        let parent = field("", "~/Projects".to_owned(), false, cx);
         let focus = folder.focus_handle(cx);
         let view = cx.new(|cx| Self {
             here: here.clone(),
@@ -122,7 +153,8 @@ impl Adding {
             }),
             folder,
             parent,
-            clone: false,
+            way: Way::Folder,
+            publish: false,
         });
         cover(here, 480., &view, Some(focus), cx);
     }
@@ -133,46 +165,61 @@ impl Adding {
         if first.trim().is_empty() || self.projects.read(cx).busy {
             return;
         }
-        let command = if self.clone {
-            ProjectCall::Clone { url: first, parent }
-        } else {
-            ProjectCall::Add { path: first }
+        let command = match self.way {
+            Way::Folder => ProjectCall::Add { path: first },
+            Way::Clone => ProjectCall::Clone { url: first, parent },
+            Way::New => ProjectCall::New {
+                name: first,
+                parent,
+                publish: self.publish,
+            },
         };
         self.projects
             .update(cx, |projects, cx| projects.make(command, window, cx));
+    }
+
+    fn turn(&mut self, way: Way, cx: &mut Context<Self>) {
+        self.way = way;
+        let [_, _, first, second, _] = way.words();
+        for (field, hint) in [(&self.folder, first), (&self.parent, second)] {
+            field.update(cx, |f, cx| {
+                f.set_placeholder(hint);
+                cx.notify();
+            });
+        }
+        cx.notify();
     }
 }
 
 impl Render for Adding {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = Theme::of(cx);
-        let (clone, busy) = (self.clone, self.projects.read(cx).busy);
-        let tab = |id, label: &'static str, on: bool| {
-            segment(id, label, clone == on, cx).on_click(cx.listener(move |this, _, _, cx| {
-                this.clone = on;
-                let hint = if on { "Repository address" } else { FOLDER };
-                this.folder.update(cx, |f, cx| {
-                    f.set_placeholder(hint);
-                    cx.notify();
-                });
-                cx.notify();
-            }))
-        };
+        let (now, busy) = (self.way, self.projects.read(cx).busy);
+        let tabs = Way::ALL.map(|way| {
+            let [id, label, ..] = way.words();
+            segment(id, label, now == way, cx).on_click(cx.listener(move |this, _, _, cx| this.turn(way, cx)))
+        });
         let body = div()
             .flex()
             .flex_col()
             .gap(px(10.))
             .px(px(18.))
-            .child(
-                div()
-                    .flex()
-                    .gap(px(4.))
-                    .child(tab("folder", "Folder", false))
-                    .child(tab("clone", "Clone", true)),
-            )
+            .child(div().flex().gap(px(4.)).children(tabs))
             .child(boxed(&self.folder, cx))
-            .when(clone, |s| s.child(boxed(&self.parent, cx)))
-            .when(!clone, |s| {
+            .when(now != Way::Folder, |s| s.child(boxed(&self.parent, cx)))
+            .when(now == Way::New, |s| {
+                let flip = cx.listener(|this, _, _, cx| {
+                    this.publish = !this.publish;
+                    cx.notify();
+                });
+                let line = div().flex().items_center().justify_between().text_color(t.muted);
+                let hint = "Also as a private repository on GitHub";
+                s.child(
+                    line.child(hint)
+                        .child(switch("on-github", hint, self.publish, cx).on_click(flip)),
+                )
+            })
+            .when(now == Way::Folder, |s| {
                 s.child(
                     div()
                         .id("browse")
@@ -186,11 +233,8 @@ impl Render for Adding {
                         .on_click(cx.listener(|this, _, window, cx| pick_folder(&this.projects, window, cx))),
                 )
             });
-        let label = match (busy, clone) {
-            (true, _) => "Working…",
-            (false, true) => "Clone and add",
-            (false, false) => "Add project",
-        };
+        let [.., ok] = now.words();
+        let label = if busy { "Working…" } else { ok };
         let add = button("project-ok", label, Kind::Primary, cx)
             .when(busy, |s| s.opacity(0.5))
             .on_click(cx.listener(|this, _, window, cx| this.add(window, cx)));

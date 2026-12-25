@@ -18,6 +18,9 @@ pub struct Kept {
     pub project: Option<String>,
     /// The projects that do without it.
     pub without: Vec<String>,
+    /// The id of a client that the person registered with the server.
+    #[serde(default)]
+    pub client: Option<String>,
 }
 
 /// Values that shed keeps, by the name it keeps them under.
@@ -142,6 +145,13 @@ struct Written {
     url: Option<String>,
     #[serde(default)]
     headers: BTreeMap<String, String>,
+    oauth: Option<Registered>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Registered {
+    client_id: Option<String>,
 }
 
 /// The servers in JSON as their docs write it, with the values that are for shed to keep.
@@ -179,6 +189,7 @@ pub fn read(json: &str, project: Option<&str>) -> Result<Vec<(Kept, Values)>, Er
             on: true,
             project: project.map(str::to_owned),
             without: Vec::new(),
+            client: written.oauth.and_then(|o| o.client_id),
         };
         let mut values = Values::new();
         for (key, value) in written.env.iter().chain(&written.headers) {

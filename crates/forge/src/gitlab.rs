@@ -1,12 +1,10 @@
-use std::path::Path;
-
 use reqwest::Method;
 use serde_json::{Value, json};
 use shed_ui_core::web::escaped;
 
 use super::rest::Rest;
-use super::{Forge, Merge, Move, Step, Ways, got, many, number, number_in, set, text, yes};
-use crate::{Error, fail, git};
+use super::{Forge, Merge, Move, Note, Step, Ways, got, many, number, number_in, set, text, yes};
+use crate::{Error, fail};
 
 /// A project on GitLab.
 pub struct Gitlab {
@@ -43,15 +41,33 @@ fn shaped(from: &Value) -> Value {
         "number": got(from, "/iid"), "title": got(from, "/title"), "body": got(from, "/description"), "state": state(from),
         "isDraft": yes(from, "/draft"), "headRefName": got(from, "/source_branch"), "baseRefName": got(from, "/target_branch"),
         "updatedAt": got(from, "/updated_at"), "createdAt": got(from, "/created_at"), "url": got(from, "/web_url"), "labels": labels,
-        "author": {"login": got(from, "/author/username")}, "mergeable": conflicts,
+        "author": {"login": got(from, "/author/username")}, "headRefOid": got(from, "/sha"), "mergeable": conflicts,
         "reviewRequests": people(from, "/reviewers"), "assignees": people(from, "/assignees"),
+        "isCrossRepository": got(from, "/source_project_id") != got(from, "/target_project_id"),
     })
 }
 
 fn notes(from: &[Value]) -> Vec<Value> {
-    let said = from.iter().filter(|n| !yes(n, "/system"));
+    let said = from
+        .iter()
+        .filter(|n| !yes(n, "/system") && text(n, "/type") != "DiffNote");
     said.map(|n| json!({"author": {"login": got(n, "/author/username")}, "body": got(n, "/body"), "createdAt": got(n, "/created_at")}))
         .collect()
+}
+
+fn remark(thread: &Value, from: &Value) -> Option<Value> {
+    let place = from.pointer("/position").filter(|p| !p.is_null())?;
+    let new = got(place, "/new_line");
+    let old = new.is_null();
+    let (path, line) = if old {
+        (got(place, "/old_path"), got(place, "/old_line"))
+    } else {
+        (got(place, "/new_path"), new)
+    };
+    Some(
+        json!({"path": path, "line": line, "old": old, "thread": got(thread, "/id"), "body": got(from, "/body"),
+               "author": {"login": got(from, "/author/username")}, "createdAt": got(from, "/created_at")}),
+    )
 }
 
 impl Gitlab {
@@ -96,13 +112,60 @@ impl Gitlab {
     }
 
     fn merge(&self, number: u64, merge: Merge<'_>) -> Result<(), Error> {
-        let ask = json!({
+        let mut ask = json!({
             "squash": merge.how == "squash", "should_remove_source_branch": merge.delete,
             "auto_merge": merge.auto, "merge_when_pipeline_succeeds": merge.auto,
         });
+        if let Some(head) = merge.head {
+            set(&mut ask, "sha", head);
+        }
         self.rest
             .send(Method::PUT, &format!("{}/merge", self.mr(number)), &ask)
             .map(drop)
+    }
+
+    fn leave(&self, number: u64, notes: &[Note]) -> Result<(), Error> {
+        let at = format!("{}/draft_notes", self.mr(number));
+        let refs = got(&self.rest.get(&self.mr(number))?, "/diff_refs");
+        let mut made = Vec::new();
+        let place = |n: &Note| {
+            json!({"position_type": "text", "base_sha": got(&refs, "/base_sha"), "start_sha": got(&refs, "/start_sha"),
+                   "head_sha": got(&refs, "/head_sha"), "new_path": n.path, "old_path": n.was.as_ref().unwrap_or(&n.path),
+                   "new_line": n.new, "old_line": n.old})
+        };
+        let put = notes.iter().try_for_each(|n| {
+            let ask = json!({"note": n.text, "position": place(n)});
+            made.push(super::number(&self.rest.send(Method::POST, &at, &ask)?, "/id"));
+            Ok(())
+        });
+        let shown = put.and_then(|()| self.rest.send(Method::POST, &format!("{at}/bulk_publish"), &json!({})));
+        if shown.is_err() {
+            for id in made {
+                self.rest.text(Method::DELETE, &format!("{at}/{id}"), None).ok();
+            }
+        }
+        shown.map(drop)
+    }
+
+    fn put(&self, number: u64, ask: &Value) -> Result<(), Error> {
+        self.rest.send(Method::PUT, &self.mr(number), ask).map(drop)
+    }
+
+    fn ask(&self, number: u64, add: &[String], drop: &[String]) -> Result<(), Error> {
+        let now = self.rest.get(&self.mr(number))?;
+        let now = many(&now, "/reviewers").iter();
+        let mut ids: Vec<u64> = now
+            .filter(|r| !drop.contains(&text(r, "/username")))
+            .map(|r| super::number(r, "/id"))
+            .collect();
+        for name in add {
+            let found = self.rest.list(&format!("/api/v4/users?username={}", escaped(name)))?;
+            let Some(person) = found.first() else {
+                return fail(format!("GitLab knows nobody called {name}"));
+            };
+            ids.push(super::number(person, "/id"));
+        }
+        self.put(number, &json!({"reviewer_ids": ids}))
     }
 
     fn undraft(&self, number: u64) -> Result<(), Error> {
@@ -111,9 +174,7 @@ impl Gitlab {
         let title = marks
             .iter()
             .fold(title.as_str(), |t, m| t.strip_prefix(m).unwrap_or(t).trim_start());
-        self.rest
-            .send(Method::PUT, &self.mr(number), &json!({"title": title}))
-            .map(drop)
+        self.put(number, &json!({"title": title}))
     }
 }
 
@@ -172,8 +233,32 @@ impl Forge for Gitlab {
             .text(Method::GET, &format!("{}/raw_diffs", self.mr(number)), None)
     }
 
+    fn remarks(&self, number: u64) -> Result<Vec<Value>, Error> {
+        let all = self
+            .rest
+            .list(&format!("{}/discussions?per_page=100", self.mr(number)))?;
+        let said = all
+            .iter()
+            .flat_map(|d| many(d, "/notes").iter().filter_map(move |n| remark(d, n)));
+        Ok(said.collect())
+    }
+
+    fn answer(&self, number: u64, thread: &str, text: &str) -> Result<(), Error> {
+        let at = format!("{}/discussions/{}/notes", self.mr(number), escaped(thread));
+        self.rest.send(Method::POST, &at, &json!({"body": text})).map(drop)
+    }
+
     fn change(&self, number: u64, step: Move<'_>) -> Result<(), Error> {
         let at = self.mr(number);
+        if let Move::Review { how, text, notes } = step
+            && !notes.is_empty()
+        {
+            self.leave(number, notes)?;
+            if how == "comment" && text.is_empty() {
+                return Ok(());
+            }
+            return self.change(number, Move::Review { how, text, notes: &[] });
+        }
         let note = |said: &str| {
             self.rest
                 .send(Method::POST, &format!("{at}/notes"), &json!({"body": said}))
@@ -183,6 +268,7 @@ impl Forge for Gitlab {
             Move::Review {
                 how: "approve",
                 text: said,
+                ..
             } => {
                 self.rest.send(Method::POST, &format!("{at}/approve"), &json!({}))?;
                 if said.is_empty() { Ok(()) } else { note(said) }
@@ -191,6 +277,7 @@ impl Forge for Gitlab {
             | Move::Review {
                 how: "comment",
                 text: said,
+                ..
             } => note(said),
             Move::Review { .. } => fail("GitLab has no such verdict"),
             Move::Merge(merge) => self.merge(number, merge),
@@ -199,14 +286,12 @@ impl Forge for Gitlab {
                 .rest
                 .send(Method::PUT, &format!("{at}/rebase"), &json!({}))
                 .map(drop),
-            Move::Close => self
-                .rest
-                .send(Method::PUT, &at, &json!({"state_event": "close"}))
-                .map(drop),
-            Move::Reopen => self
-                .rest
-                .send(Method::PUT, &at, &json!({"state_event": "reopen"}))
-                .map(drop),
+            Move::Edit(words) => self.put(number, &words.under("title", "description")),
+            Move::Base(to) => self.put(number, &json!({"target_branch": to})),
+            Move::Ask { add, drop } => self.ask(number, add, drop),
+            Move::Allow => fail("GitLab asks for no such yes"),
+            Move::Close => self.put(number, &json!({"state_event": "close"})),
+            Move::Reopen => self.put(number, &json!({"state_event": "reopen"})),
         }
     }
 
@@ -233,8 +318,8 @@ impl Forge for Gitlab {
         Some(shaped(&pull))
     }
 
-    fn check_out(&self, at: &Path, number: u64, branch: &str) -> Result<(), Error> {
-        git::take(at, &format!("refs/merge-requests/{number}/head"), branch)
+    fn head_of(&self, number: u64, _: &str) -> String {
+        format!("refs/merge-requests/{number}/head")
     }
 
     fn issues(&self, kind: &str) -> Result<Vec<Value>, Error> {
@@ -272,6 +357,10 @@ impl Forge for Gitlab {
             Step::Comment(said) => {
                 let note = json!({"body": said});
                 return self.rest.send(Method::POST, &format!("{at}/notes"), &note).map(drop);
+            }
+            Step::Edit(words) => {
+                let ask = words.under("title", "description");
+                return self.rest.send(Method::PUT, &at, &ask).map(drop);
             }
             Step::Close => "close",
             Step::Reopen => "reopen",

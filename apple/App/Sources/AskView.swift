@@ -25,7 +25,7 @@ struct AskView: View {
         NavigationStack {
             Form {
                 if let note = asked.note { Section { MessageView(text: note) } }
-                ForEach(asked.action.inputs, id: \.key) { input in
+                ForEach(asked.action.inputs.filter { isAsked(input: $0, filled: given) }, id: \.key) { input in
                     Section { field(input) } header: {
                         if input.kind != .switch, input.kind != .choice { Text(input.label).textCase(nil) }
                     } footer: {
@@ -73,9 +73,12 @@ struct AskView: View {
         }
     }
 
+    private var given: [Arg] {
+        asked.action.inputs.map { Arg(key: $0.key, value: filled[$0.key] ?? "") }
+    }
+
     private func send() {
         (busy, why) = (true, nil)
-        let given = asked.action.inputs.map { Arg(key: $0.key, value: filled[$0.key] ?? "") }
         Task {
             defer { busy = false }
             do {

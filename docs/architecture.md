@@ -55,6 +55,25 @@ another one, and still shows and tells the agent the real address.
 library. The macOS app starts its small program `shed-ui-voice`, which prints one JSON line for everything it hears and
 stops when its input closes, so no unsafe code is needed in Rust. It needs macOS 26; the rest of the app does not.
 
+## Pictures of other windows
+
+`apple/Snap` builds `shed-ui-snap`, which the macOS app starts in the same way. It lists windows, takes a picture of one
+with its text, and can watch for a shortcut while another app is in front. It writes to a temporary folder that the app
+empties when it begins to watch.
+
+While no app takes an agent's job, `crates/service/src/chrome` does it in a browser without a window. It speaks the
+DevTools protocol over two pipes, so no port is open, and each thread has a browser context of its own.
+
+A `Glass` is a live picture that a person can touch from any app. An app asks for the next picture and gets it once it
+differs from the last one; places on it are in ten thousandths of its sides. Such a page is the only kind so far.
+
+## Sign-ins from other browsers
+
+`apple/Jar` builds `shed-ui-jar`. It lists the browsers on this Mac and reads the cookies of one profile, which the app
+puts into a new profile of its own. It reads a copy in a private folder that it removes, and prints cookies only to the
+app that started it. The key of a Chromium browser comes from the keychain, so macOS asks the person first.
+`swift test --package-path apple/Jar` tests it with invented profiles.
+
 ## The service
 
 - It names its shed terminals `ui-<thread>` and labels them. It never touches a terminal it did not start.

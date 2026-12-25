@@ -1,14 +1,15 @@
 use gpui::prelude::*;
-use gpui::{AnyElement, App, Context, Div, SharedString, Stateful, div, px};
+use gpui::{AnyElement, App, Context, Div, SharedString, Stateful, Window, div, px};
 use shed_ui_core::timeline::Row;
 use shed_ui_core::{Status, Thread, ThreadCall};
-use shed_ui_kit::{Icon, Kind, Theme, button, icon, icon_button, segment, spinner};
+use shed_ui_kit::{Icon, Kind, Passage, Theme, button, icon, icon_button, segment, spinner};
 
 use super::{Aside, ID};
 use crate::base::asks::approval;
+use crate::base::charts::chart_card;
 use crate::base::here::{News, Wish};
 use crate::base::look::boxed;
-use crate::base::part::Asks;
+use crate::base::part::{Asks, Drawn, Slot, fill};
 use crate::base::text::{copy_button, message, prompt};
 
 fn mark(thread: &Thread, cx: &App) -> Option<AnyElement> {
@@ -48,6 +49,11 @@ fn hint(cx: &App) -> Div {
 }
 
 impl Aside {
+    fn drawn(&self, id: u64, drawn: Drawn, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let slot = Slot::Drawn(id, drawn, None);
+        div().children(fill(&self.here, &slot, window, cx)).into_any_element()
+    }
+
     pub(super) fn listed(&self, cx: &Context<Self>) -> Option<Div> {
         let t = Theme::of(cx);
         let all = self.all(cx);
@@ -172,7 +178,7 @@ impl Aside {
             .into_any_element()
     }
 
-    fn row(&mut self, row: Row, cx: &Context<Self>) -> AnyElement {
+    fn row(&mut self, row: Row, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let t = Theme::of(cx);
         match row {
             Row::User { id, text, .. } => div()
@@ -210,6 +216,12 @@ impl Aside {
                 }))
                 .into_any_element(),
             Row::Tools { id, label, .. } | Row::Note { id, text: label } => Self::quiet(id, label, cx),
+            Row::Sketch { id, sketch } => self.drawn(id, Drawn::Sketch(sketch), window, cx),
+            Row::Applet { id, applet } => self.drawn(id, Drawn::Applet(applet), window, cx),
+            Row::Chart { id, chart } => chart_card(&format!("aside-{id}"), &chart, cx),
+            Row::Board { id, board } => div()
+                .children(fill(&self.here, &Slot::Board(format!("aside-{id}"), board), window, cx))
+                .into_any_element(),
             Row::Plan { id, steps } => {
                 let done = steps.iter().filter(|s| s.status == "completed").count();
                 Self::quiet(id, format!("Plan: {done} of {} done", steps.len()), cx)
@@ -252,9 +264,10 @@ impl Aside {
         )
     }
 
-    pub(super) fn pane(&mut self, cx: &Context<Self>) -> Div {
+    pub(super) fn pane(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let t = Theme::of(cx);
-        let rows: Vec<AnyElement> = self.rows(cx).into_iter().map(|row| self.row(row, cx)).collect();
+        let rows = self.rows(cx).into_iter();
+        let rows: Vec<AnyElement> = rows.map(|row| self.row(row, window, cx)).collect();
         let body = if self.shown.is_none() && !self.starting {
             hint(cx).into_any_element()
         } else {
@@ -282,7 +295,7 @@ impl Aside {
             .flex_col()
             .size_full()
             .child(self.bar(cx))
-            .child(body)
+            .child(Passage::new("aside-text", body))
             .child(
                 div()
                     .flex()

@@ -1,11 +1,13 @@
+use std::io::Read as _;
 use std::path::{Component, Path, PathBuf};
+use std::process::{Command, Stdio};
 
-use shed_ui_core::Entry;
+use shed_ui_core::{Entry, pack};
 
 use crate::{Error, fail};
 
 const READ_LIMIT: u64 = 1 << 20;
-const RAW_LIMIT: u64 = 20 << 20;
+const RAW_LIMIT: u64 = 100 << 20;
 
 fn inside(root: &Path, path: &str) -> Result<PathBuf, Error> {
     let given = Path::new(path);
@@ -25,7 +27,43 @@ fn inside(root: &Path, path: &str) -> Result<PathBuf, Error> {
     }
 }
 
+fn tar(args: &[&str]) -> Result<Vec<u8>, Error> {
+    let mut child = Command::new("tar")
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()?;
+    let mut out = Vec::new();
+    if let Some(told) = child.stdout.take() {
+        told.take(RAW_LIMIT + 1).read_to_end(&mut out)?;
+    }
+    child.kill().ok();
+    let done = child.wait()?;
+    if u64::try_from(out.len()).is_ok_and(|size| size > RAW_LIMIT) {
+        return fail("This file is too large to show here");
+    }
+    if out.is_empty() && !done.success() {
+        return fail("This archive cannot be opened here");
+    }
+    Ok(out)
+}
+
+fn names(pack: &Path) -> Result<String, Error> {
+    let told = tar(&["-tf", &pack.display().to_string()])?;
+    Ok(String::from_utf8_lossy(&told).into_owned())
+}
+
+fn unpack(root: &Path, path: &str) -> Option<Result<Vec<u8>, Error>> {
+    let (pack, name) = pack::split(path).filter(|(_, name)| !name.is_empty())?;
+    let read = |pack: PathBuf| tar(&["-xOf", &pack.display().to_string(), "--", &pack::exact(name)]);
+    Some(inside(root, pack).and_then(read))
+}
+
 pub fn list(root: &Path, path: &str) -> Result<Vec<Entry>, Error> {
+    if let Some((pack, at)) = pack::split(path).filter(|(pack, _)| !root.join(pack).is_dir()) {
+        return Ok(pack::level(pack, &names(&inside(root, pack)?)?, at));
+    }
     let at = inside(root, path)?;
     let mut out: Vec<Entry> = std::fs::read_dir(at)?
         .filter_map(Result::ok)
@@ -44,16 +82,29 @@ pub fn list(root: &Path, path: &str) -> Result<Vec<Entry>, Error> {
     Ok(out)
 }
 
+fn words(bytes: Vec<u8>) -> Result<String, Error> {
+    if u64::try_from(bytes.len()).is_ok_and(|size| size > READ_LIMIT) {
+        return fail("This file is too large to show here");
+    }
+    String::from_utf8(bytes).or_else(|_| fail("This file is not text"))
+}
+
 pub fn read(root: &Path, path: &str) -> Result<String, Error> {
+    if let Some(bytes) = unpack(root, path) {
+        return words(bytes?);
+    }
     let at = inside(root, path)?;
     if std::fs::metadata(&at)?.len() > READ_LIMIT {
         return fail("This file is too large to show here");
     }
-    String::from_utf8(std::fs::read(at)?).or_else(|_| fail("This file is not text"))
+    words(std::fs::read(at)?)
 }
 
 /// A file whatever it holds, such as a picture.
 pub fn raw(root: &Path, path: &str) -> Result<Vec<u8>, Error> {
+    if let Some(bytes) = unpack(root, path) {
+        return bytes;
+    }
     let at = inside(root, path)?;
     if std::fs::metadata(&at)?.len() > RAW_LIMIT {
         return fail("This file is too large to show here");
@@ -117,6 +168,22 @@ mod tests {
             assert!(read(&root, bad).is_err(), "{bad}");
         }
         assert_eq!(list(&root, "").unwrap()[0].name, "src");
+    }
+
+    #[test]
+    fn an_archive_is_read_without_unpacking_it() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("in/deep")).unwrap();
+        std::fs::write(dir.path().join("in/deep/a.txt"), "hello").unwrap();
+        let mut made = Command::new("tar");
+        let made = made.args(["-czf", "a.tgz", "in"]).current_dir(dir.path()).status();
+        assert!(made.unwrap().success());
+        assert_eq!(list(dir.path(), "a.tgz").unwrap()[0].path, "a.tgz!/in");
+        assert_eq!(list(dir.path(), "a.tgz!/in/deep").unwrap()[0].name, "a.txt");
+        assert_eq!(read(dir.path(), "a.tgz!/in/deep/a.txt").unwrap(), "hello");
+        assert_eq!(raw(dir.path(), "a.tgz!/in/deep/a.txt").unwrap(), b"hello");
+        assert!(read(dir.path(), "a.tgz!/none").is_err());
+        assert!(list(dir.path(), "../a.tgz").is_err());
     }
 
     #[test]

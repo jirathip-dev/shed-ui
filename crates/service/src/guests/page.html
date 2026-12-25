@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Shared thread</title>
+<link rel="stylesheet" href="/guest/page.css">
+<header>
+  <h1 id="title">Shared thread</h1>
+  <span id="state" role="status"></span>
+</header>
+<main>
+  <button id="earlier" hidden>Earlier messages</button>
+  <div id="items" aria-live="off"></div>
+  <p id="asks" class="quiet" hidden></p>
+  <div id="sent"></div>
+  <p id="trouble" role="alert"></p>
+</main>
+<form id="form" hidden>
+  <div id="files"></div>
+  <textarea id="text" rows="2" maxlength="20000" aria-label="Message" placeholder="Write a message. It is read before the agent gets it"></textarea>
+  <div class="row">
+    <label class="pick">Add files<input id="pick" type="file" multiple></label>
+    <span id="left" class="quiet"></span>
+    <button id="send">Send</button>
+  </div>
+</form>
+<script src="/guest/page.js"></script>
+</html>

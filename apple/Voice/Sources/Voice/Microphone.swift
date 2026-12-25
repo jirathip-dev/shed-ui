@@ -1,24 +1,32 @@
 import AVFAudio
-import Speech
 
 final class Microphone {
-    let input: AsyncStream<AnalyzerInput>
     private let engine = AVAudioEngine()
-    private let feed: AsyncStream<AnalyzerInput>.Continuation
 
-    init(_ format: AVAudioFormat, level: @escaping @Sendable (Float) -> Void) throws {
-        (input, feed) = AsyncStream.makeStream()
+    static func allowed() async throws {
+        if await !AVAudioApplication.requestRecordPermission() {
+            throw Trouble("Allow the microphone in the system settings first")
+        }
+    }
+
+    init(
+        _ format: AVAudioFormat, from wanted: [String], take: @escaping @Sendable (AVAudioPCMBuffer) -> Void,
+        level: @escaping @Sendable (Float) -> Void
+    ) throws {
         #if os(iOS)
             let session = AVAudioSession.sharedInstance()
-            try session.setCategory(.record, mode: .measurement, options: .duckOthers)
+            try session.setCategory(.record, mode: .measurement, options: [.duckOthers, .allowBluetoothHFP])
             try session.setActive(true, options: .notifyOthersOnDeactivation)
+            try Inlet.use(wanted)
+        #else
+            try Inlet.use(wanted, in: engine.inputNode)
         #endif
         let natural = engine.inputNode.outputFormat(forBus: 0)
         guard natural.sampleRate > 0, let converter = AVAudioConverter(from: natural, to: format) else {
             throw Trouble("There is no microphone")
         }
         converter.primeMethod = .none
-        let tap = Tap(converter: converter, format: format, feed: feed, level: level)
+        let tap = Tap(converter: converter, format: format, give: take, level: level)
         engine.inputNode.installTap(onBus: 0, bufferSize: 4096, format: natural) { @Sendable buffer, _ in tap.take(buffer) }
         engine.prepare()
         try engine.start()
@@ -27,7 +35,6 @@ final class Microphone {
     func stop() {
         engine.inputNode.removeTap(onBus: 0)
         engine.stop()
-        feed.finish()
         #if os(iOS)
             try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
         #endif
@@ -39,14 +46,14 @@ final class Microphone {
 private final class Tap: @unchecked Sendable {
     private let converter: AVAudioConverter
     private let format: AVAudioFormat
-    private let feed: AsyncStream<AnalyzerInput>.Continuation
+    private let give: @Sendable (AVAudioPCMBuffer) -> Void
     private let level: @Sendable (Float) -> Void
 
     init(
-        converter: AVAudioConverter, format: AVAudioFormat, feed: AsyncStream<AnalyzerInput>.Continuation,
+        converter: AVAudioConverter, format: AVAudioFormat, give: @escaping @Sendable (AVAudioPCMBuffer) -> Void,
         level: @escaping @Sendable (Float) -> Void
     ) {
-        (self.converter, self.format, self.feed, self.level) = (converter, format, feed, level)
+        (self.converter, self.format, self.give, self.level) = (converter, format, give, level)
     }
 
     func take(_ buffer: AVAudioPCMBuffer) {
@@ -59,7 +66,7 @@ private final class Tap: @unchecked Sendable {
             defer { next = nil }
             return next
         }
-        if out.frameLength > 0 { feed.yield(AnalyzerInput(buffer: out)) }
+        if out.frameLength > 0 { give(out) }
     }
 
     private func loudness(_ buffer: AVAudioPCMBuffer) -> Float {

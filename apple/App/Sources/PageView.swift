@@ -224,29 +224,9 @@ struct PartView: View {
         case let .markdown(text): MessageView(text: text).padding(.vertical, 4)
         case let .code(text): CodeView(name: "text", code: text, copies: true).listRowInsets(EdgeInsets())
         case let .bars(title, bars): BarsView(title: title, bars: bars)
-        case let .diff(text): PatchView(text: text)
+        case let .chart(chart): GraphView(graph: chart).padding(.vertical, 6)
+        case let .diff(files, line, file): PatchView(files: files, line: line, file: file, act: act)
         case let .empty(text): Text(text).font(.subheadline).foregroundStyle(Tone.muted).frame(maxWidth: .infinity)
-        }
-    }
-}
-
-struct PatchView: View {
-    let text: String
-
-    var body: some View {
-        ForEach(Array(diffFiles(text: text).enumerated()), id: \.offset) { _, file in
-            DisclosureGroup {
-                if let note = file.note { Text(note).font(.caption).foregroundStyle(Tone.muted) }
-                if !file.lines.isEmpty { DiffLines(path: file.path, lines: file.lines).listRowInsets(EdgeInsets()) }
-            } label: {
-                HStack {
-                    Text(file.path).lineLimit(1).truncationMode(.head)
-                    Spacer()
-                    Text("+\(file.additions)").foregroundStyle(Tone.ok)
-                    Text("-\(file.deletions)").foregroundStyle(Tone.bad)
-                }
-                .font(.footnote.weight(.medium))
-            }
         }
     }
 }

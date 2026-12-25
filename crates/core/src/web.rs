@@ -1,8 +1,35 @@
+use serde::Deserialize;
+
 /// Outlines what the pointer is on, until a press leaves the element's description in `window.__shedPicked`.
 pub const PICK: &str = include_str!("pick.js");
 
 /// Ends the picking and gives what it left, or nothing.
 pub const PICKED: &str = "(() => { const said = window.__shedPicked || ''; window.__shedPicked = ''; return said; })()";
+
+/// Lets the pointer mark a part of the page, which then waits for `PICKED` as text for `marked`.
+pub const MARK: &str = include_str!("mark.js");
+
+/// Shows presses and keys on the page, for a recording.
+pub const TRACE: &str = include_str!("trace.js");
+
+/// Ends what `TRACE` began.
+pub const UNTRACE: &str = "(() => { if (window.__shedTraced) window.__shedTraced(); return ''; })()";
+
+/// A marked part of a page: left, top, width and height, and what to say of it.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+pub struct Marked {
+    pub rect: [f64; 4],
+    pub text: String,
+}
+
+/// What `PICKED` gave after `MARK`.
+#[must_use]
+pub fn marked(said: &str) -> Option<Marked> {
+    let found: Marked = serde_json::from_str(said).ok()?;
+    let [left, top, width, height] = found.rect;
+    let sound = left >= 0. && top >= 0. && width >= 1. && height >= 1.;
+    sound.then_some(found)
+}
 
 const SEARCH: &str = "https://duckduckgo.com/?q=";
 
@@ -86,6 +113,14 @@ mod tests {
             "https://duckduckgo.com/?q=javascript%3Aalert%281%29",
         );
         assert_eq!(address("  "), None);
+    }
+
+    #[test]
+    fn a_marked_part_has_a_place_and_words() {
+        let found = marked(r#"{"rect": [1, 2, 30, 40], "text": "On x: "}"#).unwrap();
+        assert_eq!((found.rect, found.text.as_str()), ([1., 2., 30., 40.], "On x: "));
+        assert_eq!(marked(r#"{"rect": [-1, 2, 30, 40], "text": ""}"#), None);
+        assert_eq!(marked(""), None);
     }
 
     #[test]

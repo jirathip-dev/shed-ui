@@ -3,7 +3,7 @@ use shed_ui_core::{Block, Defaults, Page, PageCall, Project, ThreadCall, Tone};
 use std::process::Command as Shell;
 use std::sync::Arc;
 
-const PULL: &str = r#"{"number": 7, "title": "Fix login", "state": "OPEN", "isDraft": false, "url": "https://github.com/o/r/pull/7",
+pub const PULL: &str = r#"{"number": 7, "title": "Fix login", "state": "OPEN", "isDraft": false, "url": "https://github.com/o/r/pull/7",
     "author": {"login": "sam"}, "headRefName": "fix-login", "baseRefName": "main", "updatedAt": "2030-01-01T00:00:00Z",
     "reviewDecision": "APPROVED", "statusCheckRollup": [{"name": "test", "conclusion": "FAILURE", "detailsUrl": "https://ci"}],
     "additions": 3, "deletions": 1, "changedFiles": 1, "body": "It was broken", "mergeable": "MERGEABLE",
@@ -25,6 +25,17 @@ pub fn on_github(rig: &Rig) -> Project {
     project
 }
 
+pub fn use_claude(rig: &Rig) {
+    rig.session
+        .call(ThreadCall::SetDefaults {
+            defaults: Defaults {
+                agent: Some("claude-acp".into()),
+                ..Defaults::default()
+            },
+        })
+        .unwrap();
+}
+
 #[test]
 fn a_pull_request_is_listed_read_merged_and_worked_on_in_its_own_branch() {
     let rig = rig();
@@ -34,6 +45,10 @@ fn a_pull_request_is_listed_read_merged_and_worked_on_in_its_own_branch() {
     assert_eq!(place, format!("pull/{}/7", project.id));
     let page = rig.page(&place);
     assert_eq!(page.title, "Fix login");
+    let follow = |rest: &str| rig.follow(&format!("https://github.com/{rest}"));
+    assert_eq!(follow("o/r/pull/7/files#r1"), Some(format!("{place}/files")));
+    assert_eq!(follow("o/r/issues/3"), Some(format!("issue/{}/3", project.id)));
+    assert_eq!(follow("o/other/pull/7"), None);
     assert!(page.actions.iter().any(|a| a.act == "pull.merge"));
     let checks = rig.page(&format!("{place}/checks"));
     assert_eq!(
@@ -62,14 +77,7 @@ fn a_pull_request_is_listed_read_merged_and_worked_on_in_its_own_branch() {
             })
             .is_err()
     );
-    rig.session
-        .call(ThreadCall::SetDefaults {
-            defaults: Defaults {
-                agent: Some("claude-acp".into()),
-                ..Defaults::default()
-            },
-        })
-        .unwrap();
+    use_claude(&rig);
     let started = rig.act("pull.thread", &[&at[..], &[("text", "Go")]].concat()).unwrap();
     let prompt = until("the prompt", || rig.prompts().first().cloned());
     assert!(prompt.contains("Fix login") && prompt.contains("Go"), "{prompt}");
@@ -88,9 +96,9 @@ fn a_pull_request_is_listed_read_merged_and_worked_on_in_its_own_branch() {
     );
 }
 
-type Asked = Arc<std::sync::Mutex<Vec<String>>>;
+pub type Asked = Arc<std::sync::Mutex<Vec<String>>>;
 
-fn site(rig: &Rig, answers: &'static [(&'static str, &'static str)]) -> (String, Asked) {
+pub fn site(rig: &Rig, answers: &'static [(&'static str, &'static str)]) -> (String, Asked) {
     let asked = Asked::default();
     let log = Arc::clone(&asked);
     let answer = move |request: axum::extract::Request| {
@@ -102,9 +110,10 @@ fn site(rig: &Rig, answers: &'static [(&'static str, &'static str)]) -> (String,
             let line = format!("{} {} {}", head.method, head.uri, String::from_utf8_lossy(&body));
             let known = answers.iter().find(|(at, _)| line.starts_with(at));
             log.lock().unwrap().push(format!("{line} {auth}"));
-            known.map_or((axum::http::StatusCode::NOT_FOUND, ""), |(_, said)| {
+            let (status, said) = known.map_or((axum::http::StatusCode::NOT_FOUND, ""), |(_, said)| {
                 (axum::http::StatusCode::OK, said)
-            })
+            });
+            (status, [("x-ausername", "Me")], said)
         }
     };
     let _inside = rig.runtime.enter();
@@ -118,7 +127,7 @@ fn site(rig: &Rig, answers: &'static [(&'static str, &'static str)]) -> (String,
     (web, asked)
 }
 
-fn at_site(rig: &Rig, kind: &str, web: &str) -> Project {
+pub fn at_site(rig: &Rig, kind: &str, web: &str) -> Project {
     let project = rig.project(true);
     let line = format!("cd '{}' && git remote add origin forge:git/team/app.git", project.path);
     assert!(Shell::new("sh").args(["-c", &line]).status().unwrap().success());
@@ -132,12 +141,12 @@ fn at_site(rig: &Rig, kind: &str, web: &str) -> Project {
     project
 }
 
-fn merged(rig: &Rig, project: &Project, more: &[(&str, &str)]) {
+pub fn merged(rig: &Rig, project: &Project, more: &[(&str, &str)]) {
     let at = [("project", project.id.as_str()), ("number", "7")];
     rig.act("pull.merge", &[&at[..], more].concat()).unwrap();
 }
 
-fn tags(page: &Page) -> Vec<String> {
+pub fn tags(page: &Page) -> Vec<String> {
     let rows = rows(page);
     rows.iter()
         .flat_map(|r| r.tags.iter().map(|t| t.text.clone()))
@@ -260,7 +269,7 @@ fn an_anvil_pull_request_offers_only_what_anvil_can_do() {
     let place = rows(&rig.page("pulls"))[0].place.clone().unwrap();
     let page = rig.page(&place);
     let names: Vec<&str> = page.actions.iter().map(|a| a.name.as_str()).collect();
-    assert_eq!(names, ["Start a thread", "Merge", "Comment", "Open on Anvil"]);
+    assert_eq!(names, ["Start a thread", "Merge", "Edit", "Comment", "Open on Anvil"]);
     assert!(tags(&page).iter().any(|t| t == "Checks pass"));
     merged(&rig, &project, &[]);
     assert!(

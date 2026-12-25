@@ -1,71 +1,7 @@
+import MediaPlayer
 import ShedFFI
 import SwiftUI
 import Voice
-
-@Observable
-final class Dictation {
-    enum Stage { case off, starting, loading, listening, finishing }
-
-    private(set) var stage = Stage.off
-    private(set) var text = ""
-    private(set) var level: Float = 0
-    private var ears: Ears?
-    private var work: Task<Void, Never>?
-
-    var on: Bool { stage != .off }
-
-    var note: String {
-        switch stage {
-        case .off, .starting: "Starting the microphone"
-        case .loading: "Getting the speech model; this happens once"
-        case .listening: "Listening"
-        case .finishing: "Writing it down"
-        }
-    }
-
-    private static var source: Source {
-        #if DEBUG
-            if let file = ProcessInfo.processInfo.environment["SHED_UI_SPEECH"] { return .file(URL(filePath: file)) }
-        #endif
-        return .microphone
-    }
-
-    func start(language: String, done: @escaping (String, Error?) -> Void) {
-        let ears = Ears(Self.source, language: language)
-        (self.ears, stage, text, level) = (ears, .starting, "", 0)
-        work = Task {
-            var trouble: Error?
-            do {
-                for try await heard in ears.listen() { take(heard) }
-            } catch {
-                trouble = error
-            }
-            guard !Task.isCancelled else { return }
-            stage = .off
-            done(text, trouble)
-        }
-    }
-
-    private func take(_ heard: Heard) {
-        switch heard {
-        case .loading: stage = .loading
-        case .listening: if stage != .finishing { stage = .listening }
-        case let .level(now): level = now
-        case let .text(now): text = now
-        }
-    }
-
-    func stop() {
-        stage = .finishing
-        ears?.stop()
-    }
-
-    func cancel() {
-        work?.cancel()
-        ears?.stop()
-        stage = .off
-    }
-}
 
 struct DictationBar: View {
     let dictation: Dictation
@@ -90,30 +26,90 @@ struct DictationBar: View {
 final class Reader {
     private(set) var item: UInt64?
     private(set) var paused = false
+    private(set) var spot: Uttered?
+    private(set) var along = true
+    private var spoken: Spoken?
+    private var title = ""
     private let mouth = Mouth()
 
     var progress: Double { mouth.progress }
 
-    func toggle(_ id: UInt64, _ text: String, rate: Double) {
+    func toggle(_ id: UInt64, _ text: String, title: String, rate: Double) {
         if item == id { return stop() }
-        let words = spokenText(text: text)
+        let spoken = Spoken(message: text)
+        let words = spoken.text()
         guard !words.isEmpty else { return }
-        (item, paused) = (id, false)
-        mouth.read(words, rate: Float(rate)) { [weak self] in self?.item = nil }
+        (item, paused, along, self.spoken) = (id, false, true, spoken)
+        mouth.read(words, rate: Float(rate)) { [weak self] at, long in
+            self?.spot = spoken.spot(at: UInt32(at), length: UInt32(long))
+        } ended: { [weak self] in
+            self?.forget()
+        }
+        mouth.broken = { [weak self] in
+            self?.paused = true
+            self?.announce()
+        }
+        self.title = title
+        listen()
+        announce()
+    }
+
+    private func listen() {
+        let far = MPRemoteCommandCenter.shared()
+        let run = { (command: MPRemoteCommand, act: @escaping @MainActor @Sendable (Reader) -> Void) in
+            command.removeTarget(nil)
+            command.addTarget { @Sendable [weak reader = self] _ in
+                Task { @MainActor in if let reader, reader.item != nil { act(reader) } }
+                return .success
+            }
+        }
+        run(far.playCommand) { if $0.paused { $0.hold() } }
+        run(far.pauseCommand) { if !$0.paused { $0.hold() } }
+        run(far.togglePlayPauseCommand) { $0.hold() }
+        run(far.stopCommand) { $0.stop() }
+    }
+
+    private func announce() {
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = item == nil ? nil : [
+            MPMediaItemPropertyTitle: title,
+            MPMediaItemPropertyArtist: "shed-ui",
+            MPNowPlayingInfoPropertyPlaybackRate: paused ? 0.0 : 1.0,
+        ]
+    }
+
+    func mark(_ id: UInt64?, _ place: String) -> Uttered? {
+        guard let id, item == id, let spot, spot.place == place else { return nil }
+        return spot
+    }
+
+    func go(from place: String) {
+        guard let at = spoken?.wordAt(place: place, at: 0) else { return }
+        mouth.jump(to: Int(at))
+        paused = false
+        announce()
+    }
+
+    func follow(_ on: Bool) { along = on }
+
+    private func forget() {
+        (item, spot, spoken) = (nil, nil, nil)
+        announce()
     }
 
     func hold() {
         paused.toggle()
         if paused { mouth.pause() } else { mouth.resume() }
+        announce()
     }
 
     func change(rate: Double) {
         mouth.change(rate: Float(rate))
         paused = false
+        announce()
     }
 
     func stop() {
-        item = nil
+        forget()
         mouth.stop()
     }
 }
@@ -131,6 +127,9 @@ struct ReaderBar: View {
                     ForEach([0.75, 1, 1.25, 1.5, 2], id: \.self) { Text("\($0.formatted())×").tag($0) }
                 }
             }
+            if !reader.along {
+                Button("Back to the word being read", systemImage: "scope") { reader.follow(true) }
+            }
             Button("Stop reading", systemImage: "xmark") { reader.stop() }
         }
         .labelStyle(.iconOnly)
@@ -141,6 +140,28 @@ struct ReaderBar: View {
         .background(Tone.card, in: .rect(cornerRadius: 14))
         .overlay { RoundedRectangle(cornerRadius: 14).stroke(Tone.border) }
         .onChange(of: pace) { reader.change(rate: pace) }
+    }
+}
+
+struct GoAlong: ViewModifier {
+    let reader: Reader
+    let place: ScrollViewProxy
+
+    private var block: String? {
+        guard reader.along, let item = reader.item, let spot = reader.spot else { return nil }
+        return "\(item)-\(spot.place.prefix { $0 != "-" })"
+    }
+
+    func body(content: Content) -> some View {
+        content
+            .onScrollPhaseChange { _, now in if now == .interacting { reader.follow(false) } }
+            .onChange(of: block) { _, block in
+                guard let block, let item = reader.item else { return }
+                withAnimation {
+                    place.scrollTo("a\(item)")
+                    place.scrollTo(block, anchor: .center)
+                }
+            }
     }
 }
 
@@ -157,7 +178,7 @@ struct AnswerTools: View {
         HStack(spacing: 0) {
             Button("Copy", systemImage: "doc.on.doc") { UIPasteboard.general.string = text }
             Button(on ? "Stop reading" : "Read aloud", systemImage: on ? "stop.fill" : "speaker.wave.2") {
-                reader.toggle(id, text, rate: pace)
+                reader.toggle(id, text, title: thread?.title ?? "Reading aloud", rate: pace)
             }
             if let thread {
                 Button("Fork from this response", systemImage: "arrow.triangle.branch") {
@@ -179,30 +200,5 @@ struct AnswerTools: View {
         .padding(.leading, -12)
         .padding(.top, -8)
         .padding(.bottom, -10)
-    }
-}
-
-struct VoiceSection: View {
-    @AppStorage("dictation") private var dictation = true
-    @AppStorage("language") private var language = ""
-    @State private var known: [Locale] = []
-
-    var body: some View {
-        Section {
-            Toggle("Dictation", isOn: $dictation)
-            Picker("Language", selection: $language) {
-                Text("The system's language").tag("")
-                ForEach(known, id: \.identifier) { locale in
-                    let id = locale.identifier(.bcp47)
-                    Text(Locale.current.localizedString(forIdentifier: locale.identifier) ?? id).tag(id)
-                }
-            }
-            .disabled(!dictation)
-        } header: {
-            Text("Voice")
-        } footer: {
-            Text("Speech stays on this device. The first use of a language gets its model once.")
-        }
-        .task { known = await Ears.languages() }
     }
 }

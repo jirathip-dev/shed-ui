@@ -2,13 +2,12 @@ use gpui::prelude::*;
 use gpui::{App, Context, Div, Focusable as _, SharedString, Window, div, px};
 use serde::{Deserialize, Serialize};
 use shed_ui_core::{Reply, ThreadCall, fmt};
-use shed_ui_kit::{Icon, Kind, Theme, button, icon, icon_button, segment};
+use shed_ui_kit::{Icon, Kind, Theme, button, icon, icon_button};
 
 use super::attach::Attached;
-use super::{Composer, ID};
+use super::{Composer, Drafts};
 use crate::base::feature::slashes;
 use crate::base::here::{News, View, fresh};
-use crate::base::look::{card, line};
 use crate::base::part::Asks;
 
 /// What a message does while the agent works.
@@ -57,9 +56,9 @@ impl Composer {
         true
     }
 
-    pub(super) fn send_other(&mut self, window: &Window, cx: &mut Context<Self>) {
+    pub(super) fn send_other(&mut self, other: bool, window: &Window, cx: &mut Context<Self>) {
         if self.field.focus_handle(cx).is_focused(window) {
-            self.send(true, window, cx);
+            self.send(other, window, cx);
         } else {
             cx.propagate();
         }
@@ -117,7 +116,7 @@ impl Composer {
         let known = |f: String| Attached::known(fresh(), fmt::upload_name(&f).to_owned(), f);
         let files: Vec<Attached> = files.into_iter().map(known).collect();
         if self.thread_id(cx).as_deref() != Some(from) {
-            self.drafts.insert(from.to_owned(), (text, files));
+            cx.default_global::<Drafts>().0.insert(from.to_owned(), (text, files));
             return;
         }
         if !self.field.read(cx).text().trim().is_empty() || !self.attached.is_empty() {
@@ -194,29 +193,6 @@ impl Composer {
                 .text_color(t.muted)
                 .children(paused)
                 .children(rows),
-        )
-    }
-
-    pub(super) fn settings(&self, cx: &Context<Self>) -> Div {
-        let choice = |id: &'static str, label: &'static str, follow| {
-            segment(id, label, self.own.follow == follow, cx).on_click(cx.listener(move |this, _, _, cx| {
-                this.own.follow = follow;
-                this.remember(ID, &this.own, cx);
-            }))
-        };
-        let choices = div()
-            .flex()
-            .gap(px(2.))
-            .child(choice("follow-steer", "Steer", Follow::Steer))
-            .child(choice("follow-queue", "Queue", Follow::Queue));
-        card(cx).child(
-            line(
-                "Messages while the agent works",
-                "Steer adds them to the running turn, if the agent takes them. Queue holds them for the next turn. ⌘↩ does the opposite.",
-                choices,
-                cx,
-            )
-            .border_b_0(),
         )
     }
 }

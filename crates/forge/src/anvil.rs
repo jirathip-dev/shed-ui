@@ -1,12 +1,10 @@
-use std::path::Path;
-
 use reqwest::Method;
 use serde_json::{Value, json};
 use shed_ui_core::web::escaped;
 
 use super::rest::Rest;
-use super::{Forge, Move, Step, Ways, got, number, number_in, set, text, with, yes};
-use crate::{Error, fail, git};
+use super::{Can, Forge, Move, Step, Ways, got, number, number_in, set, text, together, with, yes};
+use crate::{Error, fail};
 
 const ACTOR: &str = "shed-ui";
 
@@ -49,10 +47,10 @@ impl Anvil {
     fn shaped(&self, pull: &Value) -> Value {
         json!({
             "number": got(pull, "/number"), "title": got(pull, "/title"), "body": got(pull, "/body"),
-            "state": text(pull, "/state").to_uppercase(), "isDraft": yes(pull, "/draft"),
+            "state": text(pull, "/state").to_uppercase(), "isDraft": yes(pull, "/draft"), "headRefOid": got(pull, "/head_sha"),
             "headRefName": got(pull, "/head_branch"), "baseRefName": got(pull, "/base_branch"), "updatedAt": got(pull, "/updated_at"),
             "url": format!("{}/{}/pulls/{}", self.rest.web, self.repo, number(pull, "/number")),
-            "labels": labels(pull),
+            "labels": labels(pull), "createdAt": got(pull, "/created_at"),
         })
     }
 
@@ -121,8 +119,19 @@ impl Forge for Anvil {
     }
 
     fn change(&self, number: u64, step: Move<'_>) -> Result<(), Error> {
+        let mut ask = match step {
+            Move::Edit(words) => words.under("title", "body"),
+            Move::Ready => json!({"draft": false}),
+            _ => Value::Null,
+        };
+        if ask.is_object() {
+            set(&mut ask, "actor", ACTOR);
+            let at = self.at(&format!("prs/{number}"));
+            return self.rest.send(Method::PATCH, &at, &ask).map(drop);
+        }
         let (path, body) = match step {
             Move::Comment(said) => ("comments", json!({"body": said, "author": ACTOR})),
+            Move::Review { text, notes, .. } => ("comments", json!({"body": together(text, notes), "author": ACTOR})),
             Move::Merge(merge) if merge.guarded => ("merge", json!({"actor": ACTOR, "allow_main": true})),
             Move::Merge(_) => ("merge", json!({"actor": ACTOR})),
             _ => return fail("Anvil cannot do that"),
@@ -156,8 +165,8 @@ impl Forge for Anvil {
         Some(self.shaped(&pull))
     }
 
-    fn check_out(&self, at: &Path, _: u64, branch: &str) -> Result<(), Error> {
-        git::take(at, &format!("refs/heads/{branch}"), branch)
+    fn head_of(&self, _: u64, branch: &str) -> String {
+        format!("refs/heads/{branch}")
     }
 
     fn issues(&self, kind: &str) -> Result<Vec<Value>, Error> {
@@ -189,15 +198,16 @@ impl Forge for Anvil {
 
     fn tend(&self, number: u64, step: Step<'_>) -> Result<(), Error> {
         let at = self.at(&format!("issues/{number}"));
-        let state = match step {
+        let mut ask = match step {
             Step::Comment(said) => {
                 let note = json!({"body": said, "author": ACTOR});
                 return self.rest.send(Method::POST, &format!("{at}/comments"), &note).map(drop);
             }
-            Step::Close => "closed",
-            Step::Reopen => "open",
+            Step::Edit(words) => words.under("title", "body"),
+            Step::Close => json!({"state": "closed"}),
+            Step::Reopen => json!({"state": "open"}),
         };
-        let ask = json!({"state": state, "actor": ACTOR});
+        set(&mut ask, "actor", ACTOR);
         self.rest.send(Method::PATCH, &at, &ask).map(drop)
     }
 
@@ -206,10 +216,10 @@ impl Forge for Anvil {
     }
 
     fn verdicts(&self) -> Ways {
-        &[]
+        &[("comment", "Comment")]
     }
 
-    fn tends(&self) -> bool {
-        false
+    fn can(&self) -> &'static [Can] {
+        &[Can::Ready]
     }
 }

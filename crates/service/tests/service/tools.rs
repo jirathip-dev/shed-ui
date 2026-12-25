@@ -23,6 +23,7 @@ fn an_agent_starts_with_the_servers_that_can_load_and_hears_of_the_others() {
         Ok(json!({"servers": [], "missing": missing.collect::<Vec<_>>()}))
     });
     let saved = |act: &str, args: &[(&str, &str)]| rig.act(act, args).is_ok();
+    assert!(saved("tool.own", &[("group", "views")]));
     assert!(saved("tool.paste", &[("json", DOCS)]));
     assert!(!saved("tool.paste", &[("json", DOCS)]));
     assert!(saved(

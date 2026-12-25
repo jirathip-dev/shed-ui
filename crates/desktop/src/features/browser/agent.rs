@@ -3,7 +3,7 @@ use std::time::{Duration, Instant};
 use gpui::{AsyncWindowContext, Context, WeakEntity, Window};
 use shed_ui_core::job::site;
 use shed_ui_core::{BrowserCall, Did, Job, Work};
-use shed_ui_web::Awake;
+use shed_ui_web::{Awake, Shot};
 
 use super::{Browser, ID};
 use crate::base::here::Wish;
@@ -23,7 +23,13 @@ fn failed(why: &str) -> Did {
 impl Browser {
     pub(super) fn take_jobs(&self, window: &Window, cx: &Context<Self>) {
         let jobs: Vec<Job> = match &self.here.read(cx).session {
-            Some(session) => session.store().jobs.drain(..).rev().collect(),
+            Some(session) => session
+                .store()
+                .jobs
+                .drain(..)
+                .rev()
+                .filter(|j| self.minds(&j.thread, cx))
+                .collect(),
             None => return,
         };
         for job in jobs {
@@ -71,7 +77,7 @@ impl Browser {
         if let Some(script) = work.script() {
             leaf.web.run(&script, move |said| drop(tell.send(Ok(Did::said(said)))));
         } else if work == Work::Picture {
-            leaf.web.picture(move |png| drop(tell.send(Err(png))));
+            leaf.web.picture(Shot::Whole, move |png| drop(tell.send(Err(png))));
         } else {
             tell.send(Ok(Did::default())).ok();
         }

@@ -1,7 +1,17 @@
+use shed_ui_core::graph::{Graph, GraphKind, Series, Spot};
 use shed_ui_core::highlight::Token;
 use shed_ui_core::markdown::{Block, Span};
-use shed_ui_core::timeline::Row;
-use shed_ui_core::{Edit, Step, Tool};
+use shed_ui_core::tex::{Math, Sign};
+use shed_ui_core::timeline::{Noise, Row};
+use shed_ui_core::{Applet, Board, Edit, Sketch, Step, Tool};
+
+#[uniffi::remote(Enum)]
+pub enum Noise {
+    All,
+    Failed,
+    Quiet,
+    Zen,
+}
 
 #[uniffi::remote(Enum)]
 pub enum Row {
@@ -35,6 +45,58 @@ pub enum Row {
         id: u64,
         text: String,
     },
+    Sketch {
+        id: u64,
+        sketch: Sketch,
+    },
+    Applet {
+        id: u64,
+        applet: Applet,
+    },
+    Chart {
+        id: u64,
+        chart: Graph,
+    },
+    Board {
+        id: u64,
+        board: Board,
+    },
+}
+
+#[uniffi::remote(Record)]
+pub struct Sketch {
+    pub title: String,
+    pub file: String,
+    pub words: String,
+}
+
+#[uniffi::remote(Enum)]
+pub enum GraphKind {
+    Bars,
+    Lines,
+}
+
+#[uniffi::remote(Record)]
+pub struct Graph {
+    pub title: String,
+    pub shape: GraphKind,
+    pub names: Vec<String>,
+    pub named: Vec<u32>,
+    pub series: Vec<Series>,
+    pub marks: Vec<Spot>,
+    pub zero: u32,
+}
+
+#[uniffi::remote(Record)]
+pub struct Series {
+    pub name: String,
+    pub points: Vec<Spot>,
+}
+
+#[uniffi::remote(Record)]
+pub struct Spot {
+    pub at: u32,
+    pub label: String,
 }
 
 #[uniffi::remote(Record)]
@@ -106,5 +168,69 @@ pub enum Block {
         head: Vec<Vec<Span>>,
         rows: Vec<Vec<Vec<Span>>>,
     },
+    Formula {
+        tex: String,
+    },
+    Picture {
+        path: String,
+        name: String,
+    },
     Rule,
+}
+
+#[uniffi::remote(Enum)]
+pub enum Sign {
+    Letter,
+    Plain,
+    Name,
+    Under,
+    Between,
+    Comma,
+    Large,
+}
+
+#[uniffi::remote(Enum)]
+pub enum Math {
+    Symbol {
+        text: String,
+        sign: Sign,
+    },
+    Space {
+        width: u8,
+    },
+    Row {
+        items: Vec<Math>,
+    },
+    Fraction {
+        over: Vec<Math>,
+        under: Vec<Math>,
+        bar: bool,
+    },
+    Root {
+        index: Vec<Math>,
+        body: Vec<Math>,
+    },
+    Script {
+        base: Vec<Math>,
+        up: Vec<Math>,
+        under: Vec<Math>,
+    },
+    Stack {
+        base: Vec<Math>,
+        over: Vec<Math>,
+        under: Vec<Math>,
+    },
+    Accent {
+        mark: String,
+        body: Vec<Math>,
+    },
+    Fence {
+        open: String,
+        body: Vec<Math>,
+        close: String,
+    },
+    Grid {
+        rows: Vec<Vec<Vec<Math>>>,
+        equations: bool,
+    },
 }

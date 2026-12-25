@@ -3,6 +3,7 @@ use shed_ui_core::{BrowserCall, Did, Port};
 #[uniffi::remote(Enum)]
 pub enum BrowserCall {
     Ports { thread: String },
+    Stop { thread: String, port: u16 },
     Take { id: String },
     Did { id: String, did: Did },
 }

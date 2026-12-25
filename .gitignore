@@ -6,4 +6,5 @@ apple/**/.build/
 apple/**/.swiftpm/
 apple/App/ShedUI.xcodeproj/
 dist/
-apple/App/Info.plist
+apple/App/*.plist
+apple/App/*.entitlements

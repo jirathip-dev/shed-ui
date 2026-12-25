@@ -4,11 +4,11 @@ use std::time::{Duration, Instant};
 use shed_client::Calls as _;
 use shed_client::proto::{AcpSession, Policy, RunParams};
 use shed_ui_core::call::StartThread;
-use shed_ui_core::{Body, Event, Item, Reply, Status, Thread};
+use shed_ui_core::{Body, Event, Item, Reply, Status, Thread, fmt};
 
 use crate::db::{Record, Tip};
 use crate::hub::{Hub, Live, Seat};
-use crate::{Error, fail, now};
+use crate::{Error, fail, moment, now};
 
 const SIDE: &str =
     "This is a side question about that conversation. Answer it here and leave the work to the other session.";
@@ -108,7 +108,7 @@ impl Hub {
         Ok((self.settled(name, moded)?, record.carry))
     }
 
-    fn settled(&self, name: &str, moded: bool) -> Result<AcpSession, Error> {
+    pub(super) fn settled(&self, name: &str, moded: bool) -> Result<AcpSession, Error> {
         let session = self.shed().ready(name, READY_SECS)?;
         if !moded {
             return Ok(session);
@@ -140,7 +140,8 @@ impl Hub {
         if items.is_empty() {
             return fail("There is no finished reply to go on from");
         }
-        let old = world.thread(id)?.clone();
+        let mut old = world.thread(id)?.clone();
+        let group = old.group.take();
         let thread = Thread {
             id: crate::auth::new_id()?,
             worktree: false,
@@ -159,6 +160,9 @@ impl Hub {
             pull_state: None,
             snoozed: None,
             archived: false,
+            group: None,
+            rank: Some(moment()),
+            next: None,
             ..old
         };
         let record = Record {
@@ -174,27 +178,34 @@ impl Hub {
             ..Live::default()
         };
         world.threads.insert(thread.id.clone(), live);
-        self.emit(Event::Thread { thread: thread.clone() });
-        Ok(Reply::Thread { thread })
+        self.emit(Event::Thread {
+            thread: Box::new(thread.clone()),
+        });
+        drop(world);
+        if group.is_some() {
+            self.group_up(std::slice::from_ref(&thread.id), group.as_deref())?;
+        }
+        Ok(Reply::Thread {
+            thread: Box::new(thread),
+        })
     }
 
     pub(super) fn aside(self: &Arc<Self>, parent: &str, start: StartThread) -> Result<Reply, Error> {
         let mut world = self.world();
         let of = world.thread(parent)?.clone();
-        let Some(project) = of.project else {
-            return fail("Add the thread's folder as a project first");
-        };
         let items = &world.fold(parent)?.items;
         let (carry, tip) = (told(items).map(|c| format!("{SIDE}\n\n{c}")), tip(parent, items));
         drop(world);
         let start = StartThread {
-            project,
+            project: of.project,
             agent: of.agent,
             model: of.model,
             effort: of.effort,
             access: of.access,
             worktree: false,
             beside: None,
+            group: None,
+            also: Vec::new(),
             ..start
         };
         self.launch_with(start, Seat::Beside(parent.to_owned()), |record| {
@@ -202,7 +213,7 @@ impl Hub {
         })
     }
 
-    pub(super) fn clear(&self, id: &str) -> Result<Reply, Error> {
+    pub fn clear(&self, id: &str) -> Result<Reply, Error> {
         self.rest(id)?;
         let mut world = self.world();
         let emit = |e| self.emit(e);
@@ -219,10 +230,41 @@ impl Hub {
             (r.carry, r.tip) = (None, None);
             (r.thread.used, r.thread.window) = (0, 0);
         })?;
-        Ok(Reply::Thread { thread })
+        Ok(Reply::Thread {
+            thread: Box::new(thread),
+        })
     }
 
-    pub(super) fn rest(&self, id: &str) -> Result<Reply, Error> {
+    pub(super) fn set_agent(&self, id: &str, agent: String, model: Option<String>) -> Result<Reply, Error> {
+        if !self.world().agents.iter().any(|a| a.id == agent && a.installed) {
+            return fail("That agent is not installed");
+        }
+        if self.world().thread(id)?.agent == agent {
+            return fail("This thread already works with that agent");
+        }
+        self.rest(id)?;
+        let mut world = self.world();
+        let emit = |e| self.emit(e);
+        let carry = told(&world.fold(id)?.items);
+        let old = world.live(id)?.record.thread.session.take();
+        world.hide(old)?;
+        world.live(id)?.forget_offers();
+        let text = format!("Now with {}", fmt::agent_name(&agent));
+        world.say(id, &emit, Body::Note { text })?;
+        let thread = world.edit(id, &emit, |r| {
+            (r.carry, r.tip, r.mode) = (carry, None, None);
+            (r.thread.agent, r.thread.model, r.thread.effort) = (agent, model, None);
+            (r.thread.used, r.thread.window) = (0, 0);
+            (r.thread.limit, r.thread.error) = (None, None);
+        })?;
+        let offers = world.live(id)?.offers(id);
+        self.emit(offers);
+        Ok(Reply::Thread {
+            thread: Box::new(thread),
+        })
+    }
+
+    pub fn rest(&self, id: &str) -> Result<Reply, Error> {
         if self.world().thread(id)?.status.busy() {
             return fail("Stop the agent first");
         }

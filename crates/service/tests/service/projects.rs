@@ -1,6 +1,6 @@
 use crate::rig::{rig, until};
 use shed_client::proto::Method;
-use shed_ui_core::{FilesCall, Status, TerminalCall};
+use shed_ui_core::{Block, FilesCall, ProjectCall, Reply, Status, TerminalCall};
 use std::path::Path;
 
 #[test]
@@ -55,6 +55,38 @@ fn a_project_prepares_its_worktrees_offers_scripts_and_a_file_is_only_saved_over
 }
 
 #[test]
+fn a_file_elsewhere_is_read_once_a_message_names_it_and_never_saved() {
+    let rig = rig();
+    let thread = rig.start(&rig.project(false), false).id;
+    let other = tempfile::tempdir().unwrap();
+    let path = |name: &str| other.path().join(name).display().to_string();
+    let (named, unnamed) = (path("named.txt"), path("unnamed.txt"));
+    std::fs::write(&named, "found").unwrap();
+    std::fs::write(&unnamed, "hidden").unwrap();
+    let read = |path: &str| {
+        rig.session.call(FilesCall::Read {
+            thread: thread.clone(),
+            path: path.into(),
+        })
+    };
+    assert!(read(&named).is_err());
+    let prompt = until("the prompt", || rig.prompts().first().cloned());
+    rig.finish(&thread, &prompt, &format!("I wrote {named} for you"));
+    assert_eq!(read(&named).unwrap(), Reply::Text { text: "found".into() });
+    let raw = |path: &str| rig.runtime.block_on(rig.session.file(&thread, path));
+    assert_eq!(raw(&named).unwrap(), b"found");
+    assert!(read(&unnamed).is_err() && raw(&unnamed).is_err());
+    let save = FilesCall::Save {
+        thread: thread.clone(),
+        path: named.clone(),
+        was: "found".into(),
+        text: "changed".into(),
+    };
+    assert!(rig.session.call(save).is_err());
+    assert_eq!(std::fs::read_to_string(&named).unwrap(), "found");
+}
+
+#[test]
 fn a_projects_values_reach_its_agents_and_are_never_shown() {
     let rig = rig();
     let project = rig.project(false);
@@ -68,4 +100,48 @@ fn a_projects_values_reach_its_agents_and_are_never_shown() {
     until("the prompt", || rig.prompts().first().cloned());
     let asked = rig.shed.seen().into_iter().find(|(m, _)| *m == Method::Run).unwrap().1;
     assert_eq!(asked["env"]["API_KEY"], "hush");
+}
+
+#[test]
+fn projects_are_pinned_moved_and_archived_on_their_page() {
+    let rig = rig();
+    for name in ["one", "two", "three"] {
+        let path = rig.dir.path().join(name);
+        std::fs::create_dir_all(&path).unwrap();
+        rig.call(ProjectCall::Add {
+            path: path.display().to_string(),
+        });
+    }
+    let press = |project: &str, button: &str| {
+        let page = rig.page("projects");
+        let mut rows = page.blocks.iter().filter_map(|b| match b {
+            Block::Row(row) if row.title == project => Some(row),
+            _ => None,
+        });
+        let action = rows.next().unwrap().actions.iter().find(|a| a.name == button);
+        let action = action.unwrap_or_else(|| panic!("{project} has no {button}"));
+        let args: Vec<_> = action.args.iter().map(|a| (a.key.as_str(), a.value.as_str())).collect();
+        rig.act(&action.act, &args).unwrap();
+    };
+    let order = || {
+        let shown = rig.hub.snapshot();
+        shown.choices().map(|p| p.name.clone()).collect::<Vec<_>>()
+    };
+    for (project, button, want) in [
+        ("three", "Pin", vec!["three", "one", "two"]),
+        ("one", "Move down", vec!["three", "two", "one"]),
+        ("one", "Pin", vec!["three", "one", "two"]),
+        ("one", "Move up", vec!["one", "three", "two"]),
+        ("three", "Archive", vec!["one", "two"]),
+        ("three", "Bring back", vec!["one", "three", "two"]),
+        ("one", "Unpin", vec!["three", "one", "two"]),
+    ] {
+        press(project, button);
+        assert_eq!(order(), want, "{button} {project}");
+    }
+    let client = || rig.session.store().snapshot.choices().map(|p| p.name.clone()).collect();
+    until("the app", || {
+        let names: Vec<String> = client();
+        (names == ["three", "one", "two"]).then_some(())
+    });
 }

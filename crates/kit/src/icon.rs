@@ -7,6 +7,7 @@ pub enum Icon {
     Sidebar,
     Search,
     Plus,
+    Minus,
     Folder,
     Compose,
     Close,
@@ -51,16 +52,21 @@ pub enum Icon {
     Bell,
     Keys,
     Moon,
+    Eye,
     Play,
     Split,
     Image,
     Undo,
+    Home,
+    Power,
+    Redo,
     Globe,
     Target,
     Mic,
     Speaker,
     Pause,
     Stash,
+    Window,
 }
 
 const BRANCH: &str = "M6 8.5v7M6 15.5c0-4 12-2 12-7M8.5 6a2.5 2.5 0 1 1-5 0 2.5 2.5 0 1 1 5 0M8.5 18a2.5 2.5 0 1 1-5 0 2.5 2.5 0 1 1 5 0M20.5 6a2.5 2.5 0 1 1-5 0 2.5 2.5 0 1 1 5 0";
@@ -70,13 +76,18 @@ const CLIP: &str = "M19.500 11.500l-7.800 7.800a4.600 4.600 0 0 1-6.500-6.500l8-
 const GLOBE: &str =
     "M20.500 12a8.500 8.500 0 1 1-17 0 8.500 8.500 0 1 1 17 0M3.500 12h17M12 3.500c-5 5-5 12 0 17 5-5 5-12 0-17";
 
-const fn composer(icon: Icon) -> &'static str {
+const fn rest(icon: Icon) -> &'static str {
     match icon {
         Icon::Speaker => {
             "M4 9.500v5h3.500L12 18.500v-13L7.500 9.500zM15.500 9a4.500 4.500 0 0 1 0 6M18 6.500a8 8 0 0 1 0 11"
         }
+        Icon::Minus => "M5 12h14",
         Icon::Pause => "M8.500 5v14M15.500 5v14",
         Icon::Stash => "M4 13.500V20h16v-6.500M4 13.500h5l1.500 2.500h3l1.500-2.500h5M12 3.500v8m-3-3 3 3 3-3",
+        Icon::Window => "M9 4h11v9H9zM15 16.500V20H4V9.500h2",
+        Icon::Home => "M4 11.500 12 4.500l8 7M6 10v10h12V10",
+        Icon::Power => "M12 3.500v8M7 6.500a7.500 7.500 0 1 0 10 0",
+        Icon::Redo => "m16 5 4 4-4 4M20 9H10a5.500 5.500 0 0 0 0 11h5",
         _ => "M9 6.500a3 3 0 0 1 6 0v5a3 3 0 0 1-6 0zM5.500 11.500a6.500 6.500 0 0 0 13 0M12 18v3",
     }
 }
@@ -131,13 +142,16 @@ const fn path(icon: Icon) -> &'static str {
         Icon::Bell => "M6 16.500V10.500a6 6 0 0 1 12 0v6l1.500 1.500h-15zM10 20.500h4",
         Icon::Keys => "M3 6h18v12H3zM7 10h.1M10.500 10h.1M14 10h.1M17.500 10h.1M8 14h8",
         Icon::Moon => "M20 14.500A8.500 8.500 0 1 1 9.500 4a7 7 0 0 0 10.500 10.500",
+        Icon::Eye => {
+            "M2.500 12s3.500-6.500 9.500-6.500S21.500 12 21.500 12s-3.500 6.500-9.500 6.500S2.500 12 2.500 12M15 12a3 3 0 1 1-6 0 3 3 0 1 1 6 0"
+        }
         Icon::Play => "M7 4.500v15l12-7.500z",
         Icon::Split => "M4 4h16v16H4zM4 12h16",
         Icon::Image => "M4 4h16v16H4zM4 16l4.500-4.500L13 16l3-3 4 4M15.500 8.500h.1",
         Icon::Globe => GLOBE,
         Icon::Target => "M18 12a6 6 0 1 1-12 0 6 6 0 1 1 12 0M12 2.500v5M12 16.500v5M2.500 12h5M16.500 12h5",
-        Icon::Mic | Icon::Speaker | Icon::Pause | Icon::Stash => composer(icon),
         Icon::Undo => "M8 5 4 9l4 4M4 9h10a5.500 5.500 0 0 1 0 11H9",
+        _ => rest(icon),
     }
 }
 

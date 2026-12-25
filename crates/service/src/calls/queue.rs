@@ -35,6 +35,7 @@ impl Hub {
     }
 
     pub(super) fn hold(&self, id: &str, prompt: Held) -> Result<(), Error> {
+        self.world().live(id)?.record.going = None;
         self.change_queue(id, |held| held.push(prompt))
     }
 
@@ -93,7 +94,7 @@ impl Hub {
             files: prompt.files.clone(),
         };
         world.say(id, &|e| self.emit(e), said)?;
-        world.edit(id, &|e| self.emit(e), |r| r.thread.updated = now())?;
+        world.edit(id, &|e| self.emit(e), |r| (r.thread.updated, r.quiet) = (now(), false))?;
         Ok(())
     }
 
@@ -105,6 +106,7 @@ impl Hub {
         let running = self.running(id)?;
         let mut world = self.world();
         let live = world.live(id)?;
+        live.record.thread.watched = false;
         live.halted = !live.record.held.is_empty();
         let starting = live.record.thread.status == Status::Starting;
         drop(world);
@@ -116,13 +118,7 @@ impl Hub {
         Ok(Reply::Done)
     }
 
-    pub(super) fn send_call(
-        self: &Arc<Self>,
-        id: &str,
-        text: String,
-        files: Vec<String>,
-        now: bool,
-    ) -> Result<Reply, Error> {
+    pub fn send_call(self: &Arc<Self>, id: &str, text: String, files: Vec<String>, now: bool) -> Result<Reply, Error> {
         if text.trim().is_empty() && files.is_empty() {
             return fail("Write a message first");
         }

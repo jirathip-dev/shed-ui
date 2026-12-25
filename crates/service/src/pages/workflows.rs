@@ -100,7 +100,9 @@ impl Hub {
             );
         }
         if flows.is_empty() {
-            blocks.push(empty("A workflow is a list of prompts that run one after another"));
+            blocks.push(empty(
+                "A workflow is a list of prompts that run one after another, or a file with code",
+            ));
             blocks.push(Block::Markdown { text: HELP.into() });
         }
         let runs = self.runs();
@@ -108,11 +110,13 @@ impl Hub {
             blocks.push(section("Runs", ""));
             blocks.extend(runs.iter().take(30).map(|r| listed(r).into()));
         }
+        blocks.extend(self.flow_blocks());
+        let live = runs.iter().any(Run::live) || self.flows().iter().any(|r| r.state.live());
         Page {
             title: "Workflows".into(),
             actions: vec![self.flow_form("New workflow", None)],
             blocks,
-            refresh: if runs.iter().any(Run::live) { 3 } else { 0 },
+            refresh: if live { 3 } else { 0 },
             ..Page::default()
         }
     }

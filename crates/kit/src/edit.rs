@@ -168,12 +168,15 @@ impl Edit {
         self.replace(Some(self.selection()), "");
     }
 
-    pub fn undo(&mut self) {
-        if let Some((text, at)) = self.past.pop() {
-            self.future.push((std::mem::replace(&mut self.text, text), self.head));
-            self.marked = None;
-            self.go(at, false);
-        }
+    /// Take back the last change; false when there is none.
+    pub fn undo(&mut self) -> bool {
+        let Some((text, at)) = self.past.pop() else {
+            return false;
+        };
+        self.future.push((std::mem::replace(&mut self.text, text), self.head));
+        self.marked = None;
+        self.go(at, false);
+        true
     }
 
     pub fn redo(&mut self) {
@@ -186,8 +189,7 @@ impl Edit {
 
     #[must_use]
     pub fn to_utf16(&self, range: &Range<usize>) -> Range<usize> {
-        let units = |at: usize| self.text.get(..at).unwrap_or_default().encode_utf16().count();
-        units(range.start)..units(range.end)
+        units(&self.text, range.start)..units(&self.text, range.end)
     }
 
     #[must_use]
@@ -196,7 +198,11 @@ impl Edit {
     }
 }
 
-fn bytes(text: &str, units: usize) -> usize {
+pub fn units(text: &str, at: usize) -> usize {
+    text.get(..at).unwrap_or_default().encode_utf16().count()
+}
+
+pub fn bytes(text: &str, units: usize) -> usize {
     let mut seen = 0;
     for (i, c) in text.char_indices() {
         if seen >= units {
@@ -253,13 +259,13 @@ mod tests {
         let mut e = at("");
         e.replace(None, "one");
         e.replace(None, " two");
-        e.undo();
+        assert!(e.undo());
         assert_eq!(e.text(), "one");
         e.redo();
         assert_eq!(e.text(), "one two");
-        e.undo();
-        e.undo();
-        e.undo();
+        assert!(e.undo());
+        assert!(e.undo());
+        assert!(!e.undo());
         assert_eq!(e.text(), "");
     }
 

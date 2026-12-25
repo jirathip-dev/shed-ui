@@ -31,6 +31,7 @@ pub(crate) const FEATURE: Feature = Feature {
         icon: Icon::Chat,
         rank: 5,
         needs_thread: true,
+        needs_git: false,
     }),
     slashes: &[
         Slash {
@@ -90,11 +91,11 @@ impl Part for Aside {
         matches!(slot, Slot::Panel(ID) | Slot::Details)
     }
 
-    fn slot(&mut self, slot: &Slot, _: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn slot(&mut self, slot: &Slot, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         if matches!(slot, Slot::Details) {
             return self.listed(cx).map(IntoElement::into_any_element);
         }
-        Some(self.pane(cx).into_any_element())
+        Some(self.pane(window, cx).into_any_element())
     }
 
     fn hear(&mut self, news: &News, window: &mut Window, cx: &mut Context<Self>) {
@@ -141,7 +142,8 @@ impl Aside {
     }
 
     fn rows(&self, cx: &App) -> Vec<Row> {
-        self.detail(cx, |d| timeline::rows(&d.items, &self.folds))
+        let noise = self.here.read(cx).prefs.noise;
+        self.detail(cx, |d| timeline::rows(&d.items, &self.folds, noise))
             .unwrap_or_default()
     }
 

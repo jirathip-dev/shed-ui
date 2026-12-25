@@ -21,8 +21,9 @@ fn asking(text: &str, cursor: usize) -> Option<(char, std::ops::Range<usize>)> {
         i + head.get(i..).and_then(|t| t.chars().next()).map_or(1, char::len_utf8)
     });
     match head.get(start..)?.chars().next()? {
-        mark @ ('@' | '#') => Some((mark, start..cursor)),
+        mark @ ('@' | '#' | '$') => Some((mark, start..cursor)),
         '/' if start == 0 => Some(('/', start..cursor)),
+        '/' if start + 1 < cursor => Some(('$', start..cursor)),
         _ => None,
     }
 }
@@ -56,6 +57,33 @@ impl Composer {
         cx.notify();
     }
 
+    fn commands(&self, first: bool, query: &str, cx: &Context<Self>) -> Vec<Offer> {
+        let low = query.to_lowercase();
+        let here = self.here.read(cx);
+        let Some(open) = here.open.as_ref() else {
+            return Vec::new();
+        };
+        let own = slashes(here.features).map(|s| Named {
+            id: s.name.to_owned(),
+            name: s.about.to_owned(),
+        });
+        let own: Vec<Offer> = own.map(command).collect();
+        let mut all = open.commands.iter().cloned().map(command).collect::<Vec<Offer>>();
+        all.retain(|c| !own.iter().any(|o| o.name == c.name));
+        if first {
+            all.splice(0..0, own);
+        }
+        let fits = |c: &Offer| {
+            let name = c.name.trim_start_matches('/').to_lowercase();
+            if first {
+                name.contains(&low)
+            } else {
+                name.starts_with(&low)
+            }
+        };
+        all.into_iter().filter(fits).take(12).collect()
+    }
+
     pub(super) fn look_up(&mut self, window: &Window, cx: &mut Context<Self>) {
         let field = self.field.read(cx);
         let Some((mark, range)) = asking(field.text(), field.cursor()) else {
@@ -69,27 +97,12 @@ impl Composer {
             .get(range.start + 1..range.end)
             .unwrap_or_default()
             .to_owned();
-        if mark == '/' {
-            let low = query.to_lowercase();
-            let here = self.here.read(cx);
-            let agent = here.open.as_ref().map_or_default(|o| o.commands.clone());
-            let own = slashes(here.features).filter(|_| here.open.is_some()).map(|s| Named {
-                id: s.name.to_owned(),
-                name: s.about.to_owned(),
-            });
-            let mut all: Vec<Offer> = own.map(command).collect();
-            let agent = agent.into_iter().map(command);
-            let agent: Vec<Offer> = agent.filter(|c| !all.iter().any(|a| a.name == c.name)).collect();
-            all.extend(agent);
-            let choices = all
-                .into_iter()
-                .filter(|c| c.name.to_lowercase().contains(&low))
-                .take(12)
-                .collect();
+        if matches!(mark, '/' | '$') {
+            let choices = self.commands(mark == '/', &query, cx);
             self.set_offer(Offered { choices, at: 0, range }, cx);
             return;
         }
-        let Some(thread) = self.place(cx) else { return };
+        let thread = self.place(cx).unwrap_or_default();
         let asked = query.clone();
         self.ask(
             FilesCall::Mention {
@@ -164,10 +177,12 @@ mod tests {
     use super::asking;
 
     #[test]
-    fn files_complete_anywhere_and_commands_only_first() {
+    fn files_and_skills_complete_anywhere_and_commands_first() {
         assert_eq!(asking("see @src/ma", 11), Some(('@', 4..11)));
         assert_eq!(asking("/rev", 4), Some(('/', 0..4)));
-        assert_eq!(asking("a /rev", 6), None);
+        assert_eq!(asking("a /rev", 6), Some(('$', 2..6)));
+        assert_eq!(asking("a /", 3), None);
+        assert_eq!(asking("a $", 3), Some(('$', 2..3)));
         assert_eq!(asking("fix #12", 7), Some(('#', 4..7)));
         assert_eq!(asking("me@home", 7), None);
         assert_eq!(asking("é\u{3000}@x", 7), Some(('@', 5..7)));

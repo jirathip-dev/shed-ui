@@ -60,12 +60,15 @@ impl Hub {
             Row::new(Glyph::None, "Data")
                 .about(self.config.data.display().to_string())
                 .into(),
-            section("Checks", "What shed says of itself"),
         ];
+        blocks.extend(self.health_blocks());
+        blocks.extend(Self::health_links());
+        blocks.push(section("Checks", "What shed says of itself"));
         blocks.extend(checks(&self.shed())?.iter().map(|c| verdict(c).into()));
         Ok(Page {
             title: "Diagnostics".into(),
             blocks,
+            refresh: 30,
             ..Page::default()
         })
     }
@@ -74,20 +77,16 @@ impl Hub {
         let home = std::env::var("HOME").unwrap_or_default();
         let home = Path::new(&home);
         let gh = self.config.gh.display().to_string();
-        let signed = match git::run(home, &gh, &["api", "user", "--jq", ".login"]) {
-            Ok((true, out, _)) => Row::new(Glyph::Person, "GitHub account")
-                .about(format!("Signed in as {}", out.trim()))
-                .tone(Tone::Good),
-            _ => Row::new(Glyph::Person, "GitHub account")
-                .about("Run `gh auth login` in a terminal on this computer")
-                .tone(Tone::Bad),
-        };
+        let logins = self.gh().logins();
         let mut blocks: Vec<Block> = vec![
             tool("Git", git::run(home, "git", &["--version"])).into(),
             tool("GitHub command line", git::run(home, &gh, &["--version"])).into(),
-            signed.into(),
         ];
+        blocks.extend(self.account_rows(&logins));
         blocks.extend(self.site_rows());
+        blocks.extend(self.tracker_rows());
+        blocks.extend(self.guide_rows());
+        blocks.extend(self.writer_rows());
         blocks.push(section("Projects", "Where each one is pushed"));
         for project in &self.world().projects {
             let remote = git::remote(Path::new(&project.path));
@@ -100,11 +99,13 @@ impl Hub {
                     .into(),
             );
         }
+        let mut actions = vec![super::sites::add(), super::trackers::connect()];
+        actions.extend(self.account_form(logins));
         Page {
             title: "Source control".into(),
             about: "Threads push with git. Pull requests and issues come from the GitHub command line and your sites."
                 .into(),
-            actions: vec![super::sites::add()],
+            actions,
             blocks,
             ..Page::default()
         }

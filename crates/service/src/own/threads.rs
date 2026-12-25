@@ -13,6 +13,8 @@ use crate::{Error, fail};
 const PATIENCE: Duration = Duration::from_mins(20);
 const LOOK: Duration = Duration::from_secs(5);
 const AT_ONCE: usize = 8;
+const APART: &str = "Another computer started this thread over a link without full access, so it only changes threads of \
+                     that link";
 
 pub const TOOLS: &[Tool] = &[
     Tool {
@@ -79,10 +81,12 @@ pub const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "thread_change",
-        about: "Rename a thread, or settle it when its work is done. This thread when none is given.",
+        about: "Rename a thread, settle it when its work is done, or list it in a group with others that share its goal. \
+                This thread when none is given.",
         takes: || {
             json!({"thread": {"type": "string", "description": "Its id"}, "title": {"type": "string"},
-                "settled": {"type": "boolean"}})
+                "settled": {"type": "boolean"},
+                "group": {"type": "string", "description": "The group's name; threads lists them. Empty: in no group"}})
         },
         needs: &[],
         run: change,
@@ -100,7 +104,13 @@ fn starts(own: &str, about: &Value) -> Value {
     })
 }
 
-fn pick<'a>(agents: &'a [Agent], own: &Thread, agent: &str, model: &str) -> Result<(&'a Agent, Option<String>), Error> {
+/// The agent and model that some words name, `own` before the others.
+pub fn pick<'a>(
+    agents: &'a [Agent],
+    own: &str,
+    agent: &str,
+    model: &str,
+) -> Result<(&'a Agent, Option<String>), Error> {
     let same = |a: &str, b: &str| a.to_lowercase().contains(&b.to_lowercase());
     let of = |a: &Agent| {
         let exact = a.models.iter().find(|m| m.id == model);
@@ -108,7 +118,7 @@ fn pick<'a>(agents: &'a [Agent], own: &Thread, agent: &str, model: &str) -> Resu
         exact.or_else(close).map(|m| m.id.clone())
     };
     let mut fits: Vec<&Agent> = agents.iter().filter(|a| a.installed).collect();
-    fits.sort_by_key(|a| a.id != own.agent);
+    fits.sort_by_key(|a| a.id != own);
     if !agent.is_empty() {
         fits.retain(|a| same(&a.id, agent) || same(&a.name, agent));
     } else if model.is_empty() {
@@ -173,12 +183,18 @@ fn list(hub: &Arc<Hub>, own: &str, given: &Value) -> Result<String, Error> {
     for thread in threads.into_iter().take(40) {
         let mark = if thread.id == own { ", this one" } else { "" };
         let state = state(thread);
-        writeln!(out, "- {}: {} ({state}, {}{mark})", thread.id, thread.title, thread.cwd)?;
+        let group = thread.group.as_ref().map_or_default(|g| format!(", in group {g}"));
+        writeln!(
+            out,
+            "- {}: {} ({state}, {}{group}{mark})",
+            thread.id, thread.title, thread.cwd
+        )?;
     }
     Ok(out)
 }
 
-const fn state(thread: &Thread) -> &'static str {
+/// How a thread stands, in words.
+pub const fn state(thread: &Thread) -> &'static str {
     match thread.status {
         Status::Idle if thread.settled => "settled",
         Status::Idle => "done",
@@ -209,12 +225,16 @@ fn send(hub: &Arc<Hub>, own: &str, given: &Value) -> Result<String, Error> {
 fn change(hub: &Arc<Hub>, own: &str, given: &Value) -> Result<String, Error> {
     let thread = match text(given, "thread") {
         "" => own.to_owned(),
-        id => hub.world().thread(id)?.id.clone(),
+        id if hub.kin(own, id)? => id.to_owned(),
+        _ => return fail(APART),
     };
     let title = text(given, "title").to_owned();
     if !title.is_empty() {
         let thread = thread.clone();
         hub.call(ThreadCall::Rename { thread, title }, "")?;
+    }
+    if let Some(group) = given.get("group").and_then(Value::as_str) {
+        hub.group_up(std::slice::from_ref(&thread), Some(group).filter(|g| !g.is_empty()))?;
     }
     if let Some(settled) = flag(given, "settled") {
         hub.call(ThreadCall::Settle { thread, settled }, "")?;
@@ -223,11 +243,20 @@ fn change(hub: &Arc<Hub>, own: &str, given: &Value) -> Result<String, Error> {
 }
 
 impl Hub {
+    fn kin(&self, own: &str, id: &str) -> Result<bool, Error> {
+        let by = |id: &str| self.world().live(id).map(|l| l.record.by.clone());
+        Ok(by(own)? == by(id)? || !self.bounded(own))
+    }
+
     fn reach(&self, own: &str, id: &str) -> Result<Thread, Error> {
+        let kin = self.kin(own, id)?;
         let world = self.world();
         let (own, other) = (world.thread(own)?, world.thread(id)?);
         if own.id == other.id {
             return fail("That is this thread");
+        }
+        if !kin {
+            return fail(APART);
         }
         if other.access > own.access {
             return fail("That thread may act without asking and this one may not, so only the person can direct it");
@@ -250,7 +279,8 @@ impl Hub {
         project: Option<&str>,
         seat: Seat,
     ) -> Result<Thread, Error> {
-        let (start, mode) = {
+        let (title, task) = (text(given, "title"), project.is_none());
+        let (start, mode, by) = {
             let world = self.world();
             let record = &world
                 .threads
@@ -261,13 +291,13 @@ impl Hub {
             if me.task {
                 return fail("You already work for another agent. Do this yourself");
             }
-            let (agent, model) = pick(&world.agents, me, text(given, "agent"), text(given, "model"))?;
+            let (agent, model) = pick(&world.agents, &me.agent, text(given, "agent"), text(given, "model"))?;
             let same = agent.id == me.agent;
             let project = project.map(str::to_owned).or_else(|| me.project.clone());
             let project = project.filter(|p| !p.is_empty());
             let here = project == me.project;
             let start = StartThread {
-                project: project.ok_or_else(|| Error("This thread has no project".into()))?,
+                project,
                 text: text(given, "prompt").to_owned(),
                 agent: agent.id.clone(),
                 effort: me.effort.clone().filter(|_| same && model.is_none()),
@@ -275,26 +305,27 @@ impl Hub {
                 access: me.access,
                 worktree: flag(given, "worktree") == Some(true),
                 base: me.branch.clone().filter(|_| here),
+                group: me.group.clone().filter(|_| !task),
                 ..StartThread::default()
             };
-            (start, record.mode.clone().filter(|_| same))
+            (start, record.mode.clone().filter(|_| same), record.by.clone())
         };
-        let (title, task) = (text(given, "title"), project.is_none());
         let reply = self.launch_with(start, seat, |record| {
             if !title.is_empty() {
                 title.clone_into(&mut record.thread.title);
             }
-            record.mode = mode;
+            (record.mode, record.by) = (mode, by);
             record.thread.task = task;
             record.thread.parent = task.then(|| own.to_owned());
         })?;
         match reply {
-            Reply::Thread { thread } => Ok(thread),
+            Reply::Thread { thread } => Ok(*thread),
             _ => fail("The thread did not start"),
         }
     }
 
-    fn working(&self, id: &str) -> Result<bool, Error> {
+    /// Whether its agent works or a message waits for it.
+    pub fn working(&self, id: &str) -> Result<bool, Error> {
         let mut world = self.world();
         let live = world.live(id)?;
         let waits = !live.halted && !live.record.held.is_empty();
@@ -377,11 +408,11 @@ mod tests {
             agent("codex-acp", &["gpt-6", "opus"]),
             agent("claude-acp", &["opus-5", "opus"]),
         ];
-        let own = Thread {
-            agent: "claude-acp".into(),
-            ..Thread::default()
+        let found = |agent: &str, model: &str| {
+            pick(&all, "claude-acp", agent, model)
+                .map(|(a, m)| (a.id.clone(), m))
+                .ok()
         };
-        let found = |agent: &str, model: &str| pick(&all, &own, agent, model).map(|(a, m)| (a.id.clone(), m)).ok();
         let of = |agent: &str, model: Option<&str>| Some((agent.to_owned(), model.map(str::to_owned)));
         assert_eq!(found("", ""), of("claude-acp", None));
         assert_eq!(found("", "opus"), of("claude-acp", Some("opus")));

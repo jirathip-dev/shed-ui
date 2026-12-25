@@ -20,12 +20,12 @@ impl Composer {
         let t = Theme::of(cx);
         let area = self.area(window, cx);
         let project = self.project(cx);
-        let none = self.here.read(cx).snap.projects.is_empty();
-        let title = match (&project, none) {
-            (Some(p), _) => format!("What should we do in {}?", p.name),
-            (None, true) => "Add a project to start".into(),
-            (None, false) => "Choose a project to start".into(),
-        };
+        let none = self.here.read(cx).snap.newest().is_none();
+        let title = project.as_ref().map_or_else(
+            || "What should we do?".into(),
+            |p| format!("What should we do in {}?", p.name),
+        );
+        let alone = "This thread gets a new folder of its own, which you can turn into a project later.";
         div()
             .flex()
             .flex_col()
@@ -40,19 +40,32 @@ impl Composer {
                     .gap(px(12.))
                     .child(icon(Icon::Mark, 34., t.primary))
                     .child(div().text_size(px(22.)).font_weight(FontWeight::SEMIBOLD).child(title))
+                    .children(self.joins(cx))
+                    .when(project.is_none(), |s| s.child(div().text_color(t.muted).child(alone)))
                     .when(none, |s| {
                         s.child(
-                            div()
-                                .text_color(t.muted)
-                                .child("A project is a folder your agents work in."),
-                        )
-                        .child(
-                            button("first-project", "Add project", Kind::Primary, cx)
+                            button("first-project", "Add project", Kind::Outline, cx)
                                 .on_click(cx.listener(|this, _, _, cx| this.tell_all(News::AddProject, cx))),
                         )
                     }),
             )
             .child(area)
+    }
+
+    fn joins(&self, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
+        let group = self.joining.as_ref()?;
+        let leave = icon_button("leave-group", Icon::Close, "Start in no group", cx).size(px(20.));
+        let row = div()
+            .flex()
+            .items_center()
+            .gap(px(4.))
+            .text_color(Theme::of(cx).muted)
+            .child(format!("In the group {group}"))
+            .child(leave.on_click(cx.listener(|this, _, _, cx| {
+                this.joining = None;
+                cx.notify();
+            })));
+        Some(row)
     }
 
     fn failure(&self, cx: &App) -> Option<impl IntoElement + use<>> {
@@ -74,7 +87,13 @@ impl Composer {
 
     pub(super) fn area(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let above = fill(&self.here, &Slot::AbovePrompt, window, cx);
-        let card = self.card(window, cx);
+        let gone = self
+            .here
+            .read(cx)
+            .open
+            .as_ref()
+            .is_some_and(|o| o.thread.moved.is_some());
+        let card = (!gone).then(|| self.card(window, cx));
         let column = div()
             .mx_auto()
             .w_full()
@@ -92,7 +111,8 @@ impl Composer {
                     .and_then(|o| Some(approval(&o.thread.id, o.approval.as_ref()?, cx))),
             )
             .children(above)
-            .child(card);
+            .children(self.secret_bar(cx))
+            .children(card);
         div().flex_none().w_full().px(px(12.)).pb(px(14.)).child(column)
     }
 

@@ -76,7 +76,7 @@ reason = "a feature reaches another one only through News and Wish in base/here.
 paths = [
     "crates/client/**/*.rs", "crates/core/**/*.rs", "crates/desktop/**/*.rs", "crates/ffi/**/*.rs",
     "crates/forge/**/*.rs", "crates/kit/**/*.rs", "crates/service/**/*.rs", "crates/web/**/*.rs",
-    "apple/App/**/*.swift", "apple/Voice/**/*.swift",
+    "apple/App/**/*.swift", "apple/Jar/**/*.swift", "apple/Snap/**/*.swift", "apple/Voice/**/*.swift",
 ]
 max_file_lines = 600
 

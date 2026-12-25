@@ -2,7 +2,7 @@ use std::ops::Range;
 
 use gpui::{Bounds, Context, EntityInputHandler, Pixels, Point, UTF16Selection, Window, px, size};
 
-use super::Field;
+use super::{Field, Press};
 
 impl EntityInputHandler for Field {
     fn text_for_range(
@@ -51,6 +51,13 @@ impl EntityInputHandler for Field {
         cx: &mut Context<Self>,
     ) {
         let range = range.map(|r| self.edit.from_utf16(&r));
+        let mut signs = text.chars();
+        let over = self.edit.marked.is_none() && range.as_ref().is_none_or(|r| *r == self.edit.selection());
+        if let (true, Some(sign), None) = (over, signs.next(), signs.next())
+            && self.press(Press::Type(sign), cx)
+        {
+            return;
+        }
         self.edit.replace(range, text);
         self.changed(cx);
     }

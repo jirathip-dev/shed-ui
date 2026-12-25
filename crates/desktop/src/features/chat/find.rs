@@ -21,6 +21,10 @@ fn count(row: &Row, word: &str) -> usize {
     match row {
         Row::User { text, .. } | Row::Assistant { text, .. } | Row::Note { text, .. } => matches(text, word).len(),
         Row::Plan { steps, .. } => steps.iter().map(|s| matches(&s.text, word).len()).sum(),
+        Row::Sketch { sketch, .. } => matches(&sketch.title, word).len() + matches(&sketch.words, word).len(),
+        Row::Applet { applet, .. } => matches(&applet.title, word).len(),
+        Row::Chart { chart, .. } => matches(&chart.title, word).len(),
+        Row::Board { board, .. } => matches(&board.title, word).len(),
         Row::Worked { .. } | Row::Tools { .. } => 0,
     }
 }
@@ -45,10 +49,9 @@ impl Chat {
                 FieldEvent::Submit => this.find_step(Some(true), cx),
                 FieldEvent::Move(down) => this.find_step(Some(*down), cx),
                 FieldEvent::Escape => this.close_find(cx),
-                FieldEvent::Focused | FieldEvent::Files => {}
+                FieldEvent::Focused | FieldEvent::Files | FieldEvent::Take => {}
             });
             let folds = self.folds.clone();
-            self.unfold_work(cx);
             self.find = Some(Find {
                 field,
                 hits: Vec::new(),
@@ -56,6 +59,8 @@ impl Chat {
                 folds,
                 _held: held,
             });
+            self.rerow(cx);
+            self.unfold_work(cx);
         }
         if let Some(find) = &self.find {
             let handle = find.field.focus_handle(cx);
@@ -73,7 +78,7 @@ impl Chat {
             .flat_map(|(i, row)| std::iter::repeat_n(i, count(row, &word)))
             .collect();
         find.at = find.at.min(find.hits.len().saturating_sub(1));
-        seek(&word, cx);
+        seek(&word, self.window, cx);
     }
 
     fn find_step(&mut self, down: Option<bool>, cx: &mut Context<Self>) {
@@ -98,7 +103,7 @@ impl Chat {
         if let Some(find) = self.find.take() {
             self.folds = find.folds;
             self.rerow(cx);
-            seek("", cx);
+            seek("", self.window, cx);
         }
     }
 

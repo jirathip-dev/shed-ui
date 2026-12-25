@@ -3,7 +3,9 @@ use std::path::PathBuf;
 use serde_json::Value;
 use shed_client::proto::{AcpSession, AcpUsage, ApprovalOption, EventKind};
 use shed_ui_core::store::place;
-use shed_ui_core::{Approval, Body, Choice, Edit, Item, Step, Tool};
+use shed_ui_core::{Approval, Body, Choice, Edit, Item, Step, Tool, fmt};
+
+const LIMITED: &str = "rate_limited";
 
 /// What one shed event did to a thread.
 #[derive(Debug, Clone, PartialEq)]
@@ -13,7 +15,7 @@ pub enum Change {
     Approval(Option<Approval>),
     Working,
     Resumed,
-    Ended { failed: bool },
+    Ended { failed: bool, limited: bool },
     Session(Box<AcpSession>),
     Mode(String),
     Usage(AcpUsage),
@@ -155,7 +157,13 @@ impl Fold {
         let text = note.unwrap_or("The agent reported an error").to_owned();
         out.push(self.add(now, Body::Note { text }));
         self.finish("error", now, out);
-        out.extend([Change::Approval(None), Change::Ended { failed: true }]);
+        out.extend([
+            Change::Approval(None),
+            Change::Ended {
+                failed: true,
+                limited: false,
+            },
+        ]);
     }
 
     fn text(&mut self, text: &str, now: u64, out: &mut Vec<Change>) {
@@ -171,6 +179,17 @@ impl Fold {
         }
         self.streaming = Some(self.next);
         out.push(self.add(now, Body::Assistant { text: text.to_owned() }));
+    }
+
+    /// Whether nothing came back for the last prompt but tool calls.
+    pub fn silent(&self) -> bool {
+        let told = |i: &Item| match &i.body {
+            Body::Assistant { text } => !text.trim().is_empty(),
+            Body::Tool(_) | Body::Plan { .. } | Body::TurnEnd { .. } => false,
+            _ => true,
+        };
+        let since = |i: &&Item| !matches!(i.body, Body::User { .. });
+        !self.items.iter().rev().take_while(since).any(told)
     }
 
     fn reply(&mut self, text: &str, reason: &str, now: u64, out: &mut Vec<Change>) {
@@ -191,6 +210,12 @@ impl Fold {
         match reason {
             "end_turn" => {}
             "cancelled" => out.push(self.add(now, Body::Note { text: "Stopped".into() })),
+            LIMITED => out.push(self.add(
+                now,
+                Body::Note {
+                    text: "The agent reached its usage limit".into(),
+                },
+            )),
             other => out.push(self.add(
                 now,
                 Body::Note {
@@ -199,7 +224,8 @@ impl Fold {
             )),
         }
         self.finish(reason, now, out);
-        out.extend([Change::Approval(None), Change::Ended { failed: false }]);
+        let limited = reason == LIMITED;
+        out.extend([Change::Approval(None), Change::Ended { failed: false, limited }]);
     }
 
     fn finish(&mut self, reason: &str, now: u64, out: &mut Vec<Change>) {
@@ -236,7 +262,13 @@ impl Fold {
         if running {
             self.finish("stopped", now, out);
         }
-        out.extend([Change::Approval(None), Change::Ended { failed: code.is_some() }]);
+        out.extend([
+            Change::Approval(None),
+            Change::Ended {
+                failed: code.is_some(),
+                limited: false,
+            },
+        ]);
     }
 
     fn plan(&mut self, entries: &[Value], now: u64, out: &mut Vec<Change>) {
@@ -295,7 +327,7 @@ impl Fold {
         };
         let (item_id, at, mut tool) = self.known(id, now);
         if !title.is_empty() {
-            tool.title.clone_from(title);
+            tool.title = fmt::tool(title);
         }
         tool.status.clone_from(status);
         if let Some(kind) = kind {
@@ -341,7 +373,7 @@ fn asked(id: &str, tool: &str, options: &[ApprovalOption], call: Option<&Value>)
     };
     Approval {
         id: id.to_owned(),
-        tool: tool.to_owned(),
+        tool: fmt::tool(tool),
         detail: if whole.is_empty() || (known && !brief.is_empty()) {
             brief
         } else {
@@ -445,7 +477,10 @@ mod tests {
             &event(json!({"event": "reply", "text": "Hello", "stop_reason": "end_turn"})),
             9,
         );
-        assert!(last.contains(&Change::Ended { failed: false }));
+        assert!(last.contains(&Change::Ended {
+            failed: false,
+            limited: false
+        }));
         let kinds: Vec<&Body> = fold.items.iter().map(|i| &i.body).collect();
         assert_eq!(kinds.len(), 4);
         assert_eq!(kinds[1], &Body::Assistant { text: "Hello".into() });
@@ -480,7 +515,12 @@ mod tests {
     fn a_turn_with_a_joined_prompt_ends_at_its_last_reply() {
         let turn = |p: &str| event(json!({"event": "turn", "prompt": p, "agent": []}));
         let reply = event(json!({"event": "reply", "text": "One", "stop_reason": "end_turn"}));
-        let ended = |out: &[Change]| out.contains(&Change::Ended { failed: false });
+        let ended = |out: &[Change]| {
+            out.contains(&Change::Ended {
+                failed: false,
+                limited: false,
+            })
+        };
         let mut fold = Fold::new(vec![], None);
         fold.apply(&turn("go"), 1);
         fold.apply(&say("One"), 2);
@@ -500,7 +540,10 @@ mod tests {
         }
         let mut fold = Fold::new(fold.items, fold.turn_at);
         let done = event(json!({"event": "state", "state": "done"}));
-        assert!(fold.apply(&done, 2).contains(&Change::Ended { failed: false }));
+        assert!(fold.apply(&done, 2).contains(&Change::Ended {
+            failed: false,
+            limited: false
+        }));
         assert_eq!(fold.apply(&done, 3), []);
     }
 
@@ -509,7 +552,10 @@ mod tests {
         let mut fold = Fold::new(vec![], None);
         fold.apply(&event(json!({"event": "turn", "prompt": "go", "agent": []})), 1);
         let out = fold.apply(&event(json!({"event": "exited", "code": 1})), 5);
-        assert!(out.contains(&Change::Ended { failed: true }));
+        assert!(out.contains(&Change::Ended {
+            failed: true,
+            limited: false
+        }));
         assert!(matches!(fold.items.last().unwrap().body, Body::TurnEnd { secs: 4, .. }));
         let quiet = fold.apply(&event(json!({"event": "exited", "code": 0})), 6);
         assert!(!quiet.iter().any(|c| matches!(c, Change::Item(_))));

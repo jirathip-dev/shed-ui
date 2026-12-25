@@ -48,7 +48,9 @@ pub fn fake() -> Server {
     shed.answer(
         Method::Agents,
         json!([{"id": "claude-acp", "name": "Claude", "source": "built-in", "provider": null, "installed": {"id": "claude-acp",
-            "version": "1.0.0", "distribution": "binary", "cmd": ["claude"], "name": "Claude"}}]),
+            "version": "1.0.0", "distribution": "binary", "cmd": ["claude"], "name": "Claude"}},
+            {"id": "codex-acp", "name": "Codex", "source": "built-in", "provider": null, "installed": {"id": "codex-acp",
+            "version": "1.0.0", "distribution": "binary", "cmd": ["codex"], "name": "Codex"}}]),
     );
     shed.answer(Method::ModelsLs, json!([]));
     shed.answer(Method::ToolsCheck, json!({"servers": [], "missing": []}));
@@ -102,10 +104,16 @@ pub fn serve(shed: &Server, data: &Path) -> (Arc<Hub>, String, Session, tokio::r
     let listener = runtime.block_on(tokio::net::TcpListener::bind("127.0.0.1:0")).unwrap();
     let address = listener.local_addr().unwrap();
     let hub = Hub::open(Config {
+        home: data.with_file_name("home"),
         data: data.to_owned(),
         shed: shed.socket().to_owned(),
         gh: data.with_file_name("gh"),
+        op: data.with_file_name("op"),
+        ssh: data.with_file_name("ssh"),
+        browser: Some(data.with_file_name("chrome")),
+        bench: data.parent().map(Path::to_owned),
         port: Some(address.port()),
+        relay: Some(env!("CARGO_BIN_EXE_shed-ui-service").into()),
     })
     .unwrap();
     Arc::clone(&hub).follow();
@@ -162,7 +170,7 @@ impl Rig {
         let Reply::Project { project } = self.call(ProjectCall::Add { path }) else {
             panic!()
         };
-        project
+        *project
     }
 
     pub fn call(&self, command: impl Into<Command>) -> Reply {
@@ -171,7 +179,7 @@ impl Rig {
 
     pub fn start(&self, project: &Project, worktree: bool) -> Thread {
         let start = StartThread {
-            project: project.id.clone(),
+            project: Some(project.id.clone()),
             text: "Fix the login page".into(),
             agent: "claude-acp".into(),
             worktree,
@@ -183,7 +191,7 @@ impl Rig {
         self.call(ThreadCall::Open {
             thread: thread.id.clone(),
         });
-        thread
+        *thread
     }
 
     pub fn detail(&self, id: &str) -> Detail {
@@ -218,6 +226,13 @@ impl Rig {
         }
     }
 
+    pub fn follow(&self, link: &str) -> Option<String> {
+        match self.call(PageCall::Find { link: link.into() }) {
+            Reply::Outcome { outcome } => outcome.place,
+            other => panic!("{other:?}"),
+        }
+    }
+
     pub fn act(&self, act: &str, args: &[(&str, &str)]) -> Result<Outcome, shed_ui_client::Error> {
         let args = args.iter().map(|(key, value)| Arg {
             key: (*key).into(),
@@ -233,12 +248,20 @@ impl Rig {
         }
     }
 
-    pub fn gh(&self, script: &str) {
+    pub fn program(&self, name: &str, script: &str) {
         use std::os::unix::fs::PermissionsExt as _;
-        let at = self.dir.path().join("gh");
-        let log = self.dir.path().join("gh.log");
-        std::fs::write(&at, format!("#!/bin/sh\necho \"$*\" >>'{}'\n{script}\n", log.display())).unwrap();
+        let at = self.dir.path().join(name);
+        std::fs::write(&at, format!("#!/bin/sh\n{script}\n")).unwrap();
         std::fs::set_permissions(&at, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    pub fn gh(&self, script: &str) {
+        let log = self.dir.path().join("gh.log");
+        self.program("gh", &format!("echo \"$*\" >>'{}'\n{script}", log.display()));
+    }
+
+    pub fn op(&self, script: &str) {
+        self.program("op", script);
     }
 
     pub fn asked(&self) -> String {

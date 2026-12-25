@@ -1,14 +1,14 @@
 use std::path::{Path, PathBuf};
 
-use shed_ui_core::{Action, Block, Glyph, Outcome, Page, Row, Thread, Tone, fmt};
+use shed_ui_core::{Action, Block, FOREVER, Glyph, Outcome, Page, Row, Thread, Tone, fmt};
 
 use super::{Args, done, empty, line, section, sure, switch, tabs, unknown};
 use crate::hub::Hub;
-use crate::rules::Rules;
+use crate::rules::{Limits, Rules};
 use crate::{Error, fail, now};
 use shed_ui_forge::git;
 
-fn weigh(dir: &Path) -> u64 {
+pub(super) fn weigh(dir: &Path) -> u64 {
     let at = dir.display().to_string();
     let out = git::run(Path::new("/"), "du", &["-sk", &at]);
     let kb = out.map_or(0, |(_, out, _)| {
@@ -44,7 +44,7 @@ fn ruled(rules: &Rules) -> Vec<Block> {
         ),
         fact(
             "Settle merged work",
-            "When its pull request is merged",
+            "When its pull request is merged or closed",
             yes(rules.settle_merged),
         ),
         fact(
@@ -57,6 +57,26 @@ fn ruled(rules: &Rules) -> Vec<Block> {
             "Remove one with nothing uncommitted when its thread is archived",
             yes(rules.clean),
         ),
+        fact(
+            "Clean up settled worktrees",
+            "Remove one with nothing uncommitted; a new message brings it back",
+            every(rules.clean_days),
+        ),
+        fact(
+            "Keep the computer awake",
+            "While an agent works. A closed lid still lets it sleep",
+            yes(rules.awake),
+        ),
+        fact(
+            "Go on after a usage limit",
+            "Continue by itself once the limit resets",
+            yes(rules.limits.resume),
+        ),
+        fact(
+            "Snooze at a usage limit",
+            "Out of the way until the limit resets",
+            yes(rules.limits.snooze),
+        ),
     ]
 }
 
@@ -67,7 +87,7 @@ fn rule_form(rules: &Rules) -> Action {
         )
         .input(switch(
             "settle_merged",
-            "Settle when the pull request is merged",
+            "Settle when the pull request is merged or closed",
             rules.settle_merged,
         ))
         .input(
@@ -78,6 +98,28 @@ fn rule_form(rules: &Rules) -> Action {
             "clean",
             "Remove the clean worktree of an archived thread",
             rules.clean,
+        ))
+        .input(
+            line(
+                "clean_days",
+                "Remove clean worktrees of threads settled this many days, 0 for never",
+            )
+            .value(rules.clean_days.to_string()),
+        )
+        .input(switch(
+            "awake",
+            "Keep the computer awake while an agent works",
+            rules.awake,
+        ))
+        .input(switch(
+            "resume",
+            "Go on by itself when a usage limit resets",
+            rules.limits.resume,
+        ))
+        .input(switch(
+            "snooze",
+            "Snooze a thread until its usage limit resets",
+            rules.limits.snooze,
         ))
 }
 
@@ -126,20 +168,30 @@ impl Hub {
                     .archived
                     .then(|| row.act(act("Bring back", "restore")).act(gone).into());
             }
-            let left = fmt::duration(t.snoozed?.saturating_sub(now()));
-            Some(row.side(format!("wakes in {left}")).act(act("Wake now", "wake")).into())
+            let until = match t.snoozed? {
+                FOREVER => "until you wake it".to_owned(),
+                at => format!("wakes in {}", fmt::duration(at.saturating_sub(now()))),
+            };
+            Some(row.side(until).act(act("Wake now", "wake")).into())
         };
         threads.iter().filter_map(row).collect()
     }
 
     pub(super) fn threads_act(&self, verb: &str, args: &Args) -> Result<Outcome, Error> {
         match verb {
+            "home" => self.set_trees_folder(args.get("path")).map(|()| done("Saved")),
             "rules" => {
                 let rules = Rules {
                     settle_days: args.number("settle_days")?,
                     settle_merged: args.on("settle_merged"),
                     archive_days: args.number("archive_days")?,
                     clean: args.on("clean"),
+                    clean_days: args.number("clean_days")?,
+                    awake: args.on("awake"),
+                    limits: Limits {
+                        resume: args.on("resume"),
+                        snooze: args.on("snooze"),
+                    },
                 };
                 self.world().db.set("rules", &rules)?;
                 Ok(done("Saved"))
@@ -177,11 +229,12 @@ impl Hub {
             let found = std::fs::read_dir(at).into_iter().flatten().flatten();
             found.map(|e| e.path()).filter(|p| p.is_dir()).collect::<Vec<_>>()
         };
-        for path in folders(&self.config.data.join("worktrees"))
-            .iter()
-            .flat_map(|p| folders(p))
-        {
-            if !out.iter().any(|t| t.path == path) {
+        let usual = self.config.data.join("worktrees");
+        let chosen = Some(self.trees_folder()).filter(|t| *t != usual);
+        let homes = std::iter::once(usual).chain(chosen);
+        for path in homes.flat_map(|h| folders(&h)).flat_map(|p| folders(&p)) {
+            let beside = path.as_os_str().to_string_lossy().ends_with('+');
+            if !beside && !out.iter().any(|t| t.path == path) {
                 out.push(Tree {
                     repo: git::main_folder(&path),
                     path,
@@ -192,13 +245,27 @@ impl Hub {
         out
     }
 
+    fn home_form(&self) -> Action {
+        let path = line("path", "New worktrees go to, empty for the usual folder").hint("~/worktrees");
+        let now = self.trees_folder().display().to_string();
+        Action::new("Change the folder", "threads.home").input(path.value(now))
+    }
+
     pub(super) fn worktrees_page(&self) -> Page {
         let mut blocks: Vec<Block> = Vec::new();
         let trees = self.trees();
         let weights: Vec<(u64, usize)> = std::thread::scope(|scope| {
             let work: Vec<_> = trees
                 .iter()
-                .map(|t| scope.spawn(|| (weigh(&t.path), git::status(&t.path).files.len())))
+                .map(|t| {
+                    scope.spawn(|| {
+                        let unsaved = match &t.thread {
+                            Some(thread) => self.unsaved(&thread.id),
+                            None => git::changed(&t.path),
+                        };
+                        (weigh(&t.path), unsaved)
+                    })
+                })
                 .collect();
             work.into_iter().map(|w| w.join().unwrap_or_default()).collect()
         });
@@ -233,7 +300,11 @@ impl Hub {
         }
         Page {
             title: "Worktrees".into(),
-            about: "Separate checkouts, so threads do not get in each other's way.".into(),
+            about: format!(
+                "Separate checkouts, so threads do not get in each other's way. New ones go to {}",
+                self.trees_folder().display()
+            ),
+            actions: vec![self.home_form()],
             blocks,
             ..Page::default()
         }
@@ -246,6 +317,10 @@ impl Hub {
         };
         if tree.thread.as_ref().is_some_and(|t| t.status.busy()) {
             return fail("Its thread is still working");
+        }
+        if let Some(thread) = &tree.thread {
+            let record = self.world().live(&thread.id)?.record.clone();
+            return self.take_down(&record, force);
         }
         match &tree.repo {
             Some(repo) if force => git::drop_worktree(Path::new(repo), &tree.path)?,
@@ -277,6 +352,9 @@ impl Hub {
             row(Glyph::Tree, "Worktrees", "", weigh(&data.join("worktrees")))
                 .to("worktrees")
                 .into(),
+            row(Glyph::Folder, "Folders without a project", "", weigh(&self.scratch()))
+                .to("scratch")
+                .into(),
             section("Where", data.display().to_string()),
         ];
         Ok(Page {
@@ -286,8 +364,9 @@ impl Hub {
         })
     }
 
-    pub(super) fn storage_act(&self, verb: &str, _: &Args) -> Result<Outcome, Error> {
+    pub(super) fn storage_act(&self, verb: &str, args: &Args) -> Result<Outcome, Error> {
         match verb {
+            "scratch" => self.delete_scratch(args.need("path")?)?,
             "compact" => self.world().db.compact()?,
             "uploads" => {
                 let at = self.config.data.join("uploads");

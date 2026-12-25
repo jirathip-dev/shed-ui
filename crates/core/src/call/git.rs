@@ -24,6 +24,15 @@ pub enum GitCall {
     Branches {
         project: String,
     },
+    Repos {
+        project: String,
+    },
+    Join {
+        thread: String,
+    },
+    Draft {
+        thread: String,
+    },
     Commit {
         thread: String,
         message: String,
@@ -36,6 +45,37 @@ pub enum GitCall {
         title: String,
         body: String,
     },
+    Watch {
+        thread: String,
+        on: bool,
+    },
+    Link {
+        thread: String,
+        item: String,
+    },
+    Unlink {
+        thread: String,
+        link: String,
+    },
+    Commits {
+        thread: String,
+    },
+    CommitDiff {
+        thread: String,
+        commit: String,
+    },
+    Pull {
+        thread: String,
+    },
+}
+
+/// One commit of a branch.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Commit {
+    pub id: String,
+    pub title: String,
+    pub by: String,
+    pub at: u64,
 }
 
 /// Which changes a diff covers.

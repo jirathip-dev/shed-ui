@@ -25,7 +25,7 @@ fn an_attachment_reaches_the_agent_whole_and_its_name_stays_in_the_thread() {
     assert!(runtime.block_on(rig.session.download(&upload)).unwrap() == bytes);
     assert!(runtime.block_on(rig.session.download("0123abcd/none.txt")).is_err());
     let start = StartThread {
-        project: project.id,
+        project: Some(project.id),
         agent: "claude-acp".into(),
         files: vec![upload],
         ..StartThread::default()

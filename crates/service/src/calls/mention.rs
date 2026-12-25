@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use serde_json::Value;
 use shed_ui_core::mention::{link, threads_in};
 use shed_ui_core::{Offer, OfferKind, Thread, fmt};
-use shed_ui_forge::{git, number, number_in, text, time};
+use shed_ui_forge::{number, number_in, text, time};
 
 use super::branch::spoken;
 use crate::db::Held;
@@ -55,7 +55,7 @@ fn pick(mut pulls: Vec<Value>, linked: Option<u64>, query: &str) -> Vec<Offer> {
 
 impl Hub {
     pub(super) fn pulls_named(&self, place: &str, query: &str) -> Result<Vec<Offer>, Error> {
-        let dir = self.folder(place)?;
+        let dir = self.checkout(place)?.path;
         let forge = self.forge_at(&dir)?;
         let read = || self.pulls.lock().unwrap_or_else(PoisonError::into_inner);
         let known = read().get(&dir).filter(|(at, _)| at.elapsed() < FRESH).cloned();
@@ -74,8 +74,8 @@ impl Hub {
         }
     }
 
-    pub(super) fn named(&self, place: &str, query: &str) -> Result<Vec<Offer>, Error> {
-        let paths = files::find(git::files(&self.folder(place)?), query);
+    pub(super) fn named(&self, place: &str, query: &str) -> Vec<Offer> {
+        let paths = files::find(self.files_of(place).unwrap_or_default(), query);
         let mut out: Vec<Offer> = paths
             .into_iter()
             .take(6)
@@ -101,9 +101,9 @@ impl Hub {
             text: t.link(),
         }));
         if query.is_empty() {
-            return Ok(out);
+            return out;
         }
-        let projects = world.projects.iter().filter(|p| holds(&p.name, query));
+        let projects = world.projects.iter().filter(|p| !p.archived && holds(&p.name, query));
         out.extend(projects.take(3).map(|p| Offer {
             kind: OfferKind::Project,
             name: p.name.clone(),
@@ -121,7 +121,7 @@ impl Hub {
             about: a.name.clone(),
             text: format!("@{}:{}", m.id, a.id),
         }));
-        Ok(out)
+        out
     }
 
     pub(super) fn transcript(&self, id: &str) -> PathBuf {

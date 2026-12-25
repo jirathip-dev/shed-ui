@@ -20,13 +20,16 @@ targets:
   ShedUI:
     type: application
     platform: iOS
-    sources: [Sources, Assets.xcassets]
-    dependencies: [{ package: ShedFFI }, { package: Voice }]
+    sources: [Sources, Shared, Assets.xcassets]
+    dependencies: [{ package: ShedFFI }, { package: Voice }, { target: ShedUIShare }, { target: ShedUIWidgets }]
+    entitlements: { path: App.entitlements, properties: &group { com.apple.security.application-groups: [group.dev.shed.ui] } }
     info:
       path: Info.plist
       properties:
         BGTaskSchedulerPermittedIdentifiers: [dev.shed.ui.look]
-        UIBackgroundModes: [fetch]
+        UIBackgroundModes: [fetch, audio]
+        NSSupportsLiveActivities: true
+        CFBundleURLTypes: [{ CFBundleURLName: dev.shed.ui, CFBundleURLSchemes: [shed-ui] }]
         NSAppTransportSecurity: { NSAllowsArbitraryLoadsInWebContent: true, NSAllowsLocalNetworking: true }
     settings:
       base:
@@ -36,13 +39,48 @@ targets:
         GENERATE_INFOPLIST_FILE: YES
         INFOPLIST_KEY_CFBundleDisplayName: shed-ui
         INFOPLIST_KEY_NSCameraUsageDescription: Take a photo to send with a prompt.
-        INFOPLIST_KEY_NSMicrophoneUsageDescription: Dictate prompts. Speech is written down on this device.
+        INFOPLIST_KEY_NSMicrophoneUsageDescription: Dictate prompts. Speech is written down on this device, unless you choose a speech service.
         INFOPLIST_KEY_UILaunchScreen_Generation: YES
         INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
         INFOPLIST_KEY_ITSAppUsesNonExemptEncryption: NO
         INFOPLIST_KEY_UISupportedInterfaceOrientations: UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight
         INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad: UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+  ShedUIShare:
+    type: app-extension
+    platform: iOS
+    sources: [Share, Shared]
+    entitlements: { path: Share.entitlements, properties: *group }
+    info:
+      path: Share-Info.plist
+      properties:
+        CFBundleDisplayName: shed-ui
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.share-services
+          NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).ShareController
+          NSExtensionAttributes:
+            NSExtensionActivationRule:
+              NSExtensionActivationSupportsText: true
+              NSExtensionActivationSupportsWebURLWithMaxCount: 1
+              NSExtensionActivationSupportsImageWithMaxCount: 10
+              NSExtensionActivationSupportsMovieWithMaxCount: 2
+              NSExtensionActivationSupportsFileWithMaxCount: 10
+    settings: { base: { PRODUCT_BUNDLE_IDENTIFIER: dev.shed.ui.share } }
+  ShedUIWidgets:
+    type: app-extension
+    platform: iOS
+    sources: [Widgets, Shared]
+    entitlements: { path: Widgets.entitlements, properties: *group }
+    info:
+      path: Widgets-Info.plist
+      properties:
+        CFBundleDisplayName: shed-ui
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        NSExtension: { NSExtensionPointIdentifier: com.apple.widgetkit-extension }
+    settings: { base: { PRODUCT_BUNDLE_IDENTIFIER: dev.shed.ui.widgets } }
   ShedUITests:
     type: bundle.ui-testing
     platform: iOS

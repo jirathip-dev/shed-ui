@@ -1,8 +1,9 @@
 use crate::rig::{kept, rig, ring, rows, serve, texts, until};
 use serde_json::json;
 use shed_client::proto::Method;
+use shed_ui_core::call::StartThread;
 use shed_ui_core::store::Sections;
-use shed_ui_core::{Status, ThreadCall};
+use shed_ui_core::{Access, Status, ThreadCall};
 use std::path::Path;
 
 #[test]
@@ -179,6 +180,33 @@ fn asking_first_holds_whatever_mode_the_agent_starts_in() {
 }
 
 #[test]
+fn a_mode_can_be_picked_before_the_first_message() {
+    let rig = rig();
+    let project = rig.project(false);
+    rig.start(&project, false);
+    let agents = || rig.session.store().snapshot.agents.clone();
+    let known = until("what the agent offers", || {
+        let agent = agents().into_iter().find(|a| a.id == "claude-acp")?;
+        (agent.modes.len() == 2).then_some(agent.modes)
+    });
+    assert_eq!((known[0].id.as_str(), known[0].name.as_str()), ("default", "Manual"));
+    until("the first prompt", || rig.prompts().first().cloned());
+    let before = rig.shed.seen().len();
+    rig.call(ThreadCall::Start(StartThread {
+        project: Some(project.id),
+        text: "Look around".into(),
+        agent: "claude-acp".into(),
+        access: Access::Full,
+        mode: Some("default".into()),
+        ..StartThread::default()
+    }));
+    until("the prompt", || (rig.prompts().len() == 2).then_some(()));
+    let seen = rig.shed.seen().split_off(before);
+    let modes: Vec<_> = seen.iter().filter(|(m, _)| *m == Method::Mode).collect();
+    assert_eq!((modes.len(), &modes[0].1["mode"]), (1, &json!("default")));
+}
+
+#[test]
 fn asking_first_waits_for_an_agent_that_tells_its_modes_late() {
     let rig = rig();
     let early = json!({"id": "s1", "capabilities": {"mode": true}});
@@ -241,6 +269,7 @@ fn asking_first_also_holds_for_an_agent_already_running() {
     let rig = rig();
     let project = rig.project(false);
     let id = rig.start(&project, false).id;
+    until("the first prompt", || rig.prompts().first().cloned());
     rig.turn(&id, "Fix the login page", "Done");
     until("idle", || (rig.detail(&id).thread.status == Status::Idle).then_some(()));
     rig.shed

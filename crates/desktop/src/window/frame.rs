@@ -7,7 +7,7 @@ use shed_ui_kit::{Icon, Kind, Theme, UI, button, dialog, icon, icon_button, toas
 
 use super::workspace::Workspace;
 use crate::base::feature::{Panel, pages, panels};
-use crate::base::here::{Here, News, View};
+use crate::base::here::{Here, News, View, Wish};
 use crate::base::keys::{CloseWindow, Dismiss};
 use crate::base::look::{COLUMN, WIDE, project_badge};
 use crate::base::part::{Asks, Slot, fill};
@@ -90,10 +90,18 @@ impl Workspace {
     fn toasts(&self, cx: &Context<Self>) -> Div {
         let toasts = self.notices.iter().map(|n| {
             let id = n.id;
-            toast(("notice", id), n.text.clone(), n.bad, cx).on_click(cx.listener(move |this, _, _, cx| {
-                this.notices.retain(|n| n.id != id);
-                cx.notify();
-            }))
+            toast(("notice", id), n.text.clone(), n.bad, cx)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.notices.retain(|n| n.id != id);
+                    cx.notify();
+                }))
+                .when(n.undo, |s| {
+                    let undo = button(("undo", id), "Undo", Kind::Outline, cx).h(px(24.)).px(px(9.));
+                    s.items_center().child(undo.on_click(cx.listener(|this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.tell_all(News::Undo, cx);
+                    })))
+                })
         });
         div()
             .absolute()
@@ -106,8 +114,7 @@ impl Workspace {
     }
 
     fn room(&self, window: &Window, cx: &App) -> f32 {
-        let prefs = &self.here.read(cx).prefs;
-        let side = if prefs.sidebar_open { prefs.sidebar } else { 0. };
+        let side = self.here.read(cx).side().unwrap_or_default();
         let wide = f32::from(window.viewport_size().width) - side;
         let shown = self.here.read(cx).open.is_some() && self.details_shown(cx);
         if shown && wide > 860. && wide < COLUMN + 2. * 296. {
@@ -118,7 +125,8 @@ impl Workspace {
     }
 
     fn header(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
-        let open = self.here.read(cx).prefs.sidebar_open;
+        let open = self.here.read(cx).side().is_some();
+        let alone = self.here.read(cx).alone.is_some();
         let (title, project) = self.heading(cx);
         let back = self.here.read(cx).page.as_ref().is_some_and(|(_, back)| back.is_some()) && self.on_page(cx);
         div()
@@ -137,7 +145,7 @@ impl Workspace {
                     window.start_window_move();
                 }
             })
-            .when(!open, |s| {
+            .when(!open && !alone, |s| {
                 s.child(
                     icon_button("show-sidebar", Icon::Sidebar, "Show sidebar (⌘B)", cx)
                         .on_click(cx.listener(|this, _, _, cx| this.set_prefs(|p| p.sidebar_open = true, cx))),
@@ -165,7 +173,17 @@ impl Workspace {
         let t = Theme::of(cx);
         let here = self.here.read(cx);
         let mut out = Vec::new();
-        if here.thread_id().is_some() {
+        if let Some(thread) = here.thread_id() {
+            let (thread, alone) = (thread.to_owned(), here.alone.is_some());
+            let tip = if alone {
+                "Return to main window (⌥⌘O)"
+            } else {
+                "Open in its own window (⌥⌘O)"
+            };
+            let apart = icon_button("own-window", Icon::Window, tip, cx)
+                .when(alone, move |s| s.bg(t.active))
+                .on_click(cx.listener(move |this, _, _, cx| this.wish(Wish::Apart(thread.clone()), cx)));
+            out.push(apart.into_any_element());
             let details = icon_button("details", Icon::Info, "Details", cx)
                 .when(here.prefs.details_open, move |s| s.bg(t.active))
                 .on_click(cx.listener(|this, _, _, cx| {
@@ -173,7 +191,7 @@ impl Workspace {
                 }));
             out.push(details.into_any_element());
         }
-        if here.place().is_some() {
+        if here.place().is_some() && (here.alone.is_none() || here.tab.is_none()) {
             out.extend(self.panels(cx).map(|panel| {
                 icon_button(panel.id, panel.icon, panel.tip, cx)
                     .when(here.tab == Some(panel.id), move |s| s.bg(t.active))
@@ -187,9 +205,10 @@ impl Workspace {
     fn panels(&self, cx: &App) -> impl Iterator<Item = &'static Panel> + use<> {
         let here = self.here.read(cx);
         let thread = here.thread_id().is_some();
+        let git = here.git.as_ref().is_none_or(|g| g.repo);
         panels(here.features)
             .into_iter()
-            .filter(move |p| thread || !p.needs_thread)
+            .filter(move |p| (thread || !p.needs_thread) && (git || !p.needs_git))
     }
 
     fn banner(&self, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
@@ -263,7 +282,8 @@ impl Workspace {
         let t = Theme::of(cx);
         let tab = self.here.read(cx).tab.filter(|_| !self.on_page(cx))?;
         let body = fill(&self.here, &Slot::Panel(tab), window, cx);
-        let narrow = window.viewport_size().width < px(980.);
+        let side = self.here.read(cx).side().unwrap_or_default();
+        let narrow = window.viewport_size().width - px(side) < px(716.);
         let pane = div()
             .flex()
             .flex_col()
@@ -337,7 +357,7 @@ impl Workspace {
                     cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
                 }
             })
-            .on_action(|_: &CloseWindow, window, _| window.remove_window())
+            .on_action(cx.listener(|this, _: &CloseWindow, window, cx| this.close(window, cx)))
             .on_action(cx.listener(|this, _: &Dismiss, window, cx| this.dismiss(window, cx)));
         let parts = &self.here.read(cx).parts;
         parts.iter().fold(root, |root, part| part.actions(root))
@@ -349,7 +369,7 @@ impl Render for Workspace {
         let t = Theme::of(cx);
         let main = self.main(window, cx);
         let panel = self.panel(window, cx);
-        let side = self.here.read(cx).prefs.sidebar_open;
+        let side = self.here.read(cx).side().is_some();
         let sidebar = if side {
             fill(&self.here, &Slot::Sidebar, window, cx)
         } else {
@@ -378,14 +398,16 @@ impl Render for Workspace {
             }))
             .on_mouse_up(
                 MouseButton::Left,
-                cx.listener(|this, _, _, cx| this.here.read(cx).prefs.save()),
+                cx.listener(|this, _, _, cx| this.here.update(cx, |here, cx| here.prefs.save(cx))),
             );
+        let over = fill(&self.here, &Slot::Over, window, cx);
         self.keys(base, cx)
             .children(sidebar)
             .when(side, |s| s.child(grip(Grip::Sidebar, cx)))
             .child(self.center(main, window, cx))
             .children(panel)
             .children(self.cover_view(cx))
+            .children(over.into_iter().map(|over| gpui::deferred(over).with_priority(3)))
             .child(gpui::deferred(self.toasts(cx)).with_priority(4))
     }
 }

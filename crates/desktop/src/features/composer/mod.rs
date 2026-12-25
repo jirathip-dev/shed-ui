@@ -1,17 +1,24 @@
 mod attach;
+mod chooser;
+mod fleet;
 mod follow;
 mod menus;
 mod offers;
 mod pickers;
 mod recall;
+mod repos;
+mod secret;
+mod start;
+mod typing;
 mod view;
+mod written;
 
 use std::collections::BTreeMap;
 
 use gpui::prelude::*;
-use gpui::{AnyElement, App, Context, Div, Entity, Focusable as _, Subscription, Window, actions, px};
+use gpui::{AnyElement, Context, Div, Entity, Focusable as _, Global, Subscription, Window, actions, px};
 use serde::{Deserialize, Serialize};
-use shed_ui_core::call::StartThread;
+use shed_ui_core::call::Picked;
 use shed_ui_core::fmt::quoted;
 use shed_ui_core::mention::LONG_PASTE;
 use shed_ui_core::{Defaults, GitCall, Glyph, Reply, Snapshot, ThreadCall};
@@ -21,14 +28,23 @@ use crate::base::feature::{Feature, Key, Page};
 use crate::base::here::{Here, News, View, Wish};
 use crate::base::part::{Asks, Part, Slot, on, open};
 use attach::Attached;
+use chooser::Which;
 use follow::Follow;
 use offers::Offered;
 use recall::Stashed;
+use secret::Secret;
+use typing::Sends;
 
 const ID: &str = "composer";
 const PLACE: &str = "app/chat";
+const HINT: &str = "Ask anything. @ files and threads, # pull requests, / commands";
 
-actions!(composer, [Attach, StopTurn, SendOther, SendQueued, EditQueued]);
+actions!(
+    composer,
+    [
+        Attach, StopTurn, SendOther, SendQueued, EditQueued, PickModel, PickEffort, PickAccess, PickBranch
+    ]
+);
 
 pub(crate) const FEATURE: Feature = Feature {
     keys: &[
@@ -36,7 +52,7 @@ pub(crate) const FEATURE: Feature = Feature {
         Key::new::<StopTurn>("stop", "Stop the agent", "cmd-.", 20),
         Key::new::<SendOther>(
             "send-other",
-            "Steer instead of queue, or queue instead of steer",
+            "Send and go on, or the other of steer and queue",
             "cmd-enter",
             21,
         ),
@@ -47,6 +63,10 @@ pub(crate) const FEATURE: Feature = Feature {
             22,
         ),
         Key::new::<EditQueued>("edit-queued", "Edit the last waiting message", "alt-up", 23),
+        Key::new::<PickModel>("pick-model", "Choose the model", "cmd-shift-m", 66),
+        Key::new::<PickEffort>("pick-effort", "Choose the effort", "cmd-alt-e", 67),
+        Key::new::<PickAccess>("pick-access", "Choose what the agent may do", "cmd-alt-a", 68),
+        Key::new::<PickBranch>("pick-branch", "Choose the branch of a new thread", "cmd-shift-g", 72),
     ],
     pages: &[Page::new("Chat", Glyph::Chat, PLACE, 2)],
     ..Feature::new(open::<Composer>)
@@ -57,20 +77,34 @@ pub(crate) const FEATURE: Feature = Feature {
 struct Own {
     stash: Vec<Stashed>,
     follow: Follow,
+    sends: Sends,
+    plain: bool,
 }
+
+#[derive(Default)]
+struct Drafts(BTreeMap<String, (String, Vec<Attached>)>);
+
+impl Global for Drafts {}
 
 /// The prompt, everything around it, and the screen of a new thread.
 pub struct Composer {
     here: Entity<Here>,
     own: Own,
     field: Entity<Field>,
-    drafts: BTreeMap<String, (String, Vec<Attached>)>,
     attached: Vec<Attached>,
     offer: Offered,
     recalled: Option<usize>,
     base: Option<String>,
     branches: Vec<String>,
+    more: Vec<String>,
+    repos: Option<Vec<String>>,
     starting: bool,
+    joining: Option<String>,
+    home: Option<View>,
+    also: Vec<Picked>,
+    on: Option<String>,
+    moded: Option<(String, String)>,
+    secret: Secret,
     _held: Subscription,
 }
 
@@ -83,28 +117,38 @@ impl Asks for Composer {
 impl Part for Composer {
     fn new(here: Entity<Here>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let field = cx.new(|cx| {
-            let mut field =
-                Field::new("Ask anything. @ files and threads, # pull requests, / commands", cx).many(px(220.));
+            let mut field = Field::new(HINT, cx).many(px(220.));
             field.recalling = true;
             field.long = LONG_PASTE;
             field
         });
+        let prompt = Some(field.entity_id());
+        here.update(cx, |here, _| here.prompt = prompt);
         let own = here.read(cx).prefs.own(ID);
-        Self {
+        let this = Self {
             here,
             own,
             _held: cx.subscribe_in(&field, window, |this, _, event, window, cx| {
                 this.typed(*event, window, cx);
             }),
             field,
-            drafts: BTreeMap::new(),
             attached: Vec::new(),
             offer: Offered::default(),
             recalled: None,
             base: None,
             branches: Vec::new(),
+            more: Vec::new(),
+            repos: None,
             starting: false,
-        }
+            joining: None,
+            home: None,
+            also: Vec::new(),
+            on: None,
+            moded: None,
+            secret: Secret::default(),
+        };
+        this.wear(cx);
+        this
     }
 
     fn fills(slot: &Slot) -> bool {
@@ -125,6 +169,10 @@ impl Part for Composer {
     fn hear(&mut self, news: &News, window: &mut Window, cx: &mut Context<Self>) {
         match news {
             News::Leaving => self.leave(cx),
+            News::Prefs => {
+                self.own = self.here.read(cx).prefs.own(ID);
+                self.wear(cx);
+            }
             News::Entered => self.arrive(window, cx),
             News::Synced(synced) => {
                 if let Some(before) = &synced.before {
@@ -132,15 +180,22 @@ impl Part for Composer {
                     self.settle_project(window, cx);
                 }
                 self.pick_agent(cx);
+                self.show_next(cx);
             }
             News::Prompt => self.focus(window, cx),
             News::Words(text) => self.add_words(text, window, cx),
+            News::Join(group) => self.joining = Some(group.clone()),
             News::Quote(text) => self.add_quote(text, window, cx),
             News::Unsaid(Some(text)) if self.field.read(cx).text().is_empty() => self.add_words(text, window, cx),
             News::Unsaid(_) => self.notice("The conversation is back to before that message", false, cx),
-            News::Heard => self.keep_heard(cx),
+            News::Heard => {
+                if let Some((before, heard)) = self.keep_heard(cx) {
+                    self.tidy(before, heard, window, cx);
+                }
+            }
             News::Send => self.send(false, window, cx),
             News::Attach(paths) => self.attach_paths(paths, window, cx),
+            News::Kept(name, upload) => self.attach_kept(name, upload, cx),
             News::Picture(name, png) => self.attach_png(name, png.clone(), window, cx),
             _ => {}
         }
@@ -149,8 +204,28 @@ impl Part for Composer {
     fn actions(this: &Entity<Self>, root: Div) -> Div {
         let root = on::<_, Attach>(root, this, |this, window, cx| this.pick_files(window, cx));
         let root = on::<_, StopTurn>(root, this, |this, window, cx| this.stop(window, cx));
-        let root = on::<_, SendOther>(root, this, |this, window, cx| this.send_other(window, cx));
+        let root = on::<_, SendOther>(root, this, |this, window, cx| this.command_enter(window, cx));
         let root = on::<_, SendQueued>(root, this, |this, window, cx| this.hurry(0, window, cx));
+        let root = on::<_, PickModel>(root, this, |this, window, cx| {
+            this.open_chooser(Which::Model, window, cx);
+        });
+        let root = on::<_, PickEffort>(root, this, |this, window, cx| {
+            this.open_chooser(Which::Effort, window, cx);
+        });
+        let root = on::<_, PickAccess>(root, this, |this, window, cx| {
+            this.open_chooser(Which::Access, window, cx);
+        });
+        let root = on::<_, PickBranch>(root, this, |this, window, cx| {
+            if this.branches.is_empty() || this.here.read(cx).open.is_some() {
+                this.notice(
+                    "Only a new thread in a project with git has a branch to choose",
+                    false,
+                    cx,
+                );
+            } else {
+                this.open_chooser(Which::Branch, window, cx);
+            }
+        });
         on::<_, EditQueued>(root, this, |this, window, cx| this.edit_last(window, cx))
     }
 }
@@ -161,18 +236,23 @@ impl Composer {
     }
 
     fn leave(&mut self, cx: &mut Context<Self>) {
-        self.keep_heard(cx);
-        self.recalled = None;
+        drop(self.keep_heard(cx));
+        (self.recalled, self.joining) = (None, None);
         let typed = self.field.read(cx).text().to_owned();
         let attached = std::mem::take(&mut self.attached);
-        self.drafts.insert(self.draft_key(cx), (typed, attached));
+        let key = self.draft_key(cx);
+        cx.default_global::<Drafts>().0.insert(key, (typed, attached));
     }
 
     fn arrive(&mut self, window: &Window, cx: &mut Context<Self>) {
         self.set_offer(Offered::default(), cx);
-        let (text, attached) = self.drafts.remove(&self.draft_key(cx)).unwrap_or_default();
+        let key = self.draft_key(cx);
+        let (text, attached) = cx.default_global::<Drafts>().0.remove(&key).unwrap_or_default();
         self.attached = attached;
         self.field.update(cx, |c, cx| c.set(text, cx));
+        self.secret = Secret::default();
+        self.check_secret(cx);
+        self.show_next(cx);
         if let View::Draft(project) = self.here.read(cx).view.clone() {
             self.enter_project(project, window, cx);
         }
@@ -184,6 +264,11 @@ impl Composer {
     }
 
     fn add_words(&self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.put_words(text, cx);
+        self.focus(window, cx);
+    }
+
+    fn put_words(&self, text: &str, cx: &mut Context<Self>) {
         self.field.update(cx, |c, cx| {
             let end = c.text().len();
             let gap = if c.text().is_empty() || c.text().ends_with(char::is_whitespace) {
@@ -193,7 +278,6 @@ impl Composer {
             };
             c.replace(end..end, &format!("{gap}{text}"), cx);
         });
-        self.focus(window, cx);
     }
 
     fn add_quote(&self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -210,35 +294,24 @@ impl Composer {
         self.focus(window, cx);
     }
 
-    fn keep_heard(&self, cx: &mut Context<Self>) {
-        let heard = self.here.update(cx, |here, _| here.heard.take());
-        let Some(heard) = heard.filter(|h| !h.is_empty()) else {
-            return;
-        };
-        self.field.update(cx, |c, cx| {
-            let at = c.cursor();
-            let blank = |c: Option<char>| c.is_none_or(char::is_whitespace);
-            let (front, back) = c.text().split_at_checked(at).unwrap_or((c.text(), ""));
-            let before = if blank(front.chars().next_back()) { "" } else { " " };
-            let after = if blank(back.chars().next()) { "" } else { " " };
-            c.replace(at..at, &format!("{before}{heard}{after}"), cx);
-        });
-    }
-
     fn settle_project(&mut self, window: &Window, cx: &mut Context<Self>) {
         let here = self.here.read(cx);
-        if here.view != View::Draft(None) {
+        let View::Draft(project) = here.view.clone() else {
             return;
-        }
-        if let Some(project) = here.snap.projects.last().map(|p| p.id.clone()) {
-            self.enter(project, window, cx);
+        };
+        let last = here.snap.newest().map(|p| p.id.clone());
+        let gone = project.as_deref().is_some_and(|id| here.project(id).is_none());
+        if gone || project.is_none() && self.home.is_none() && last.is_some() {
+            self.enter(last, window, cx);
+        } else if project.is_some() && self.home.as_ref() != Some(&here.view) {
+            self.enter_project(project, window, cx);
         }
     }
 
-    fn enter(&mut self, project: String, window: &Window, cx: &mut Context<Self>) {
-        let view = View::Draft(Some(project.clone()));
+    fn enter(&mut self, project: Option<String>, window: &Window, cx: &mut Context<Self>) {
+        let view = View::Draft(project.clone());
         self.here.update(cx, |here, _| here.view = view);
-        self.enter_project(Some(project), window, cx);
+        self.enter_project(project, window, cx);
     }
 
     fn follow_defaults(&self, before: &Snapshot, cx: &mut Context<Self>) {
@@ -262,10 +335,13 @@ impl Composer {
     }
 
     fn enter_project(&mut self, project: Option<String>, window: &Window, cx: &mut Context<Self>) {
+        self.home = Some(View::Draft(project.clone()));
+        self.also.clear();
+        (self.moded, self.on) = (None, None);
         self.here.update(cx, |here, _| {
             let known = project.as_deref().and_then(|id| here.project(id));
-            let own = known.and_then(|p| p.defaults.clone());
-            here.choice = own.unwrap_or_else(|| here.snap.defaults.clone());
+            let usual = &here.snap.defaults;
+            here.choice = known.map_or_else(|| usual.clone(), |p| p.starts(usual));
         });
         self.pick_agent(cx);
         self.load_branches(project, window, cx);
@@ -273,7 +349,15 @@ impl Composer {
 
     fn load_branches(&mut self, project: Option<String>, window: &Window, cx: &mut Context<Self>) {
         (self.base, self.branches) = (None, Vec::new());
+        (self.more, self.repos) = (Vec::new(), None);
         let Some(project) = project else { return };
+        let of = project.clone();
+        let keep = |this: &mut Self, reply, _: &mut Window, _: &mut Context<Self>| {
+            if let Reply::Names { names } = reply {
+                this.more = names;
+            }
+        };
+        self.ask_or(GitCall::Repos { project: of }, window, cx, keep, |_, _, _, _| ());
         self.ask_or(
             GitCall::Branches { project },
             window,
@@ -291,9 +375,11 @@ impl Composer {
         match event {
             FieldEvent::Changed => {
                 self.check_recall(cx);
+                self.check_secret(cx);
                 self.look_up(window, cx);
             }
             FieldEvent::Submit if !self.offer.choices.is_empty() => self.accept(self.offer.at, window, cx),
+            FieldEvent::Submit if self.breaks(cx) => {}
             FieldEvent::Submit => self.submit(window, cx),
             FieldEvent::Move(down) if self.offer.choices.is_empty() => self.recall(down, cx),
             FieldEvent::Move(down) => {
@@ -303,8 +389,10 @@ impl Composer {
             }
             FieldEvent::Escape if !self.offer.choices.is_empty() => self.set_offer(Offered::default(), cx),
             FieldEvent::Escape if self.here.read(cx).heard.is_some() => self.tell_all(News::Forget, cx),
+            FieldEvent::Escape if self.next(cx).is_some() => self.drop_next(window, cx),
             FieldEvent::Escape => self.wish(Wish::Dismiss, cx),
             FieldEvent::Files => self.attach_clipboard(window, cx),
+            FieldEvent::Take => self.take_next(cx),
             FieldEvent::Focused => {}
         }
     }
@@ -315,80 +403,6 @@ impl Composer {
         } else {
             self.send(false, window, cx);
         }
-    }
-
-    fn beginning(&self, project: String, text: String, files: Vec<String>, cx: &App) -> Option<StartThread> {
-        let choice = self.here.read(cx).choice.clone();
-        Some(StartThread {
-            project,
-            text,
-            agent: choice.agent?,
-            model: choice.model,
-            effort: choice.effort,
-            access: choice.access,
-            worktree: choice.worktree,
-            base: self.base.clone(),
-            files,
-            beside: None,
-        })
-    }
-
-    fn send(&mut self, other: bool, window: &Window, cx: &mut Context<Self>) {
-        let text = self.field.read(cx).text().trim().to_owned();
-        if text.is_empty() && self.attached.is_empty() || self.on_page(cx) || self.command(&text, cx) {
-            return;
-        }
-        let now = self.steers(other);
-        if self.attached.iter().any(|a| a.upload.is_none()) {
-            self.notice("Wait until the attachments are ready", true, cx);
-            return;
-        }
-        let files: Vec<String> = self.attached.iter().filter_map(|a| a.upload.clone()).collect();
-        let (back, held) = (text.clone(), self.attached.clone());
-        let restore = move |this: &mut Self, why: String, _: &mut Window, cx: &mut Context<Self>| {
-            this.starting = false;
-            this.notice(why, true, cx);
-            if this.field.read(cx).text().is_empty() {
-                this.field.update(cx, |c, cx| c.set(back, cx));
-                this.attached = held;
-            }
-        };
-        match self.here.read(cx).view.clone() {
-            View::Thread(thread) => {
-                self.tell_all(News::Sent, cx);
-                self.ask_or(
-                    ThreadCall::Send {
-                        thread,
-                        text,
-                        files,
-                        now,
-                    },
-                    window,
-                    cx,
-                    |_, _, _, _| (),
-                    restore,
-                );
-            }
-            View::Draft(project) => {
-                let Some(start) = project.and_then(|p| self.beginning(p, text, files, cx)) else {
-                    self.notice("Choose a project and an agent first", true, cx);
-                    return;
-                };
-                if std::mem::replace(&mut self.starting, true) {
-                    return;
-                }
-                let go = |this: &mut Self, reply, _: &mut Window, cx: &mut Context<Self>| {
-                    this.starting = false;
-                    if let Reply::Thread { thread } = reply {
-                        this.show(View::Thread(thread.id), cx);
-                    }
-                };
-                self.ask_or(ThreadCall::Start(start), window, cx, go, restore);
-            }
-            View::Page(_) => return,
-        }
-        self.attached.clear();
-        self.field.update(cx, |c, cx| c.set("", cx));
     }
 
     fn stop(&self, window: &Window, cx: &Context<Self>) {

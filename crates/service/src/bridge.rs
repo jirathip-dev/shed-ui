@@ -7,6 +7,7 @@ use shed_client::{Calls as _, Streamed};
 use shed_ui_core::{Agent, Event, Named, Status, Thread};
 
 use crate::db::Record;
+use crate::health::Level;
 use crate::hub::{Hub, Live, SOURCE};
 use crate::{Error, now};
 
@@ -26,7 +27,13 @@ impl Hub {
                 hub.refresh_agents().ok();
             }
         });
+        let hub = Arc::clone(&self);
+        std::thread::spawn(move || hub.mind_tidings());
         std::thread::spawn(move || {
+            self.offer_letters();
+            self.end_questions().ok();
+            self.sweep_guides();
+            self.sweep_writing();
             loop {
                 if let Err(e) = self.session() {
                     let was = self.world().shed.take();
@@ -191,7 +198,7 @@ impl Hub {
     pub fn refresh_agents(&self) -> Result<(), Error> {
         let shed = self.shed();
         let seen = shed.models(&shed_client::proto::ModelsParams::default())?;
-        let agents: Vec<Agent> = shed
+        let mut agents: Vec<Agent> = shed
             .agents()?
             .into_iter()
             .map(|a| {
@@ -208,21 +215,29 @@ impl Hub {
                     installed: a.installed.is_some(),
                     models: models.unwrap_or_default().into_iter().map(named).collect(),
                     efforts: given,
+                    modes: Vec::new(),
                     id: a.id,
                 }
             })
             .collect();
         let mut world = self.world();
+        let mut kept = world.known_modes()?;
+        for agent in &mut agents {
+            agent.modes = kept.remove(&agent.id).unwrap_or_default();
+        }
         if world.agents != agents {
-            world.agents = agents;
+            world.agents.clone_from(&agents);
             drop(world);
-            self.emit(Event::Resync);
+            self.emit(Event::Agents { agents });
         }
         Ok(())
     }
 
     /// A thread's launch or prompt failed.
     pub fn failed(&self, id: &str, why: &Error) {
+        self.health
+            .journal
+            .write(Level::Bad, &format!("A thread failed: {}", why.0));
         let mut world = self.world();
         let emit = |e| self.emit(e);
         if let Ok(fold) = world.fold(id) {

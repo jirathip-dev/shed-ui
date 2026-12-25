@@ -1,20 +1,20 @@
 use crate::rig::{Rig, kept, rig, serve, until};
 use serde_json::{Value, json};
 use shed_client::proto::Method;
-use shed_ui_core::{Access, BrowserCall, Did, InputKind, Reply, Status, ThreadCall, Work};
+use shed_ui_core::{Access, Body, BrowserCall, Did, InputKind, Reply, Status, ThreadCall, Work, WriteCall};
 use std::io::{Read as _, Write as _};
 use std::net::TcpStream;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::PathBuf;
 
-struct Agent {
+pub struct Agent {
     at: String,
     path: String,
     pass: String,
 }
 
 impl Agent {
-    fn of(rig: &Rig, run: usize) -> Self {
+    pub fn of(rig: &Rig, run: usize) -> Self {
         let server = until("the start", || {
             let mut runs = rig.shed.seen().into_iter().filter(|(m, _)| *m == Method::Run);
             runs.nth(run).map(|(_, params)| params["tools"]["servers"][0].clone())
@@ -54,7 +54,7 @@ impl Agent {
             .clone()
     }
 
-    fn call(&self, name: &str, given: &Value) -> (bool, String) {
+    pub fn call(&self, name: &str, given: &Value) -> (bool, String) {
         let result = self.ask("tools/call", &json!({"name": name, "arguments": given}));
         let text = result["content"][0]["text"].as_str().unwrap().to_owned();
         (!result["isError"].as_bool().unwrap(), text)
@@ -290,7 +290,7 @@ fn an_agent_directs_no_thread_that_may_do_more_and_schedules_with_its_own_rights
     let saved = agent.call("task_save", &task);
     assert!(saved.0 && saved.1.contains("Sweep (Every 90 minutes"), "{}", saved.1);
     let kept = rig.hub.schedules().pop().unwrap();
-    assert_eq!((kept.access, kept.project), (Access::Ask, project.id));
+    assert_eq!((kept.access, kept.project), (Access::Ask, Some(project.id)));
     assert!(agent.call("task_remove", &json!({"id": kept.id})).0);
     assert_eq!(rig.hub.schedules(), []);
 }
@@ -382,4 +382,82 @@ fn an_agent_uses_the_page_beside_its_thread_and_asks_before_a_new_site() {
             "Give the number of the element as at, and its name as name".into()
         )
     );
+}
+
+#[test]
+fn an_agent_draws_a_chart_in_its_thread() {
+    let rig = rig();
+    let id = busy(&rig);
+    let agent = Agent::of(&rig, 0);
+    let mut given = json!({"title": "Builds", "shape": "bars", "names": ["Mon", 2], "unit": "s",
+        "series": [{"name": "Time", "values": [3, 4.5]}]});
+    assert!(agent.call("chart", &given).0);
+    let drawn = until("the chart", || {
+        rig.detail(&id).items.into_iter().find_map(|i| match i.body {
+            Body::Chart(graph) => Some(graph),
+            _ => None,
+        })
+    });
+    assert_eq!((drawn.title.as_str(), drawn.said(1).as_str()), ("Builds", "2: 4.5 s"));
+    given["series"][0]["values"] = json!([3, "many"]);
+    assert_eq!(
+        agent.call("chart", &given),
+        (false, "Every value has to be a number".into())
+    );
+    given["series"][0]["values"] = json!([3]);
+    assert!(!agent.call("chart", &given).0);
+}
+
+#[test]
+fn an_agent_shows_a_page_with_pictures_only_from_where_it_may_read() {
+    let rig = rig();
+    let id = busy(&rig);
+    let agent = Agent::of(&rig, 0);
+    let folder = PathBuf::from(rig.detail(&id).thread.cwd);
+    let outside = rig.dir.path().join("secret.png");
+    for path in [&folder.join("in.png"), &outside] {
+        std::fs::write(path, "Man").unwrap();
+    }
+    std::fs::write(folder.join("notes.txt"), "x").unwrap();
+    std::os::unix::fs::symlink(&outside, folder.join("link.png")).unwrap();
+    let show = |path: &str| {
+        let html = "<h1>Before</h1><img src=\"picture:one\">";
+        agent.call(
+            "show_page",
+            &json!({"title": "Two looks", "html": html, "pictures": {"one": path}}),
+        )
+    };
+    assert_eq!(rig.detail(&id).thread.access, Access::Ask);
+    for bad in [outside.to_str().unwrap(), "link.png", "notes.txt", "none.png"] {
+        assert!(!show(bad).0, "{bad}");
+    }
+    assert!(show("in.png").0);
+    let shown = until("the page", || {
+        rig.detail(&id).items.into_iter().find_map(|i| match i.body {
+            Body::Sketch(sketch) => Some(sketch),
+            _ => None,
+        })
+    });
+    assert_eq!((shown.title.as_str(), shown.words.as_str()), ("Two looks", "Before"));
+    assert!(shown.file.ends_with("/two-looks.html"), "{}", shown.file);
+    let html = std::fs::read_to_string(rig.dir.path().join("data/uploads").join(&shown.file)).unwrap();
+    assert_eq!(html, "<h1>Before</h1><img src=\"data:image/png;base64,TWFu\">");
+}
+
+#[test]
+fn a_key_in_a_prompt_goes_to_a_private_file() {
+    let rig = rig();
+    let key = ["ghp_", "aB3dE5gH7jK9mN1p"].concat();
+    let hide = |thread: Option<String>| {
+        let text = format!("Use GITHUB_TOKEN={key} for this");
+        rig.session.call(WriteCall::Hide { thread, text })
+    };
+    assert!(hide(Some("nobody".into())).is_err());
+    let Reply::Text { text } = hide(None).unwrap() else {
+        panic!()
+    };
+    assert!(text.starts_with("Use GITHUB_TOKEN (in the private file ") && !text.contains(&key));
+    let path = text.split_once("file ").unwrap().1.split_once(": use").unwrap().0;
+    assert_eq!(std::fs::read_to_string(path).unwrap(), key);
+    assert_eq!(std::fs::metadata(path).unwrap().permissions().mode() & 0o777, 0o600);
 }

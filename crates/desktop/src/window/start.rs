@@ -1,20 +1,15 @@
 use std::rc::Rc;
 
-use gpui::prelude::*;
-use gpui::{
-    App, Application, Bounds, Menu, MenuItem, OsAction, TitlebarOptions, WindowBounds, WindowOptions, point, px, size,
-};
+use gpui::{App, Application, Menu, MenuItem, OsAction};
 use gpui_platform_macos::MacPlatform;
 
-use super::workspace::Workspace;
+use super::apart::{SEEN, open_main, show_in, tidy_windows};
+use crate::base::apart::main_window;
 use crate::base::feature::{Item, Key, keys};
 use crate::base::here::View;
 use crate::base::keys::{self as shortcuts, CloseWindow, Dismiss, Quit};
-use crate::base::part::Asks;
 use crate::base::prefs::Prefs;
 use crate::features::FEATURES;
-
-const SEEN: bool = !cfg!(feature = "shots");
 
 fn entries(menu: &str) -> Vec<MenuItem> {
     let all = keys(FEATURES).into_iter();
@@ -58,42 +53,10 @@ fn menus(cx: &mut App) {
     ]);
 }
 
-fn open(cx: &mut App) {
-    let bounds = Bounds::centered(None, size(px(1_280.), px(820.)), cx);
-    let options = WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(bounds)),
-        window_min_size: Some(size(px(640.), px(480.))),
-        titlebar: Some(TitlebarOptions {
-            title: Some("shed-ui".into()),
-            appears_transparent: true,
-            traffic_light_position: Some(point(px(18.), px(18.))),
-        }),
-        show: SEEN,
-        focus: SEEN,
-        ..WindowOptions::default()
-    };
-    cx.open_window(options, |window, cx| cx.new(|cx| Workspace::new(window, cx)))
-        .detach();
-}
-
 fn listen(cx: &App) {
     cx.on_system_notification_response(|response, cx| {
         cx.activate(true);
-        let window = cx
-            .windows()
-            .first()
-            .and_then(gpui::AnyWindowHandle::downcast::<Workspace>);
-        if let Some(window) = window {
-            let id = response.tag.to_string();
-            window
-                .update(cx, |this, window, cx| {
-                    window.activate_window();
-                    if this.here.read(cx).snap.threads.iter().any(|x| x.id == id) {
-                        this.show(View::Thread(id), cx);
-                    }
-                })
-                .ok();
-        }
+        show_in(main_window(cx), View::Thread(response.tag.to_string()), cx);
     });
 }
 
@@ -102,7 +65,7 @@ pub fn run() {
     let app = Application::with_platform(Rc::new(MacPlatform::new(false)));
     app.on_reopen(|cx| {
         if cx.windows().is_empty() {
-            open(cx);
+            open_main(cx);
         }
     });
     app.run(|cx: &mut App| {
@@ -110,7 +73,8 @@ pub fn run() {
         shortcuts::bind(FEATURES, &Prefs::load().keys, cx);
         menus(cx);
         listen(cx);
-        open(cx);
+        tidy_windows(cx);
+        open_main(cx);
         if SEEN {
             cx.activate(true);
         }

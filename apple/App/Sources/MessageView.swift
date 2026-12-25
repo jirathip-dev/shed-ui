@@ -3,10 +3,13 @@ import SwiftUI
 
 struct MessageView: View {
     let text: String
+    var id: UInt64?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            ForEach(Array(markdownBlocks(text: text).enumerated()), id: \.offset) { BlockView(block: $1) }
+            ForEach(Array(markdownBlocks(text: text).enumerated()), id: \.offset) { at, block in
+                BlockView(block: block, place: "\(at)", message: id).id(id.map { "\($0)-\(at)" } ?? "\(at)")
+            }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .contextMenu {
@@ -15,15 +18,30 @@ struct MessageView: View {
     }
 }
 
+struct ReadText: View {
+    let spans: [Span]
+    let place: String
+    let message: UInt64?
+    @Environment(Reader.self) private var reader: Reader?
+
+    var body: some View {
+        let reading = message != nil && reader?.item == message
+        Text(styled(spans, mark: reading ? reader?.mark(message, place) : nil))
+            .gesture(TapGesture().onEnded { reader?.go(from: place) }, isEnabled: reading)
+    }
+}
+
 struct BlockView: View {
     let block: ShedFFI.Block
+    let place: String
+    let message: UInt64?
 
     var body: some View {
         switch block {
         case let .heading(level, spans):
-            Text(styled(spans)).font(level <= 1 ? .title3.bold() : level == 2 ? .headline : .subheadline.bold())
+            read(spans, place).font(level <= 1 ? .title3.bold() : level == 2 ? .headline : .subheadline.bold())
         case let .text(spans, quote):
-            Text(styled(spans))
+            read(spans, place)
                 .textSelection(.enabled)
                 .foregroundStyle(quote ? Tone.muted : Tone.fg)
                 .padding(.leading, quote ? 12 : 0)
@@ -33,7 +51,7 @@ struct BlockView: View {
         case let .item(depth, marker, spans):
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Text(marker).foregroundStyle(Tone.faint)
-                Text(styled(spans)).textSelection(.enabled)
+                read(spans, place).textSelection(.enabled)
             }
             .padding(.leading, CGFloat(depth) * 18)
         case let .code(language, text):
@@ -41,24 +59,30 @@ struct BlockView: View {
         case let .table(head, rows):
             ScrollView(.horizontal) {
                 Grid(alignment: .topLeading, horizontalSpacing: 18, verticalSpacing: 8) {
-                    GridRow { cells(head).bold() }
-                    ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
+                    GridRow { cells(head, 0).bold() }
+                    ForEach(Array(rows.enumerated()), id: \.offset) { at, row in
                         Divider()
-                        GridRow { cells(row) }
+                        GridRow { cells(row, at + 1) }
                     }
                 }
                 .font(.footnote)
                 .padding(12)
             }
             .overlay { RoundedRectangle(cornerRadius: 10).stroke(Tone.border) }
+        case let .formula(tex): FormulaView(tex: tex)
+        case let .picture(path, name): ShownPicture(path: path, name: name)
         case .rule:
             Divider()
         }
     }
 
-    private func cells(_ row: [[Span]]) -> some View {
-        ForEach(Array(row.enumerated()), id: \.offset) { _, spans in
-            Text(styled(spans)).frame(maxWidth: 220, alignment: .leading).fixedSize(horizontal: false, vertical: true)
+    private func read(_ spans: [Span], _ place: String) -> ReadText {
+        ReadText(spans: spans, place: place, message: message)
+    }
+
+    private func cells(_ row: [[Span]], _ number: Int) -> some View {
+        ForEach(Array(row.enumerated()), id: \.offset) { at, spans in
+            read(spans, "\(place)-\(number)-\(at)").frame(maxWidth: 220, alignment: .leading).fixedSize(horizontal: false, vertical: true)
         }
     }
 }
@@ -75,7 +99,7 @@ func named(_ prompt: String) -> AttributedString {
     }
 }
 
-func styled(_ spans: [Span]) -> AttributedString {
+func styled(_ spans: [Span], mark: Uttered? = nil) -> AttributedString {
     var out = AttributedString()
     for span in spans {
         var piece = AttributedString(span.text)
@@ -86,8 +110,11 @@ func styled(_ spans: [Span]) -> AttributedString {
         if span.code { intent.insert(.code) }
         piece.inlinePresentationIntent = intent
         if span.code { piece.backgroundColor = Tone.message }
-        piece.link = leading(span.link)
+        piece.link = leading(spanLink(span: span))
         out += piece
+    }
+    if let mark, let range = Range(NSRange(Int(mark.start)..<Int(mark.end)), in: out) {
+        out[range].backgroundColor = Tone.primary.opacity(0.35)
     }
     return out
 }
@@ -147,6 +174,7 @@ struct CodeWidth: ViewModifier {
 struct DiffLines: View {
     let path: String
     let lines: [Line]
+    var saying = "Ask about this line"
     var ask: ((Line) -> Void)?
 
     var body: some View {
@@ -171,7 +199,7 @@ struct DiffLines: View {
                     .contextMenu {
                         Button("Copy line", systemImage: "doc.on.doc") { UIPasteboard.general.string = line.text }
                         if let ask, line.kind != .hunk {
-                            Button("Ask about this line", systemImage: "text.bubble") { ask(line) }
+                            Button(saying, systemImage: "text.bubble") { ask(line) }
                         }
                     }
                     .background(line.kind == .added ? Tone.added : line.kind == .removed ? Tone.removed : .clear)

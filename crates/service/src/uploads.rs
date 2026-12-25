@@ -54,6 +54,14 @@ impl Hub {
         Ok(upload)
     }
 
+    /// Forget a kept upload.
+    pub fn drop_upload(&self, upload: &str) {
+        let path = at(&self.config.data, upload).ok();
+        if let Some(folder) = path.as_deref().and_then(Path::parent) {
+            std::fs::remove_dir_all(folder).ok();
+        }
+    }
+
     /// Give the agent a prompt with its attachments.
     pub fn hand_over(&self, terminal: &str, prompt: &Held) -> Result<(), Error> {
         let shed = self.shed();

@@ -1,13 +1,13 @@
 mod ask;
 mod bars;
+mod patch;
 mod view;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::rc::Rc;
 use std::time::Duration;
 
 use gpui::{AnyElement, Context, Div, Entity, ListAlignment, ListState, WeakEntity, Window, actions, px};
-use shed_ui_core::diff::{self, File};
 use shed_ui_core::markdown;
 use shed_ui_core::page::{Arg, Outcome};
 use shed_ui_core::{Action, Block, Page, PageCall, Reply};
@@ -17,6 +17,7 @@ use crate::base::here::{Here, News, View, Wish};
 use crate::base::part::{Asks, Part, Slot, on, open};
 use crate::base::text::safe;
 use ask::Ask;
+use patch::Patches;
 
 actions!(pages, [OpenPulls, OpenUsage]);
 
@@ -36,8 +37,7 @@ pub struct Pages {
     trouble: Option<String>,
     spots: Rc<Vec<Spot>>,
     texts: BTreeMap<usize, Rc<Vec<markdown::Block>>>,
-    diffs: BTreeMap<usize, Rc<Vec<File>>>,
-    shut: BTreeSet<String>,
+    patches: Patches,
     list: ListState,
     turn: u64,
     loading: bool,
@@ -49,6 +49,7 @@ enum Spot {
     Block(usize),
     File(usize, usize),
     Line(usize, usize, usize),
+    Mark(usize, usize),
 }
 
 impl Asks for Pages {
@@ -66,8 +67,7 @@ impl Part for Pages {
             trouble: None,
             spots: Rc::default(),
             texts: BTreeMap::new(),
-            diffs: BTreeMap::new(),
-            shut: BTreeSet::new(),
+            patches: Patches::default(),
             list: ListState::new(0, ListAlignment::Top, px(400.)),
             turn: 0,
             loading: false,
@@ -113,7 +113,7 @@ impl Pages {
         self.turn += 1;
         (self.trouble, self.loading) = (None, false);
         self.list = ListState::new(0, ListAlignment::Top, px(400.));
-        self.shut.clear();
+        self.patches.clear();
         self.respot();
         self.entitle(cx);
         self.load(window, cx);
@@ -157,7 +157,9 @@ impl Pages {
     fn take(&mut self, page: Page, window: &Window, cx: &mut Context<Self>) {
         (self.trouble, self.loading) = (None, false);
         let (turn, refresh) = (self.turn, page.refresh);
+        self.patches.calm = self.here.read(cx).prefs.changes.calm;
         if self.page.as_deref() != Some(&page) {
+            self.patches.turn(self.page.as_deref(), &page);
             self.page = Some(Rc::new(page));
             self.respot();
             self.entitle(cx);
@@ -167,14 +169,19 @@ impl Pages {
         }
         cx.spawn_in(window, async move |this, cx| {
             let pause = Duration::from_secs(refresh.into());
-            cx.background_executor().timer(pause).await;
-            this.update_in(cx, |this, window, cx| {
-                let here = this.turn == turn && this.on_page(cx);
-                if here && window.is_window_active() {
-                    this.load(window, cx);
-                }
-            })
-            .ok();
+            let mut waits = true;
+            while waits {
+                cx.background_executor().timer(pause).await;
+                let looked = this.update_in(cx, |this, window, cx| {
+                    let here = this.turn == turn && this.on_page(cx);
+                    let front = window.is_window_active();
+                    if here && front {
+                        this.load(window, cx);
+                    }
+                    here && !front
+                });
+                waits = looked.unwrap_or(false);
+            }
         })
         .detach();
     }
@@ -191,22 +198,14 @@ impl Pages {
         let leaf = self;
         let mut spots = Vec::new();
         leaf.texts.clear();
-        leaf.diffs.clear();
         let blocks = leaf.page.as_ref().map_or(&[][..], |p| &p.blocks);
         for (i, block) in blocks.iter().enumerate() {
             match block {
                 Block::Markdown { text } => {
                     leaf.texts.insert(i, Rc::new(markdown::parse(text)));
                 }
-                Block::Diff { text } => {
-                    let files = diff::parse(text);
-                    for (f, file) in files.iter().enumerate() {
-                        spots.push(Spot::File(i, f));
-                        if !leaf.shut.contains(&file.path) {
-                            spots.extend((0..file.lines.len()).map(|l| Spot::Line(i, f, l)));
-                        }
-                    }
-                    leaf.diffs.insert(i, Rc::new(files));
+                Block::Diff(patch) => {
+                    spots.extend(leaf.patches.spots(i, patch));
                     continue;
                 }
                 _ => {}
@@ -270,10 +269,14 @@ impl Pages {
         }
         if let Some(thread) = outcome.thread {
             self.show(View::Thread(thread), cx);
+        } else if outcome.place.as_deref() == Some("new") {
+            self.show(View::Draft(None), cx);
         } else if let Some(place) = outcome.place {
             self.go(place, cx);
         } else if self.on_page(cx) {
             self.load(window, cx);
+        } else {
+            self.wish(Wish::Git, cx);
         }
         if let Some(ask) = outcome.ask {
             Ask::cover(&self.here, cx.entity(), ask, outcome.text, window, cx);

@@ -8,7 +8,8 @@ use super::{Args, done, empty, section, unknown};
 use crate::hub::Hub;
 use crate::{Error, fail};
 
-fn install(id: &str) -> String {
+/// The terminal an agent is installed in.
+pub fn install(id: &str) -> String {
     format!("agents-install-{id}")
 }
 
@@ -53,7 +54,7 @@ fn speed(medians: &shed_client::proto::Medians) -> Vec<Block> {
 }
 
 impl Hub {
-    fn installing(&self) -> Vec<String> {
+    pub(super) fn installing(&self) -> Vec<String> {
         let running = self.shed().ls(&LsParams {
             labels: BTreeMap::new(),
             ..LsParams::default()
@@ -183,6 +184,7 @@ impl Hub {
         if blocks.is_empty() {
             blocks.push(empty("No secrets are saved"));
         }
+        blocks.extend(self.vault_blocks());
         let add = Action::new("Save a secret", "secret.save")
             .input(super::line("name", "Name"))
             .input(shed_ui_core::Input::new("value", "Value", InputKind::Secret));
@@ -202,7 +204,7 @@ impl Hub {
             None => (None, name),
         };
         match verb {
-            "save" => self.shed().secret_set(scope, name, args.need("value")?.to_owned())?,
+            "save" => self.give_shed(scope, name, args.need("value")?.to_owned())?,
             "remove" => self.shed().secret_rm(scope, name)?,
             _ => return unknown(),
         }

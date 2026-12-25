@@ -4,31 +4,60 @@ use std::rc::Rc;
 use gpui::prelude::*;
 use gpui::{
     App, Bounds, CursorStyle, DispatchPhase, ElementId, Global, GlobalElementId, Hitbox, HitboxBehavior, Hsla,
-    InspectorElementId, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, StyledText,
-    TextLayout, Window, fill, point, px,
+    InspectorElementId, LayoutId, MouseButton, MouseDownEvent, MouseUpEvent, Pixels, SharedString, StyledText,
+    TextLayout, Window, WindowId, fill, point, px,
 };
 
-use crate::edit::Edit;
+use crate::edit::{bytes, units};
+use crate::passage::{Area, Drawn, Held, inside, listen};
 use crate::theme::{Theme, alpha};
 
-type Follow = Rc<dyn Fn(usize, &mut App)>;
+type Press = Rc<dyn Fn(usize, &mut Window, &mut App)>;
+type Follow = Rc<dyn Fn(usize, &mut Window, &mut App)>;
 
-#[derive(Default)]
-struct Held {
-    owner: Option<GlobalElementId>,
-    edit: Edit,
-    dragging: bool,
+struct Sought {
+    word: String,
+    window: WindowId,
 }
-
-impl Global for Held {}
-
-struct Sought(String);
 
 impl Global for Sought {}
 
-/// Mark a word wherever text is shown; an empty one marks nothing.
-pub fn seek(word: &str, cx: &mut App) {
-    cx.set_global(Sought(word.to_owned()));
+/// Mark a word wherever a window shows text; an empty one marks nothing.
+pub fn seek(word: &str, window: WindowId, cx: &mut App) {
+    let word = word.to_owned();
+    cx.set_global(Sought { word, window });
+}
+
+struct Pointed {
+    id: ElementId,
+    range: Range<usize>,
+    window: WindowId,
+    seen: Option<Bounds<Pixels>>,
+}
+
+impl Global for Pointed {}
+
+/// Mark one stretch, counted in UTF-16, of the text with this name.
+pub fn point_out(id: impl Into<ElementId>, range: Range<usize>, window: WindowId, cx: &mut App) {
+    cx.set_global(Pointed {
+        id: id.into(),
+        range,
+        window,
+        seen: None,
+    });
+}
+
+/// Mark nothing again.
+pub fn point_away(cx: &mut App) {
+    if cx.has_global::<Pointed>() {
+        cx.remove_global::<Pointed>();
+    }
+}
+
+/// Whether something is marked in this window, and where it was drawn.
+pub fn pointed(window: WindowId, cx: &App) -> Option<Option<Bounds<Pixels>>> {
+    let pointed = cx.try_global::<Pointed>()?;
+    (pointed.window == window).then_some(pointed.seen)
 }
 
 /// Where `word` is in `text`, whatever its capitals.
@@ -57,18 +86,14 @@ pub fn matches(text: &str, word: &str) -> Vec<Range<usize>> {
     found
 }
 
-/// The shown text that is selected, if any.
-pub fn selected(cx: &App) -> Option<String> {
-    let held = cx.try_global::<Held>()?;
-    Some(held.edit.selected().to_owned()).filter(|t| !t.is_empty())
-}
-
 /// Shown text that can be selected with the mouse, with stretches that lead somewhere.
 pub struct Words {
     id: ElementId,
     text: StyledText,
     ranges: Vec<Range<usize>>,
+    lead: SharedString,
     follow: Option<Follow>,
+    press: Option<Press>,
 }
 
 impl Words {
@@ -77,15 +102,31 @@ impl Words {
             id: id.into(),
             text,
             ranges: Vec::new(),
+            lead: "\n".into(),
             follow: None,
+            press: None,
         }
     }
 
     /// Call `follow` with the index of the pressed range.
     #[must_use]
-    pub fn links(mut self, ranges: Vec<Range<usize>>, follow: impl Fn(usize, &mut App) + 'static) -> Self {
+    pub fn links(mut self, ranges: Vec<Range<usize>>, follow: impl Fn(usize, &mut Window, &mut App) + 'static) -> Self {
         self.ranges = ranges;
         self.follow = Some(Rc::new(follow));
+        self
+    }
+
+    /// What a copy has between this and the text before it.
+    #[must_use]
+    pub fn lead(mut self, lead: impl Into<SharedString>) -> Self {
+        self.lead = lead.into();
+        self
+    }
+
+    /// Call `press` with where the other text was pressed, counted in UTF-16.
+    #[must_use]
+    pub fn pressed(mut self, press: impl Fn(usize, &mut Window, &mut App) + 'static) -> Self {
+        self.press = Some(Rc::new(press));
         self
     }
 }
@@ -108,24 +149,9 @@ fn mark(layout: &TextLayout, range: &Range<usize>, right: Pixels, color: Hsla, w
     }
 }
 
-fn press(event: &MouseDownEvent, owner: GlobalElementId, layout: &TextLayout, cx: &mut App) {
-    let at = layout.index_for_position(event.position).unwrap_or_else(|near| near);
-    let held = cx.default_global::<Held>();
-    held.owner = Some(owner);
-    held.edit.set(layout.text());
-    match event.click_count {
-        2 => held.edit.select_word(at),
-        3.. => held.edit.select_all(),
-        _ => {
-            held.edit.go(at, false);
-            held.dragging = true;
-        }
-    }
-}
-
 impl Element for Words {
     type RequestLayoutState = ();
-    type PrepaintState = Hitbox;
+    type PrepaintState = (Hitbox, Option<Area>);
 
     fn id(&self) -> Option<ElementId> {
         Some(self.id.clone())
@@ -147,15 +173,25 @@ impl Element for Words {
 
     fn prepaint(
         &mut self,
-        _: Option<&GlobalElementId>,
+        id: Option<&GlobalElementId>,
         inspector: Option<&InspectorElementId>,
         bounds: Bounds<Pixels>,
         state: &mut (),
         window: &mut Window,
         cx: &mut App,
-    ) -> Hitbox {
+    ) -> (Hitbox, Option<Area>) {
         self.text.prepaint(None, inspector, bounds, state, window, cx);
-        window.insert_hitbox(bounds, HitboxBehavior::Normal)
+        let area = id.map(|id| {
+            let drawn = Drawn {
+                id: id.clone(),
+                name: self.id.clone(),
+                lead: self.lead.clone(),
+                layout: self.text.layout().clone(),
+                bounds,
+            };
+            inside(drawn, cx)
+        });
+        (window.insert_hitbox(bounds, HitboxBehavior::Normal), area)
     }
 
     fn paint(
@@ -164,21 +200,27 @@ impl Element for Words {
         inspector: Option<&InspectorElementId>,
         bounds: Bounds<Pixels>,
         state: &mut (),
-        hitbox: &mut Hitbox,
+        (hitbox, area): &mut (Hitbox, Option<Area>),
         window: &mut Window,
         cx: &mut App,
     ) {
-        let Some(id) = id.cloned() else { return };
+        let Some((id, area)) = id.cloned().zip(area.take()) else {
+            return;
+        };
         let layout = self.text.layout().clone();
-        let held = cx.default_global::<Held>();
-        let range = (held.owner.as_ref() == Some(&id)).then(|| held.edit.selection());
-        if let Some(range) = range.filter(|r| !r.is_empty() && r.end <= layout.len()) {
+        if let Some(range) = cx
+            .default_global::<Held>()
+            .within(&id)
+            .filter(|r| r.end <= layout.len())
+        {
             mark(&layout, &range, bounds.right(), Theme::of(cx).selection, window);
         }
-        let sought = cx.try_global::<Sought>().filter(|s| !s.0.is_empty());
-        for range in sought.map_or_default(|s| matches(&layout.text(), &s.0)) {
+        let sought = cx.try_global::<Sought>();
+        let sought = sought.filter(|s| !s.word.is_empty() && s.window == window.window_handle().window_id());
+        for range in sought.map_or_default(|s| matches(&layout.text(), &s.word)) {
             mark(&layout, &range, bounds.right(), alpha(Theme::of(cx).warn, 0.35), window);
         }
+        self.point(&layout, bounds.right(), window, cx);
         self.text.paint(None, inspector, bounds, state, &mut (), window, cx);
         let ranges = std::mem::take(&mut self.ranges);
         let link = move |at: usize| ranges.iter().position(|r| r.contains(&at));
@@ -191,14 +233,34 @@ impl Element for Words {
             },
             hitbox,
         );
-        self.listen(id, &layout, hitbox, link, window);
+        if area.id == id {
+            listen(&area, window);
+        }
+        self.listen((id, area), &layout, hitbox, link, window);
     }
 }
 
 impl Words {
+    fn point(&self, layout: &TextLayout, right: Pixels, window: &mut Window, cx: &mut App) {
+        let here = window.window_handle().window_id();
+        let ours = cx
+            .try_global::<Pointed>()
+            .filter(|p| p.window == here && p.id == self.id);
+        let Some(range) = ours.map(|p| p.range.clone()) else {
+            return;
+        };
+        let text = layout.text();
+        let range = bytes(&text, range.start)..bytes(&text, range.end);
+        mark(layout, &range, right, alpha(Theme::of(cx).primary, 0.35), window);
+        if let Some(at) = layout.position_for_index(range.start) {
+            let seen = Bounds::from_corners(at, at + point(px(1.), layout.line_height()));
+            cx.global_mut::<Pointed>().seen = Some(seen);
+        }
+    }
+
     fn listen(
         &self,
-        id: GlobalElementId,
+        (id, area): (GlobalElementId, Area),
         layout: &TextLayout,
         hitbox: &Hitbox,
         link: impl Fn(usize) -> Option<usize> + 'static,
@@ -207,43 +269,31 @@ impl Words {
         window.on_mouse_event({
             let (id, layout, hitbox) = (id.clone(), layout.clone(), hitbox.clone());
             move |event: &MouseDownEvent, phase, window, cx| {
-                if phase != DispatchPhase::Bubble || event.button != MouseButton::Left {
-                    return;
-                }
-                if hitbox.is_hovered(window) {
-                    press(event, id.clone(), &layout, cx);
-                    window.refresh();
-                } else if cx.default_global::<Held>().owner.as_ref() == Some(&id) {
-                    *cx.default_global::<Held>() = Held::default();
-                    window.refresh();
-                }
-            }
-        });
-        window.on_mouse_event({
-            let (id, layout) = (id.clone(), layout.clone());
-            move |event: &MouseMoveEvent, phase, window, cx| {
-                let held = cx.default_global::<Held>();
-                if phase == DispatchPhase::Bubble && held.dragging && held.owner.as_ref() == Some(&id) {
+                let left = phase == DispatchPhase::Bubble && event.button == MouseButton::Left;
+                if left && hitbox.is_hovered(window) {
                     let at = layout.index_for_position(event.position).unwrap_or_else(|near| near);
-                    held.edit.go(at, true);
+                    let clicks = event.click_count;
+                    cx.default_global::<Held>()
+                        .press(&area, &id, &layout.text(), at, clicks);
                     window.refresh();
                 }
             }
         });
-        let (layout, hitbox, follow) = (layout.clone(), hitbox.clone(), self.follow.clone());
+        let (layout, hitbox) = (layout.clone(), hitbox.clone());
+        let (follow, press) = (self.follow.clone(), self.press.clone());
         window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
-            let held = cx.default_global::<Held>();
-            if phase != DispatchPhase::Bubble || held.owner.as_ref() != Some(&id) {
+            if phase != DispatchPhase::Bubble {
                 return;
             }
-            let clicked = std::mem::take(&mut held.dragging) && held.edit.selection().is_empty();
-            if let Some(follow) = &follow
-                && clicked
-                && hitbox.is_hovered(window)
-                && let Ok(at) = layout.index_for_position(event.position)
-                && let Some(at) = link(at)
-            {
-                follow(at, cx);
+            let clicked = cx.default_global::<Held>().clicked(&id);
+            let at = layout.index_for_position(event.position).ok();
+            let Some(at) = at.filter(|_| clicked && hitbox.is_hovered(window)) else {
+                return;
+            };
+            if let Some((follow, at)) = follow.as_ref().zip(link(at)) {
+                follow(at, window, cx);
+            } else if let Some(press) = &press {
+                press(units(&layout.text(), at), window, cx);
             }
         });
     }

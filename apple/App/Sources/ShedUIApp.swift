@@ -1,3 +1,4 @@
+import ShedFFI
 import SwiftUI
 
 @main
@@ -21,8 +22,18 @@ struct ShedUIApp: App {
             .tint(Tone.primary)
             .preferredColorScheme(look.scheme)
             .onChange(of: phase) {
-                if phase == .active { model.wake() }
-                if phase == .background { Alerts.plan() }
+                if phase == .active {
+                    model.wake()
+                    Task {
+                        await model.collect()
+                        await model.tile()
+                        await model.measure()
+                    }
+                }
+                if phase == .background {
+                    Alerts.plan()
+                    model.keep()
+                }
             }
         }
         .backgroundTask(.appRefresh(Alerts.look)) { await model.look() }
@@ -107,17 +118,42 @@ struct HomeView: View {
             }
         }
         .sheet(isPresented: $composing) {
-            NewThreadView { selected = .thread($0) }.modifier(SheetTrouble())
+            NewThreadView { selected = $0 }.modifier(SheetTrouble())
         }
         .environment(\.openURL, OpenURLAction { url in
+            let link = url.absoluteString
+            if let file = fileLink(link: link) {
+                if model.current != nil { model.aimed = file }
+                return .handled
+            }
+            if mayBeOurs(link: link) {
+                Task { await follow(url) }
+                return .handled
+            }
             guard url.scheme == "shed-ui" else { return .systemAction }
-            let known = model.snapshot?.threads.contains { $0.id == url.lastPathComponent } == true
-            if known { model.wanted = url.lastPathComponent } else { model.notice = "That thread is gone" }
+            visit(url)
             return .handled
         })
+        .onOpenURL(perform: visit)
+        .onChange(of: model.given?.id, initial: true) { if model.given != nil { composing = true } }
         .onChange(of: model.wanted, initial: true) {
             guard let wanted = model.wanted else { return }
             (model.wanted, composing, selected) = (nil, false, .thread(wanted))
+        }
+    }
+
+    private func visit(_ url: URL) {
+        if url.host() == "new" { return composing = true }
+        if url.host() == "widget" { return model.push(from: url) }
+        let known = model.snapshot?.threads.contains { $0.id == url.lastPathComponent } ?? true
+        if known { model.wanted = url.lastPathComponent } else { model.notice = "That thread is gone" }
+    }
+
+    private func follow(_ url: URL) async {
+        if case let .outcome(found)? = try? await model.attempt(.page(.find(link: url.absoluteString))), let place = found.place {
+            (composing, selected) = (false, .page(place))
+        } else {
+            await UIApplication.shared.open(url)
         }
     }
 }

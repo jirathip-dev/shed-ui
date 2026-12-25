@@ -7,6 +7,7 @@ use crate::job::Did;
 #[serde(tag = "do", rename_all = "snake_case")]
 pub enum BrowserCall {
     Ports { thread: String },
+    Stop { thread: String, port: u16 },
     Take { id: String },
     Did { id: String, did: Did },
 }

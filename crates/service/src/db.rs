@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use rusqlite::{Connection, OptionalExtension as _, params};
@@ -6,6 +7,8 @@ use serde::{Deserialize, Serialize};
 use shed_ui_core::{Approval, Device, Item, Project, Thread};
 
 use crate::Error;
+use crate::far::Trip;
+use crate::watch::Watch;
 
 /// A prompt with what is attached to it.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -44,6 +47,19 @@ pub struct Record {
     pub tip: Option<Tip>,
     /// What its agent waits for the user to approve.
     pub approval: Option<Approval>,
+    /// How often it went on by itself since a usage limit stopped it.
+    pub resumed: u32,
+    /// A task started its turn, so it settles when the agent has nothing to say.
+    pub quiet: bool,
+    /// What a project does when a thread settles was done.
+    pub tidied: bool,
+    pub watch: Watch,
+    /// The pull request of each repository, by name; the folder's own has an empty one.
+    pub pulls: BTreeMap<String, String>,
+    /// The id of the linked computer that started it.
+    pub by: Option<String>,
+    /// The move that comes when its agent is done.
+    pub going: Option<Trip>,
 }
 
 impl Record {
@@ -53,6 +69,9 @@ impl Record {
 }
 
 pub struct Db(Connection);
+
+/// The file that holds everything.
+pub const DATABASE: &str = "shed-ui.sqlite";
 
 const TABLES: &str = "
     PRAGMA journal_mode = WAL;
@@ -93,6 +112,21 @@ impl Db {
             .prepare_cached("SELECT json FROM items WHERE thread = ?1 ORDER BY id")?;
         let rows = query.query_map([thread], |row| row.get::<_, String>(0))?;
         rows.map(|text| Ok(serde_json::from_str(&text?)?)).collect()
+    }
+
+    /// Hear every entry that may hold `word`, a thread's oldest first.
+    pub fn said(&self, word: &str, mut hear: impl FnMut(&str, &Item)) -> Result<(), Error> {
+        let plain = word.split(|c: char| !c.is_ascii_alphanumeric());
+        let sure = plain.max_by_key(|p| p.len()).unwrap_or_default();
+        let mut query = self
+            .0
+            .prepare("SELECT thread, json FROM items WHERE json LIKE '%' || ?1 || '%' ORDER BY thread, id")?;
+        let mut rows = query.query([sure])?;
+        while let Some(row) = rows.next()? {
+            let (thread, json): (String, String) = (row.get(0)?, row.get(1)?);
+            hear(&thread, &serde_json::from_str(&json)?);
+        }
+        Ok(())
     }
 
     pub fn save_project(&self, project: &Project) -> Result<(), Error> {
@@ -151,6 +185,7 @@ impl Db {
         let tx = self.0.transaction()?;
         tx.execute("DELETE FROM items WHERE thread = ?1", [id])?;
         tx.execute("DELETE FROM threads WHERE id = ?1", [id])?;
+        tx.execute("DELETE FROM kv WHERE key = 'applets/' || ?1", [id])?;
         tx.commit()?;
         Ok(())
     }

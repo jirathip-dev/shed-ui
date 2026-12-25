@@ -1,4 +1,6 @@
 mod body;
+mod dress;
+mod hold;
 mod input;
 mod keys;
 
@@ -14,6 +16,9 @@ use gpui::{
 use crate::edit::Edit;
 
 use body::{Body, index_at, spot};
+use dress::Hidden;
+pub use dress::{Change, Ink, Manner, Press, Touch};
+pub use hold::Hold;
 pub use keys::Copy;
 pub(crate) use keys::bind;
 use keys::{Cut, NewLine, Paste};
@@ -27,12 +32,20 @@ pub enum FieldEvent {
     Move(bool),
     Focused,
     Files,
+    Take,
 }
 
 struct Laid {
     lines: Vec<WrappedLine>,
+    hidden: Hidden,
     bounds: Bounds<Pixels>,
     line_height: Pixels,
+}
+
+impl Laid {
+    fn index_at(&self, position: Point<Pixels>) -> usize {
+        self.hidden.source(index_at(&self.lines, position, self.line_height))
+    }
 }
 
 /// A text field of one line or many.
@@ -46,12 +59,17 @@ pub struct Field {
     pub choosing: bool,
     /// The arrow keys go to the owner, which offers earlier texts.
     pub recalling: bool,
+    /// While it is empty, Tab and the right arrow take what the owner offers.
+    pub offering: bool,
     /// The text is shown as stars and cannot be copied.
     pub secret: bool,
     /// Tab types spaces.
     pub indents: bool,
+    pub hold: Hold,
     /// Pasted text of this many bytes goes to the owner, as pasted files do.
     pub long: usize,
+    manner: Option<Manner>,
+    touches: Vec<Touch>,
     max_height: Pixels,
     dragging: bool,
     laid: Option<Laid>,
@@ -76,9 +94,13 @@ impl Field {
             many: false,
             choosing: false,
             recalling: false,
+            offering: false,
             secret: false,
             indents: false,
+            hold: Hold::Free,
             long: usize::MAX,
+            manner: None,
+            touches: Vec::new(),
             max_height: px(200.),
             dragging: false,
             laid: None,
@@ -124,7 +146,31 @@ impl Field {
         cx.notify();
     }
 
+    /// Style the text and its keys by `manner`, or as plain text.
+    pub fn wear(&mut self, manner: Option<Manner>, cx: &mut Context<Self>) {
+        self.manner = manner;
+        self.dress();
+        cx.notify();
+    }
+
+    fn dress(&mut self) {
+        let dress = |m: Manner| (m.dress)(self.edit.text());
+        self.touches = self.manner.map_or_default(dress);
+    }
+
+    fn press(&mut self, press: Press, cx: &mut Context<Self>) -> bool {
+        let Some(manner) = self.manner else { return false };
+        let Some(change) = (manner.press)(self.edit.text(), &self.edit.selection(), press) else {
+            return false;
+        };
+        self.edit.replace(Some(change.range), &change.text);
+        self.edit.select(&change.select);
+        self.changed(cx);
+        true
+    }
+
     fn changed(&mut self, cx: &mut Context<Self>) {
+        self.dress();
         self.reveal = true;
         cx.emit(FieldEvent::Changed);
         cx.notify();
@@ -134,6 +180,10 @@ impl Field {
         self.edit.go(to, select);
         self.reveal = true;
         cx.notify();
+    }
+
+    fn takes(&self) -> bool {
+        self.offering && self.edit.text().is_empty()
     }
 
     fn step(&mut self, to: usize, forward: bool, cx: &mut Context<Self>) {
@@ -148,7 +198,7 @@ impl Field {
 
     fn spot(&self, index: usize) -> Option<Point<Pixels>> {
         let laid = self.laid.as_ref()?;
-        spot(&laid.lines, index, laid.line_height)
+        spot(&laid.lines, laid.hidden.shown(index), laid.line_height)
     }
 
     fn vertical(&mut self, down: bool, select: bool, cx: &mut Context<Self>) {
@@ -165,7 +215,7 @@ impl Field {
                 if y < px(0.) || y > laid.bounds.size.height {
                     edge
                 } else {
-                    index_at(&laid.lines, point(at.x, y), laid.line_height)
+                    laid.index_at(point(at.x, y))
                 }
             });
         self.go(to, select, cx);
@@ -174,7 +224,7 @@ impl Field {
     fn at_mouse(&self, position: Point<Pixels>) -> usize {
         self.laid.as_ref().map_or(0, |l| {
             let local = position - l.bounds.origin;
-            index_at(&l.lines, point(local.x, local.y.max(px(0.))), l.line_height)
+            l.index_at(point(local.x, local.y.max(px(0.))))
         })
     }
 
@@ -254,10 +304,46 @@ impl Field {
 
     fn new_line(&mut self, _: &NewLine, _: &mut Window, cx: &mut Context<Self>) {
         if self.many {
-            self.edit.replace(None, "\n");
-            self.changed(cx);
+            self.break_line(cx);
         } else {
             cx.emit(FieldEvent::Move(false));
+        }
+    }
+
+    /// Start a new line at the cursor.
+    pub fn break_line(&mut self, cx: &mut Context<Self>) {
+        if !self.press(Press::Line, cx) {
+            self.edit.replace(None, "\n");
+            self.changed(cx);
+        }
+    }
+
+    fn enter(&mut self, cx: &mut Context<Self>) {
+        if self.waits(Hold::Sent, cx) {
+            return;
+        }
+        if self.choosing || !self.press(Press::Enter, cx) {
+            cx.emit(FieldEvent::Submit);
+        }
+    }
+
+    fn tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.choosing {
+            cx.emit(FieldEvent::Submit);
+        } else if self.takes() {
+            cx.emit(FieldEvent::Take);
+        } else if self.press(Press::In, cx) {
+        } else if self.indents {
+            self.edit.replace(None, "    ");
+            self.changed(cx);
+        } else {
+            window.focus_next(cx);
+        }
+    }
+
+    fn tab_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.press(Press::Out, cx) {
+            window.focus_prev(cx);
         }
     }
 
@@ -268,7 +354,8 @@ impl Field {
 }
 
 impl Render for Field {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.is_last(window, cx);
         let root = div()
             .key_context("Field")
             .track_focus(&self.focus)

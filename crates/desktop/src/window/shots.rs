@@ -1,12 +1,13 @@
 use std::time::Duration;
 
 use gpui::{
-    Context, Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput,
-    ScrollDelta, ScrollEvent, Window, point, px, size,
+    Context, KeyUpEvent, Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    PlatformInput, ScrollDelta, ScrollEvent, Window, point, px, size,
 };
 use shed_ui_kit::{Appearance, Theme};
 
 use super::workspace::Workspace;
+use crate::base::apart::Apart;
 use crate::base::here::News;
 use crate::base::part::Asks;
 
@@ -14,29 +15,36 @@ fn number(word: Option<&str>) -> f32 {
     word.and_then(|w| w.parse().ok()).unwrap_or_default()
 }
 
-fn mouse(press: bool, mut words: std::str::SplitWhitespace<'_>, window: &mut Window, cx: &mut gpui::App) {
+fn mouse(verb: &str, mut words: std::str::SplitWhitespace<'_>, window: &mut Window, cx: &mut gpui::App) {
     let position = point(px(number(words.next())), px(number(words.next())));
     let button = MouseButton::Left;
     let click_count = words.next().and_then(|w| w.parse().ok()).unwrap_or(1);
-    let events = if press {
-        let down = MouseDownEvent {
-            button,
+    let modifiers = Modifiers {
+        shift: verb == "shift",
+        ..Modifiers::default()
+    };
+    let down = PlatformInput::MouseDown(MouseDownEvent {
+        button,
+        modifiers,
+        position,
+        click_count,
+        ..MouseDownEvent::default()
+    });
+    let up = PlatformInput::MouseUp(MouseUpEvent {
+        button,
+        modifiers,
+        position,
+        click_count,
+    });
+    let events = match verb {
+        "click" | "shift" => vec![down, up],
+        "press" => vec![down],
+        "let" => vec![up],
+        _ => vec![PlatformInput::MouseMove(MouseMoveEvent {
             position,
-            click_count,
-            ..MouseDownEvent::default()
-        };
-        let up = MouseUpEvent {
-            button,
-            position,
-            click_count,
-            ..MouseUpEvent::default()
-        };
-        vec![PlatformInput::MouseDown(down), PlatformInput::MouseUp(up)]
-    } else {
-        vec![PlatformInput::MouseMove(MouseMoveEvent {
-            position,
+            pressed_button: (verb == "pull").then_some(button),
             ..MouseMoveEvent::default()
-        })]
+        })],
     };
     for event in events {
         window.dispatch_event(event, cx);
@@ -59,6 +67,19 @@ fn write(text: &str, window: &mut Window, cx: &mut gpui::App) {
     }
 }
 
+fn play_alone(step: &'static str, cx: &mut gpui::App) {
+    let own = cx
+        .try_global::<Apart>()
+        .and_then(|apart| apart.alone.values().next().copied());
+    if let Some(own) = own {
+        own.update(cx, |_, window, cx| {
+            window.draw(cx).clear(cx);
+            play(step, window, cx);
+        })
+        .ok();
+    }
+}
+
 fn play(step: &'static str, window: &mut Window, cx: &mut gpui::App) {
     let (verb, rest) = step.split_once(' ').unwrap_or((step, ""));
     let mut words = rest.split_whitespace();
@@ -68,8 +89,13 @@ fn play(step: &'static str, window: &mut Window, cx: &mut gpui::App) {
                 window.dispatch_keystroke(key, cx);
             }
         }
+        "free" => {
+            if let Ok(keystroke) = Keystroke::parse(rest) {
+                window.dispatch_event(PlatformInput::KeyUp(KeyUpEvent { keystroke }), cx);
+            }
+        }
         "type" => write(rest, window, cx),
-        "click" | "move" => mouse(verb == "click", words, window, cx),
+        "click" | "shift" | "move" | "press" | "pull" | "let" => mouse(verb, words, window, cx),
         "scroll" => {
             let position = point(px(number(words.next())), px(number(words.next())));
             let delta = ScrollDelta::Pixels(point(px(0.), px(number(words.next()))));
@@ -85,6 +111,7 @@ fn play(step: &'static str, window: &mut Window, cx: &mut gpui::App) {
                 this.update(cx, |this, cx| this.go(rest, cx));
             }
         }
+        "own" => play_alone(rest, cx),
         "attach" => {
             if let Some(this) = window.root::<Workspace>().flatten() {
                 this.update(cx, |this, cx| this.spread(&News::Attach(vec![rest.into()]), window, cx));
@@ -101,7 +128,7 @@ fn play(step: &'static str, window: &mut Window, cx: &mut gpui::App) {
             } else {
                 Appearance::Dark
             };
-            Theme::apply(look, window.appearance(), cx);
+            Theme::apply(look, window.appearance(), false, cx);
         }
         "save" => match window.render_to_image().map(|image| image.save(rest)) {
             Ok(Ok(())) => {}
@@ -121,7 +148,11 @@ pub fn run(window: &Window, cx: &Context<Workspace>) {
         .spawn(cx, async move |cx| {
             let steps = script.leak().lines().map(str::trim).filter(|s| !s.is_empty());
             let steps = steps.flat_map(|s| {
-                let drawn: &[&'static str] = if ["save ", "click ", "move ", "scroll "].iter().any(|v| s.starts_with(v))
+                let drawn: &[&'static str] = if [
+                    "save ", "click ", "shift ", "move ", "scroll ", "press ", "pull ", "let ",
+                ]
+                .iter()
+                .any(|v| s.starts_with(v))
                 {
                     &["draw", "wait 250", "draw", "wait 50"]
                 } else {

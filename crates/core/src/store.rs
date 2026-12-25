@@ -96,17 +96,33 @@ impl Store {
         self.apply(event)
     }
 
+    fn grow(&mut self, thread: &str, item: u64, text: &str) {
+        let detail = self.details.get_mut(thread);
+        let found = detail.and_then(|d| d.items.iter_mut().rfind(|i| i.id == item));
+        if let Some(Item {
+            body: Body::Assistant { text: have },
+            ..
+        }) = found
+        {
+            have.push_str(text);
+        }
+    }
+
     /// Take one streamed event; true when the client must load everything again.
     pub fn apply(&mut self, event: Event) -> bool {
         match event {
             Event::Resync => return true,
-            Event::Project { project } => upsert(&mut self.snapshot.projects, project, |a, b| a.id == b.id),
+            Event::Agents { agents } => self.snapshot.agents = agents,
+            Event::Project { project } => {
+                upsert(&mut self.snapshot.projects, *project, |a, b| a.id == b.id);
+                crate::folders::line_up(&mut self.snapshot.projects);
+            }
             Event::ProjectRemoved { id } => self.snapshot.projects.retain(|p| p.id != id),
             Event::Thread { thread } => {
                 if let Some(detail) = self.details.get_mut(&thread.id) {
-                    detail.thread = thread.clone();
+                    detail.thread.clone_from(&thread);
                 }
-                upsert(&mut self.snapshot.threads, thread, |a, b| a.id == b.id);
+                upsert(&mut self.snapshot.threads, *thread, |a, b| a.id == b.id);
             }
             Event::ThreadRemoved { id } => {
                 self.snapshot.threads.retain(|t| t.id != id);
@@ -115,19 +131,7 @@ impl Store {
             Event::Item { thread, item } => {
                 self.change(&thread, |detail| place(&mut detail.items, item));
             }
-            Event::Delta { thread, item, text } => {
-                let found = self
-                    .details
-                    .get_mut(&thread)
-                    .and_then(|d| d.items.iter_mut().rfind(|i| i.id == item));
-                if let Some(Item {
-                    body: Body::Assistant { text: have },
-                    ..
-                }) = found
-                {
-                    have.push_str(&text);
-                }
-            }
+            Event::Delta { thread, item, text } => self.grow(&thread, item, &text),
             Event::Approval { thread, approval } => {
                 self.change(&thread, |detail| detail.approval = approval);
             }
@@ -155,6 +159,7 @@ impl Store {
             }
             Event::Defaults { defaults } => self.snapshot.defaults = defaults,
             Event::Job { job } => self.queue(job),
+            Event::Strains { strains } => self.snapshot.strains = strains,
         }
         false
     }
@@ -186,6 +191,14 @@ impl Store {
         self.jobs.push_front(job);
     }
 
+    /// The groups that still have something open, by name.
+    #[must_use]
+    pub fn groups(&self) -> Vec<String> {
+        let open = self.snapshot.threads.iter().filter(|t| !t.settled && !t.archived);
+        let names: std::collections::BTreeSet<&String> = open.filter_map(|t| t.group.as_ref()).collect();
+        names.into_iter().cloned().collect()
+    }
+
     fn waits(&self, thread: &str) -> bool {
         let asks = |t: &Thread| t.task && t.status == crate::Status::Approval && t.parent.as_deref() == Some(thread);
         self.snapshot.threads.iter().any(asks)
@@ -206,12 +219,7 @@ impl Store {
                 && (query.is_empty() || t.title.to_lowercase().contains(&query) || named || branch)
         };
         let mut all: Vec<&Thread> = self.snapshot.threads.iter().filter(hit).collect();
-        all.sort_by(|a, b| {
-            b.pinned
-                .cmp(&a.pinned)
-                .then(b.updated.cmp(&a.updated))
-                .then(a.id.cmp(&b.id))
-        });
+        crate::shelf::arrange(&mut all);
         let mut out = Sections::default();
         for thread in all {
             let mut thread = thread.clone();
@@ -221,7 +229,7 @@ impl Store {
             let held = thread.status == crate::Status::Approval;
             let list = if thread.snoozed.is_some() && !held {
                 &mut out.snoozed
-            } else if thread.status.busy() && !held {
+            } else if thread.status.busy() && !held && !thread.pinned && thread.group.is_none() {
                 &mut out.working
             } else if thread.settled && !held {
                 &mut out.settled

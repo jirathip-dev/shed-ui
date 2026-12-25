@@ -5,6 +5,22 @@ enum Follow: String, CaseIterable {
     case steer, queue
 }
 
+enum Calls: String, CaseIterable {
+    case all, failed, none, zen
+
+    static let key = "calls"
+    static var now: Noise { (UserDefaults.standard.string(forKey: key).flatMap(Self.init) ?? .all).noise }
+
+    private var noise: Noise {
+        switch self {
+        case .all: .all
+        case .failed: .failed
+        case .none: .quiet
+        case .zen: .zen
+        }
+    }
+}
+
 struct QueueView: View {
     let conversation: Conversation
     let attachments: Attachments
@@ -50,6 +66,39 @@ struct QueueView: View {
             model.drafts[id] = text + (draft.isEmpty ? "" : "\n\n\(draft)")
             attachments.restore(files.map { Attached(name: uploadName(upload: $0), picture: nil, upload: $0) })
         }
+    }
+}
+
+struct LetterRow: View {
+    let letter: Waiting
+    @Environment(Model.self) private var model
+
+    private var text: String {
+        let text = letter.text ?? ""
+        return text.isEmpty ? letter.files.joined(separator: ", ") : text
+    }
+
+    var body: some View {
+        HStack {
+            Image(systemName: letter.refused == nil ? "wifi.slash" : "exclamationmark.triangle")
+                .foregroundStyle(letter.refused == nil ? Tone.faint : Tone.bad)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(text).lineLimit(2)
+                Text(letter.refused ?? "Goes out when your computer can be reached")
+                    .font(.caption)
+                    .foregroundStyle(letter.refused == nil ? Tone.muted : Tone.bad)
+            }
+            Spacer()
+            Menu("Kept message", systemImage: "ellipsis") {
+                Button("Copy", systemImage: "doc.on.doc") { UIPasteboard.general.string = letter.text }
+                Button("Remove", systemImage: "xmark", role: .destructive) { model.takeBack(letter) }
+            }
+            .labelStyle(Reachable())
+            .padding(-10)
+        }
+        .font(.footnote)
+        .padding(10)
+        .background(Tone.message, in: .rect(cornerRadius: 12))
     }
 }
 

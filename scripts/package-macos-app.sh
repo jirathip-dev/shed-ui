@@ -16,9 +16,12 @@ cargo build --release -p shed-ui-desktop -p shed-ui-service --bins
 app="$out/shed-ui.app"
 rm -rf "${app:?}"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
-swift build --package-path "$root/apple/Voice" -c release --product shed-ui-voice
-voice="$(swift build --package-path "$root/apple/Voice" -c release --show-bin-path)/shed-ui-voice"
-cp "$target_dir/release/shed-ui" "$target_dir/release/shed-ui-service" "$voice" "$app/Contents/MacOS/"
+cp "$target_dir/release/shed-ui" "$target_dir/release/shed-ui-service" "$app/Contents/MacOS/"
+for helper in Voice/shed-ui-voice Snap/shed-ui-snap Jar/shed-ui-jar; do
+    package="$root/apple/${helper%/*}"
+    swift build --package-path "$package" -c release --product "${helper#*/}"
+    cp "$(swift build --package-path "$package" -c release --show-bin-path)/${helper#*/}" "$app/Contents/MacOS/"
+done
 
 icons="$(mktemp -d)/shed-ui.iconset"
 mkdir -p "$icons"
@@ -56,7 +59,9 @@ EOF
 plutil -lint -s "$app/Contents/Info.plist"
 identity="${CODESIGN_IDENTITY:--}"
 rights="$root/apple/macos.entitlements"
-codesign --force --options runtime --sign "$identity" "$app/Contents/MacOS/shed-ui-service"
+for part in shed-ui-service shed-ui-snap shed-ui-jar; do
+    codesign --force --options runtime --sign "$identity" "$app/Contents/MacOS/$part"
+done
 codesign --force --options runtime --entitlements "$rights" --sign "$identity" "$app/Contents/MacOS/shed-ui-voice"
 codesign --force --options runtime --entitlements "$rights" --sign "$identity" "$app"
 codesign --verify --strict "$app"

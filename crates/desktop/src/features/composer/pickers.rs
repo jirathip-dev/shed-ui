@@ -15,7 +15,7 @@ fn model_name(models: &[Named], id: Option<&String>) -> String {
 }
 
 impl Composer {
-    fn picker(
+    pub(super) fn picker(
         &self,
         id: &'static str,
         glyph: Option<Icon>,
@@ -61,7 +61,7 @@ impl Composer {
         if self.here.read(cx).open.is_some() {
             return None;
         }
-        let label = self.project(cx).map_or_else(|| "Project".to_owned(), |p| p.name);
+        let label = self.project(cx).map_or_else(|| "No project".to_owned(), |p| p.name);
         Some(self.picker(
             "pick-project",
             Some(Icon::Folder),
@@ -87,20 +87,17 @@ impl Composer {
         )
     }
 
-    fn where_picker(&self, cx: &Context<Self>) -> Option<AnyElement> {
+    pub(super) fn where_picker(&self, cx: &Context<Self>) -> Option<AnyElement> {
         if self.here.read(cx).open.is_some() || self.branches.is_empty() {
             return None;
         }
-        let label = match (self.here.read(cx).choice.worktree, &self.base) {
+        let tree = self.here.read(cx).choice.worktree || !self.also.is_empty();
+        let label = match (tree, &self.base) {
             (false, _) => "Current checkout".to_owned(),
             (true, None) => "New worktree".to_owned(),
             (true, Some(b)) => format!("Worktree from {b}"),
         };
-        let glyph = if self.here.read(cx).choice.worktree {
-            Icon::Tree
-        } else {
-            Icon::Branch
-        };
+        let glyph = if tree { Icon::Tree } else { Icon::Branch };
         Some(self.picker("pick-where", Some(glyph), label, "where", |cx| self.where_menu(cx), cx))
     }
 
@@ -130,7 +127,11 @@ impl Composer {
         let label = if agent.is_empty() {
             "No agent installed".into()
         } else {
-            format!("{name} · {}", model_name(&known.models, model))
+            let more = match (thread, self.also.len()) {
+                (None, n) if n > 0 => format!(" +{n}"),
+                _ => String::new(),
+            };
+            format!("{name} · {}{more}", model_name(&known.models, model))
         };
         let mut out = Vec::new();
         out.extend(self.project_picker(cx));
@@ -151,15 +152,13 @@ impl Composer {
             out.push(self.picker("pick-effort", None, label, "effort", menu, cx));
         }
         out.push(self.access_picker(access, cx));
-        if let Some(open) = self.here.read(cx).open.as_ref().filter(|o| o.modes.len() > 1) {
-            let label = open
-                .modes
-                .iter()
-                .find(|m| Some(&m.id) == open.mode.as_ref())
-                .map_or("Mode".into(), |m| m.name.clone());
+        let (offered, picked) = self.offered(cx);
+        if offered.len() > 1 {
+            let now = offered.iter().find(|m| Some(&m.id) == picked.as_ref());
+            let label = now.map_or("Mode".into(), |m| m.name.clone());
             out.push(self.picker("pick-mode", None, label, "mode", |cx| self.mode_menu(cx), cx));
         }
-        out.extend(self.where_picker(cx));
+        out.extend(self.places(cx));
         out
     }
 }

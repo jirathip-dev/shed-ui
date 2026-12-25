@@ -8,14 +8,19 @@ struct ThreadView: View {
     @State private var panel: Panel?
     @State private var renaming: Thread?
     @State private var deleting: Thread?
+    @State private var grouping: Thread?
+    @State private var napping: Thread?
     @State private var attachments = Attachments()
     @State private var browser = Browser()
     @State private var reader = Reader()
     @State private var side: Side?
+    @State private var linking = false
+    @State private var asked: Asked?
 
     enum Panel: Hashable, Identifiable {
-        case changes, files, terminal, browser
+        case changes, files, terminal, browser, glass
         case pull(String)
+        case file(Aimed)
         var id: Self { self }
     }
 
@@ -31,7 +36,7 @@ struct ThreadView: View {
                 }
             }
             .task(id: model.link == .online) {
-                if model.link == .online { await model.open(id) }
+                await model.open(id)
             }
             .onChange(of: conversation?.thread.unread) {
                 if conversation?.thread.unread == true { model.tell(.thread(.seen(thread: id))) }
@@ -41,9 +46,15 @@ struct ThreadView: View {
                 if there == false { gone() }
             }
             .onDisappear { if model.current == id, panel == nil { model.leave() } }
+            .onChange(of: model.aimed) { _, aimed in
+                guard let aimed else { return }
+                (model.aimed, panel) = (nil, .file(aimed))
+            }
             .environment(reader)
             .onDisappear { if panel == nil { reader.stop() } }
-            .modifier(ThreadDialogs(renaming: $renaming, deleting: $deleting))
+            .modifier(ThreadDialogs(renaming: $renaming, deleting: $deleting, grouping: $grouping, napping: $napping))
+            .modifier(LinkDialog(thread: id, shown: $linking))
+            .sheet(item: $asked) { AskView(asked: $0) { _ in Task { await model.refreshGit() } } }
             .sheet(item: $side) { SideForm(side: $0) }
             .sheet(item: $panel) { panel in
                 Group {
@@ -52,6 +63,8 @@ struct ThreadView: View {
                     case .files: FilesView(thread: id)
                     case .terminal: TerminalView(thread: id)
                     case .browser: BrowserView(thread: id, browser: browser, attachments: attachments)
+                    case .glass: GlassView(thread: id) { self.panel = .pull($0) }
+                    case let .file(aimed): FilesView(thread: id, aimed: aimed)
                     case let .pull(place): PullSheet(place: place) { self.panel = nil }
                     }
                 }
@@ -66,9 +79,15 @@ struct ThreadView: View {
 
     private var more: some View {
         Menu("More", systemImage: "ellipsis") {
-            Button("Changes", systemImage: "plus.forwardslash.minus") { panel = .changes }
+            if model.git?.repo != false {
+                Button("Changes", systemImage: "plus.forwardslash.minus") { panel = .changes }
+            }
             Button("Files", systemImage: "folder") { panel = .files }
             Button("Browser", systemImage: "globe") { panel = .browser }
+            if conversation?.thread.glass != nil {
+                Button("Live screen", systemImage: "eye") { panel = .glass }
+            }
+            Button("Simulators and phones", systemImage: "iphone") { panel = .pull("phones/\(id)") }
             Button("New side chat", systemImage: "bubble.left") { side = Side(thread: id) }
             Menu("Session", systemImage: "arrow.triangle.branch") {
                 Button("Fork this thread") { Task { await model.fork(id, at: nil) } }
@@ -76,21 +95,20 @@ struct ThreadView: View {
                 Button("Restart the agent") { model.tell(.thread(.restart(thread: id))) }
             }
             if let thread = conversation?.thread {
-                if let place = pullPlace(thread) {
+                if let place = pullPlace(thread: thread, git: model.git) {
                     Button("Pull request", systemImage: "arrow.triangle.pull") { panel = .pull(place) }
                 }
                 if let link = safeLink(thread.pullRequest) {
                     SwiftUI.Link(destination: link) { Label("Open on the web", systemImage: "arrow.up.right") }
                 }
+                LinkedMenu(thread: thread) { linking = true }
+                if let git = model.git, git.repo, git.remote == nil, git.at == nil, let project = thread.project {
+                    Button("Publish repository", systemImage: "arrow.up.circle") { publish(project) }
+                }
                 Divider()
-                ThreadMenu(thread: thread, rename: { renaming = thread }, delete: { deleting = thread })
+                ThreadMenu(thread: thread, rename: { renaming = thread }, delete: { deleting = thread }, group: { grouping = thread }, nap: { napping = thread }, open: { panel = .pull($0) })
             }
         }
-    }
-
-    private func pullPlace(_ thread: Thread) -> String? {
-        guard let project = thread.project, let number = thread.pullRequest?.split(separator: "/").last else { return nil }
-        return "pull/\(project)/\(number)"
     }
 
     private var heading: some View {
@@ -107,15 +125,27 @@ struct ThreadView: View {
 
     @ViewBuilder private var content: some View {
         if let conversation {
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 14) {
-                    ForEach(conversation.rows, id: \.key) { row in
-                        RowView(row: row, cwd: conversation.thread.cwd) { model.toggle($0) }.equatable()
+            ScrollViewReader { place in
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 14) {
+                        ForEach(conversation.rows, id: \.key) { row in
+                            RowView(row: row, cwd: conversation.thread.cwd) { model.toggle($0) }.equatable()
+                        }
+                    }
+                    .padding(16)
+                    .frame(maxWidth: 752)
+                    .frame(maxWidth: .infinity)
+                }
+                .modifier(GoAlong(reader: reader, place: place))
+                .onChange(of: model.goal, initial: true) { _, goal in
+                    guard let goal else { return }
+                    model.goal = nil
+                    Task {
+                        guard let key = model.find(goal) else { return }
+                        try? await Task.sleep(for: .milliseconds(200))
+                        withAnimation { place.scrollTo(key, anchor: .top) }
                     }
                 }
-                .padding(16)
-                .frame(maxWidth: 752)
-                .frame(maxWidth: .infinity)
             }
             .defaultScrollAnchor(.bottom)
             .defaultScrollAnchor(.bottom, for: .sizeChanges)
@@ -125,13 +155,20 @@ struct ThreadView: View {
                     if model.link != .online { LinkRow().font(.footnote) }
                     working(conversation.thread)
                     if let why = conversation.thread.error { FailureCard(text: why) }
+                    if let limit = conversation.thread.limit { LimitCard(thread: conversation.thread, limit: limit) }
+                    ForEach(model.waiting.filter { $0.thread == id && $0.text != nil }, id: \.id) { LetterRow(letter: $0) }
                     QueueView(conversation: conversation, attachments: attachments)
-                    if let approval = conversation.approval { ApprovalCard(thread: id, approval: approval) }
+                    if let approval = conversation.approval { ApprovalCard(thread: id, approval: approval) { panel = .pull($0) } }
                     if let git = model.git, git.repo { gitRow(git, conversation.thread) }
                     pullRow(conversation.thread)
                     SideChats(thread: conversation.thread)
+                    if let name = conversation.thread.glass { GlassCard(name: name) { panel = .glass } }
                     if reader.item != nil { ReaderBar(reader: reader) }
-                    ComposerView(conversation: conversation, attachments: attachments) { side = Side(thread: id, text: $0) }
+                    if let moved = conversation.thread.moved {
+                        MovedCard(moved: moved) { panel = .pull(moved.place) } more: { panel = .pull("move/\(id)") }
+                    } else {
+                        ComposerView(conversation: conversation, attachments: attachments) { side = Side(thread: id, text: $0) }
+                    }
                 }
                 .padding(.horizontal, 12)
                 .padding(.bottom, 8)
@@ -139,6 +176,8 @@ struct ThreadView: View {
                 .frame(maxWidth: .infinity)
                 .background(Tone.bg.opacity(0.94))
             }
+        } else if model.link == .offline {
+            ContentUnavailableView("This thread is not kept on this device", systemImage: "wifi.slash")
         } else {
             ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
         }
@@ -164,7 +203,25 @@ struct ThreadView: View {
     }
 
     @ViewBuilder private func pullRow(_ thread: Thread) -> some View {
-        if let place = pullPlace(thread), let number = place.split(separator: "/").last {
+        if let place = pullPlace(thread: thread, git: model.git), let number = place.split(separator: "/").last {
+            HStack(spacing: 8) {
+                pullButton(thread, place, String(number))
+                if thread.pullState ?? "open" == "open", thread.parent == nil { watchButton(thread) }
+            }
+        }
+    }
+
+    private func watchButton(_ thread: Thread) -> some View {
+        Button(thread.watched ? "Stop watching" : "Watch", systemImage: thread.watched ? "eye.fill" : "eye") {
+            model.tell(.git(.watch(thread: thread.id, on: !thread.watched)))
+        }
+        .labelStyle(Reachable())
+        .padding(-10)
+        .foregroundStyle(thread.watched ? Tone.primary : Tone.muted)
+        .accessibilityHint("The agent hears of checks, comments and conflicts")
+    }
+
+    private func pullButton(_ thread: Thread, _ place: String, _ number: String) -> some View {
             Button { panel = .pull(place) } label: {
                 HStack(spacing: 8) {
                     Image(systemName: "arrow.triangle.pull").foregroundStyle(pullColor(thread.pullState ?? "open"))
@@ -179,6 +236,12 @@ struct ThreadView: View {
                 .contentShape(.rect)
             }
             .buttonStyle(.plain)
+    }
+
+    private func publish(_ project: String) {
+        Task {
+            guard case let .page(page)? = await model.ask(.page(.show(place: "project/\(project)"))) else { return }
+            asked = page.actions.first { $0.act == "project.publish" }.map { Asked(action: $0) }
         }
     }
 
@@ -190,8 +253,8 @@ struct ThreadView: View {
                     Text(git.files.isEmpty ? "Push & PR" : git.files.count == 1 ? "1 changed file" : "\(git.files.count) changed files")
                     Spacer()
                     if !git.files.isEmpty {
-                        Text("+\(git.additions)").foregroundStyle(Tone.ok)
-                        Text("-\(git.deletions)").foregroundStyle(Tone.bad)
+                        Text("+\(git.additions)").foregroundStyle(Tone.plus)
+                        Text("-\(git.deletions)").foregroundStyle(Tone.minus)
                     }
                     Image(systemName: "chevron.right").imageScale(.small)
                 }
@@ -235,7 +298,9 @@ struct FailureCard: View {
 struct ApprovalCard: View {
     let thread: String
     let approval: Approval
+    let look: (String) -> Void
     @Environment(Model.self) private var model
+    @Environment(\.openURL) private var openURL
     @State private var sent = false
     @State private var asking: Asked?
 
@@ -272,17 +337,29 @@ struct ApprovalCard: View {
         .background(Tone.card, in: .rect(cornerRadius: 16))
         .overlay { RoundedRectangle(cornerRadius: 16).stroke(Tone.warn.opacity(0.45)) }
         .onChange(of: approval.id) { (sent, asking) = (false, nil) }
-        .sheet(item: $asking) { form in AskView(asked: form) { model.notice = $0.text } }
+        .sheet(item: $asking) { form in
+            AskView(asked: form) { outcome in
+                if let link = safeLink(outcome.link) { openURL(link) }
+                if let next = outcome.ask {
+                    asking = Asked(action: next, note: outcome.text)
+                } else {
+                    model.notice = outcome.text
+                }
+            }
+        }
     }
 
     private func answer(_ choice: String) {
         sent = true
         Task {
             let reply = await model.ask(.thread(.answer(thread: thread, approval: approval.id, choice: choice)))
-            if case let .outcome(outcome)? = reply, let form = outcome.ask {
-                asking = Asked(action: form, note: outcome.text)
+            var stays = reply == nil
+            if case let .outcome(outcome)? = reply {
+                if let form = outcome.ask { asking = Asked(action: form, note: outcome.text) }
+                if let place = outcome.place { look(place) }
+                stays = asking != nil || outcome.place != nil
             }
-            sent = reply != nil && asking == nil
+            sent = !stays
         }
     }
 }

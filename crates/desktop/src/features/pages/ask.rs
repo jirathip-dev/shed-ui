@@ -6,7 +6,7 @@ use shed_ui_kit::{Field, FieldEvent, Icon, Kind, Theme, button, icon, item, segm
 
 use super::Pages;
 use crate::base::here::{Here, Wish};
-use crate::base::look::{boxed, cancel, feet, titled};
+use crate::base::look::{boxed, cancel, feet, spoken, titled};
 use crate::base::part::{Asks, cover};
 use crate::base::text::plain;
 
@@ -158,7 +158,7 @@ impl Ask {
             .into_any_element()
     }
 
-    fn fill_view(at: usize, input: &Input, fill: &Fill, cx: &Context<Self>) -> Div {
+    fn fill_view(&self, at: usize, input: &Input, fill: &Fill, cx: &Context<Self>) -> Div {
         let t = Theme::of(cx);
         let hint = Some(input.hint.clone()).filter(|h| !h.is_empty());
         let label = div().font_weight(FontWeight::MEDIUM).child(input.label.clone());
@@ -181,12 +181,18 @@ impl Ask {
                             .on_click(cx.listener(move |this, _, _, cx| this.set_fill(at, Fill::Switch(!on), cx))),
                     )
             }
-            Fill::Text(field) => div()
-                .flex()
-                .flex_col()
-                .gap(px(5.))
-                .child(label)
-                .child(boxed(field, cx).when(input.kind == InputKind::Text, |s| s.min_h(px(84.)))),
+            Fill::Text(field) => {
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(5.))
+                    .child(label)
+                    .child(if input.kind == InputKind::Text {
+                        spoken(field, &self.here, cx).min_h(px(84.))
+                    } else {
+                        boxed(field, cx)
+                    })
+            }
             Fill::Choice(now) => div()
                 .flex()
                 .flex_col()
@@ -208,8 +214,10 @@ impl Render for Ask {
             Kind::Primary
         };
         let fills = self.action.inputs.iter().zip(&self.fills).enumerate();
+        let filled = self.answers(cx);
         let fills: Vec<Div> = fills
-            .map(|(i, (input, fill))| Self::fill_view(i, input, fill, cx))
+            .filter(|(_, (input, _))| input.asked(&filled))
+            .map(|(i, (input, fill))| self.fill_view(i, input, fill, cx))
             .collect();
         let body = div()
             .id("ask")

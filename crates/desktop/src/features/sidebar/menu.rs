@@ -1,95 +1,292 @@
 use gpui::prelude::*;
-use gpui::{ClipboardItem, Context, div, px};
-use shed_ui_core::{Thread, ThreadCall};
+use gpui::{ClickEvent, ClipboardItem, Context, Div, Stateful, div, px};
+use shed_ui_core::{Command, ProjectCall, ShelfCall, Thread, ThreadCall};
 use shed_ui_kit::{Icon, item, menu, rule};
 
 use super::Sidebar;
-use super::dialogs::{Delete, Rename};
+use super::dialogs::{Delete, Group};
+use super::nap::Nap;
+use super::relocate::Relocate;
+use crate::base::apart::own_window;
+use crate::base::here::{View, Wish};
+use crate::base::naming::{Naming, Words};
 use crate::base::part::Asks;
 use crate::base::text::now;
 
+const SNOOZES: [(&str, &str, u64); 3] = [
+    ("snooze-hour", "Snooze for an hour", 1),
+    ("snooze-day", "Snooze for a day", 24),
+    ("snooze-week", "Snooze for a week", 168),
+];
+
 impl Sidebar {
-    fn snooze_items(thread: &Thread, cx: &Context<Self>) -> Vec<gpui::Stateful<gpui::Div>> {
-        let choices: &[(&'static str, &'static str, u64)] = if thread.snoozed.is_some() {
-            &[("wake", "Wake now", 0)]
+    pub(super) fn press(&mut self, id: &str, event: &ClickEvent, cx: &mut Context<Self>) {
+        let keys = event.modifiers();
+        if keys.platform {
+            if !self.picked.remove(id) {
+                self.picked.insert(id.to_owned());
+            }
+        } else if keys.shift {
+            let here = self.here.read(cx);
+            let all = self.in_order(cx);
+            let place = |id: Option<&str>| all.iter().position(|x| Some(x.id.as_str()) == id);
+            if let (Some(a), Some(b)) = (place(here.thread_id()), place(Some(id))) {
+                let range = all.get(a.min(b)..=a.max(b)).unwrap_or_default();
+                self.picked = range.iter().map(|x| x.id.clone()).collect();
+            }
         } else {
-            &[
-                ("snooze-hour", "Snooze for an hour", 1),
-                ("snooze-day", "Snooze for a day", 24),
-                ("snooze-week", "Snooze for a week", 168),
-            ]
-        };
-        let row = |&(key, name, hours): &(&'static str, &'static str, u64)| {
-            let thread = thread.id.clone();
-            item(key, Some(Icon::Moon), name, false, cx).on_click(cx.listener(move |this, _, window, cx| {
-                cx.stop_propagation();
-                this.no_menu(cx);
-                let (thread, until) = (thread.clone(), (hours > 0).then(|| now() + hours * 3_600));
-                this.tell(ThreadCall::Snooze { thread, until }, window, cx);
-            }))
-        };
-        choices.iter().map(row).collect()
+            self.picked.clear();
+            self.show(View::Thread(id.to_owned()), cx);
+        }
+        cx.notify();
     }
 
-    pub(super) fn thread_menu(thread: &Thread, cx: &Context<Self>) -> gpui::Div {
-        let act = |command: ThreadCall| {
-            cx.listener(move |this: &mut Self, _: &gpui::ClickEvent, window, cx| {
+    pub(super) fn chosen(&self, thread: &Thread, cx: &Context<Self>) -> Vec<Thread> {
+        if !self.picked.contains(&thread.id) {
+            return vec![thread.clone()];
+        }
+        let s = &self.here.read(cx).sections;
+        let all = s.open.iter().chain(&s.working).chain(&s.settled).chain(&s.snoozed);
+        all.filter(|t| self.picked.contains(&t.id)).cloned().collect()
+    }
+
+    pub(super) fn mover(
+        key: &'static str,
+        glyph: Icon,
+        name: &'static str,
+        said: &'static str,
+        threads: &[Thread],
+        call: impl Fn(String) -> ThreadCall + 'static,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let threads = threads.to_vec();
+        item(key, Some(glyph), name, false, cx).on_click(cx.listener(move |this, _, window, cx| {
+            cx.stop_propagation();
+            this.no_menu(cx);
+            let calls: Vec<Command> = threads.iter().map(|t| call(t.id.clone()).into()).collect();
+            this.shelve(&threads, said, calls, window, cx);
+        }))
+    }
+
+    fn snooze_items(threads: &[Thread], cx: &Context<Self>) -> Vec<Stateful<Div>> {
+        if threads.iter().all(|t| t.snoozed.is_some()) {
+            let wake = |thread| ThreadCall::Snooze { thread, until: None };
+            return vec![Self::mover("wake", Icon::Moon, "Wake now", "", threads, wake, cx)];
+        }
+        let row = |(key, name, hours): (&'static str, &'static str, u64)| {
+            let call = move |thread| ThreadCall::Snooze {
+                thread,
+                until: Some(now() + hours * 3_600),
+            };
+            Self::mover(key, Icon::Moon, name, "Snoozed", threads, call, cx)
+        };
+        let all: Vec<String> = threads.iter().map(|t| t.id.clone()).collect();
+        let until = item("snooze-until", Some(Icon::Moon), "Snooze until…", false, cx);
+        let until = until.on_click(cx.listener(move |this, _, window, cx| {
+            cx.stop_propagation();
+            this.no_menu(cx);
+            this.picked.clear();
+            Nap::cover(&this.here, all.clone(), window, cx);
+        }));
+        SNOOZES.into_iter().map(row).chain([until]).collect()
+    }
+
+    fn unread(threads: &[Thread], cx: &Context<Self>) -> Stateful<Div> {
+        let all: Vec<String> = threads.iter().map(|t| t.id.clone()).collect();
+        item("unread", Some(Icon::Bell), "Mark as unread", false, cx).on_click(cx.listener(
+            move |this, _, window, cx| {
                 cx.stop_propagation();
                 this.no_menu(cx);
-                this.tell(command.clone(), window, cx);
-            })
-        };
-        let (named, doomed) = (thread.clone(), thread.clone());
-        let rename = cx.listener(move |this: &mut Self, _: &gpui::ClickEvent, window, cx| {
+                this.picked.clear();
+                if this
+                    .here
+                    .read(cx)
+                    .thread_id()
+                    .is_some_and(|id| all.iter().any(|t| t == id))
+                {
+                    this.show(View::Draft(None), cx);
+                }
+                for thread in all.clone() {
+                    this.tell(ThreadCall::Unread { thread }, window, cx);
+                }
+            },
+        ))
+    }
+
+    fn group_items(threads: &[Thread], cx: &Context<Self>) -> Vec<Stateful<Div>> {
+        let grouped = threads.iter().any(|t| t.group.is_some());
+        let name = if grouped { "Move to group…" } else { "Add to group…" };
+        let ids: Vec<String> = threads.iter().map(|t| t.id.clone()).collect();
+        let all = ids.clone();
+        let join =
+            item("group", Some(Icon::Folder), name, false, cx).on_click(cx.listener(move |this, _, window, cx| {
+                cx.stop_propagation();
+                this.no_menu(cx);
+                this.picked.clear();
+                Group::cover(&this.here, all.clone(), window, cx);
+            }));
+        let leave = item("ungroup", Some(Icon::Close), "Remove from group", false, cx);
+        let leave = leave.on_click(cx.listener(move |this, _, window, cx| {
             cx.stop_propagation();
             this.no_menu(cx);
-            Rename::cover(&this.here, &named, window, cx);
-        });
-        let delete = cx.listener(move |this: &mut Self, _: &gpui::ClickEvent, _, cx| {
+            let (threads, group) = (ids.clone(), None);
+            this.tell(ShelfCall::Join { threads, group }, window, cx);
+        }));
+        let mut out = vec![join];
+        if grouped {
+            out.push(leave);
+        }
+        out
+    }
+
+    fn home_items(thread: &Thread, cx: &Context<Self>) -> Vec<Stateful<Div>> {
+        let (moved, path) = (thread.clone(), thread.cwd.clone());
+        let relocate = item("relocate", Some(Icon::Right), "Move to project…", false, cx);
+        let relocate = relocate.on_click(cx.listener(move |this, _, _, cx| {
             cx.stop_propagation();
             this.no_menu(cx);
-            Delete::cover(&this.here, doomed.clone(), cx);
+            Relocate::cover(&this.here, moved.clone(), cx);
+        }));
+        let adopt = item("adopt", Some(Icon::Folder), "Turn into project", false, cx);
+        let adopt = adopt.on_click(cx.listener(move |this, _, window, cx| {
+            cx.stop_propagation();
+            this.no_menu(cx);
+            this.tell(ProjectCall::Add { path: path.clone() }, window, cx);
+        }));
+        let mut out = Vec::new();
+        if !thread.status.busy() {
+            out.push(relocate);
+        }
+        if thread.project.is_none() && !thread.worktree {
+            out.push(adopt);
+        }
+        out
+    }
+
+    fn retitle(thread: &Thread, cx: &Context<Self>) -> Stateful<Div> {
+        let thread = thread.id.clone();
+        item("retitle", Some(Icon::Spark), "Write a new title", false, cx).on_click(cx.listener(
+            move |this, _, window, cx| {
+                cx.stop_propagation();
+                this.no_menu(cx);
+                this.notice("Writing a new title", false, cx);
+                this.tell(ThreadCall::Retitle { thread: thread.clone() }, window, cx);
+            },
+        ))
+    }
+
+    fn own_items(thread: &Thread, cx: &Context<Self>) -> Vec<Stateful<Div>> {
+        let (named, link) = (thread.clone(), thread.link());
+        let rename = cx.listener(move |this: &mut Self, _: &ClickEvent, window, cx| {
+            cx.stop_propagation();
+            this.no_menu(cx);
+            let thread = named.id.clone();
+            let call = move |title| {
+                let thread = thread.clone();
+                ThreadCall::Rename { thread, title }.into()
+            };
+            Naming::cover(
+                &this.here,
+                Words::rename("Rename thread"),
+                &named.title,
+                call,
+                window,
+                cx,
+            );
         });
-        let link = thread.link();
-        let copy = cx.listener(move |this: &mut Self, _: &gpui::ClickEvent, _, cx| {
+        let copy = cx.listener(move |this: &mut Self, _: &ClickEvent, _, cx| {
             cx.stop_propagation();
             this.no_menu(cx);
             cx.write_to_clipboard(ClipboardItem::new_string(link.clone()));
         });
         let id = thread.id.clone();
-        let (pin, settle) = (!thread.pinned, !thread.settled);
-        menu(200., cx)
-            .child(
-                item("pin", Some(Icon::Pin), if pin { "Pin" } else { "Unpin" }, false, cx).on_click(act(
-                    ThreadCall::Pin {
-                        thread: id.clone(),
-                        pinned: pin,
-                    },
-                )),
-            )
-            .child(
-                item(
-                    "settle",
-                    Some(Icon::Check),
-                    if settle { "Settle" } else { "Bring back" },
-                    false,
-                    cx,
-                )
-                .on_click(act(ThreadCall::Settle {
-                    thread: id.clone(),
-                    settled: settle,
-                })),
-            )
-            .children(Self::snooze_items(thread, cx))
-            .child(
-                item("archive", Some(Icon::Archive), "Archive", false, cx).on_click(act(ThreadCall::Archive {
-                    thread: id,
-                    archived: true,
-                })),
-            )
-            .child(item("rename", Some(Icon::Edit), "Rename…", false, cx).on_click(rename))
-            .child(item("link", Some(Icon::Copy), "Copy link", false, cx).on_click(copy))
-            .child(div().py(px(4.)).child(rule(cx)))
-            .child(item("delete", Some(Icon::Trash), "Delete…", false, cx).on_click(delete))
+        let apart = if own_window(&id, cx).is_some() {
+            "Bring back here"
+        } else {
+            "Open in its own window"
+        };
+        let apart =
+            item("own-window", Some(Icon::Window), apart, false, cx).on_click(cx.listener(move |this, _, _, cx| {
+                cx.stop_propagation();
+                this.no_menu(cx);
+                this.wish(Wish::Apart(id.clone()), cx);
+            }));
+        let page = |key, glyph, name, place: String| {
+            item(key, Some(glyph), name, false, cx).on_click(cx.listener(move |this, _, _, cx| {
+                cx.stop_propagation();
+                this.no_menu(cx);
+                this.go(place.clone(), cx);
+            }))
+        };
+        vec![
+            apart,
+            page(
+                "share",
+                Icon::Person,
+                "Share with a guest…",
+                format!("guest/{}", thread.id),
+            ),
+            page(
+                "elsewhere",
+                Icon::Machine,
+                "Continue on another computer…",
+                format!("move/{}", thread.id),
+            ),
+            item("rename", Some(Icon::Edit), "Rename…", false, cx).on_click(rename),
+            Self::retitle(thread, cx),
+            item("link", Some(Icon::Copy), "Copy link", false, cx).on_click(copy),
+        ]
+    }
+
+    pub(super) fn thread_menu(&self, thread: &Thread, cx: &Context<Self>) -> Div {
+        let threads = self.chosen(thread, cx);
+        let one = threads.len() == 1;
+        let (pinned, settled) = (!thread.pinned, !thread.settled);
+        let pin = move |thread| ThreadCall::Pin { thread, pinned };
+        let settle = move |thread| ThreadCall::Settle { thread, settled };
+        let archive = |thread| ThreadCall::Archive { thread, archived: true };
+        let (pin_name, pin_said) = if pinned { ("Pin", "") } else { ("Unpin", "Unpinned") };
+        let (settle_name, settle_said) = if settled {
+            ("Settle", "Settled")
+        } else {
+            ("Bring back", "")
+        };
+        let doomed = thread.clone();
+        let delete = cx.listener(move |this: &mut Self, _: &ClickEvent, _, cx| {
+            cx.stop_propagation();
+            this.no_menu(cx);
+            Delete::cover(&this.here, doomed.clone(), cx);
+        });
+        menu(230., cx)
+            .child(Self::mover("pin", Icon::Pin, pin_name, pin_said, &threads, pin, cx))
+            .child(Self::mover(
+                "settle",
+                Icon::Check,
+                settle_name,
+                settle_said,
+                &threads,
+                settle,
+                cx,
+            ))
+            .when(threads.iter().any(|t| !t.unread && !t.settled), |s| {
+                s.child(Self::unread(&threads, cx))
+            })
+            .children(Self::snooze_items(&threads, cx))
+            .child(Self::mover(
+                "archive",
+                Icon::Archive,
+                "Archive",
+                "Archived",
+                &threads,
+                archive,
+                cx,
+            ))
+            .children(Self::group_items(&threads, cx))
+            .when(one, |s| {
+                s.children(Self::home_items(thread, cx))
+                    .children(Self::own_items(thread, cx))
+                    .child(div().py(px(4.)).child(rule(cx)))
+                    .child(item("delete", Some(Icon::Trash), "Delete…", false, cx).on_click(delete))
+            })
     }
 }

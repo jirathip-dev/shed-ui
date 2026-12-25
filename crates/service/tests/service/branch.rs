@@ -133,3 +133,34 @@ fn a_cleared_thread_starts_a_new_session_and_a_restarted_one_keeps_it() {
     assert!(texts(&rig.detail(&id)).contains(&"New session".into()));
     assert!(!rig.prompts().last().unwrap().contains("First"));
 }
+
+#[test]
+fn another_agent_takes_over_a_thread_and_hears_what_was_said() {
+    let rig = rig();
+    let id = rig.start(&rig.project(false), false).id;
+    rig.finish(&id, "Fix the login page", "First");
+    let change = |agent: &str| {
+        rig.session.call(ThreadCall::SetAgent {
+            thread: id.clone(),
+            agent: agent.into(),
+            model: None,
+        })
+    };
+    assert!(change("nobody").is_err() && change("claude-acp").is_err());
+    let Reply::Thread { thread } = change("codex-acp").unwrap() else {
+        panic!()
+    };
+    assert_eq!((thread.agent.as_str(), thread.session), ("codex-acp", None));
+    assert!(texts(&rig.detail(&id)).iter().any(|t| t.starts_with("Now with")));
+    rig.call(ThreadCall::Send {
+        thread: id.clone(),
+        text: "Go on".into(),
+        files: Vec::new(),
+        now: false,
+    });
+    let sent = until("its prompt", || rig.prompts().into_iter().find(|p| p.contains("Go on")));
+    assert!(sent.contains("First"), "{sent}");
+    let mut runs = rig.shed.seen().into_iter().filter(|(m, _)| *m == Method::Run);
+    let last = runs.next_back().unwrap().1;
+    assert_eq!((&last["acp"], &last["resume"]), (&json!("codex-acp"), &json!(null)));
+}

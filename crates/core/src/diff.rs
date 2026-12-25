@@ -1,3 +1,5 @@
+const ALIKE_LIMIT: usize = 4_000_000;
+
 /// One file of a unified diff.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct File {
@@ -119,6 +121,91 @@ pub fn parse(text: &str) -> Vec<File> {
     files
 }
 
+fn bare(line: &Line) -> String {
+    line.text.split_whitespace().collect()
+}
+
+fn alike(old: &[Line], new: &[Line]) -> Vec<(usize, usize)> {
+    if old.len().saturating_mul(new.len()) > ALIKE_LIMIT {
+        return Vec::new();
+    }
+    let (a, b): (Vec<String>, Vec<String>) = (old.iter().map(bare).collect(), new.iter().map(bare).collect());
+    let mut best: Vec<Vec<u32>> = vec![vec![0; b.len() + 1]; a.len() + 1];
+    let get = |best: &[Vec<u32>], i: usize, j: usize| best.get(i).and_then(|r| r.get(j)).copied().unwrap_or(0);
+    for (i, x) in a.iter().enumerate().rev() {
+        for (j, y) in b.iter().enumerate().rev() {
+            let most = if x == y {
+                get(&best, i + 1, j + 1) + 1
+            } else {
+                get(&best, i + 1, j).max(get(&best, i, j + 1))
+            };
+            if let Some(cell) = best.get_mut(i).and_then(|r| r.get_mut(j)) {
+                *cell = most;
+            }
+        }
+    }
+    let (mut i, mut j, mut out) = (0, 0, Vec::new());
+    while let (Some(x), Some(y)) = (a.get(i), b.get(j)) {
+        if x == y {
+            out.push((i, j));
+            (i, j) = (i + 1, j + 1);
+        } else if get(&best, i + 1, j) >= get(&best, i, j + 1) {
+            i += 1;
+        } else {
+            j += 1;
+        }
+    }
+    out
+}
+
+fn settle(old: &mut Vec<Line>, new: &mut Vec<Line>, out: &mut Vec<Line>) {
+    let (mut i, mut j) = (0, 0);
+    for (x, y) in alike(old, new) {
+        out.extend_from_slice(old.get(i..x).unwrap_or_default());
+        out.extend_from_slice(new.get(j..y).unwrap_or_default());
+        out.extend(old.get(x).zip(new.get(y)).map(|(a, b)| Line {
+            kind: Kind::Same,
+            old: a.old,
+            ..b.clone()
+        }));
+        (i, j) = (x + 1, y + 1);
+    }
+    out.extend_from_slice(old.get(i..).unwrap_or_default());
+    out.extend_from_slice(new.get(j..).unwrap_or_default());
+    old.clear();
+    new.clear();
+}
+
+fn calm_file(mut file: File) -> Option<File> {
+    if file.lines.is_empty() {
+        return Some(file);
+    }
+    let (mut old, mut new, mut lines) = (Vec::new(), Vec::new(), Vec::new());
+    for line in std::mem::take(&mut file.lines) {
+        match line.kind {
+            Kind::Removed => old.push(line),
+            Kind::Added => new.push(line),
+            Kind::Same | Kind::Hunk => {
+                settle(&mut old, &mut new, &mut lines);
+                lines.push(line);
+            }
+        }
+    }
+    settle(&mut old, &mut new, &mut lines);
+    let changed = |l: &Line| matches!(l.kind, Kind::Added | Kind::Removed);
+    let hunks = lines.chunk_by(|_, next| next.kind != Kind::Hunk);
+    file.lines = hunks.filter(|h| h.iter().any(changed)).flatten().cloned().collect();
+    let count = |kind| u32::try_from(file.lines.iter().filter(|l| l.kind == kind).count()).unwrap_or(u32::MAX);
+    (file.additions, file.deletions) = (count(Kind::Added), count(Kind::Removed));
+    (file.note.is_some() || !file.lines.is_empty()).then_some(file)
+}
+
+/// The same changes without those that only move white space.
+#[must_use]
+pub fn calm(files: Vec<File>) -> Vec<File> {
+    files.into_iter().filter_map(calm_file).collect()
+}
+
 /// The lines of a replaced text: what both share at the ends, then the removed and added middle.
 #[must_use]
 pub fn replaced(before: &str, after: &str) -> Vec<Line> {
@@ -170,6 +257,18 @@ mod tests {
         assert_eq!(a.lines[4].text, "--- more");
         assert_eq!(files[1].note.as_deref(), Some("New file"));
         assert_eq!(files[1].lines.len(), 2);
+    }
+
+    #[test]
+    fn changes_of_white_space_can_be_left_out() {
+        let text = "diff --git a/a b/a\n@@ -1,3 +1,4 @@\n-if x {\n-go()\n+if x {\n+  go()\n+  stop()\n }\n\
+                    @@ -9 +10 @@\n-end\n+end \ndiff --git a/b b/b\n@@ -1 +1 @@\n-\tz\n+  z\n";
+        let files = calm(parse(text));
+        assert_eq!(files.len(), 1);
+        let a = &files[0];
+        assert_eq!((a.additions, a.deletions, a.lines.len()), (1, 0, 5));
+        assert_eq!((a.lines[2].old, a.lines[2].new), (Some(2), Some(2)));
+        assert_eq!((a.lines[3].kind, a.lines[3].text.as_str()), (Kind::Added, "  stop()"));
     }
 
     #[test]

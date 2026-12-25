@@ -39,12 +39,18 @@ pub struct Theme {
     pub info: Hsla,
     pub added: Hsla,
     pub removed: Hsla,
+    /// How many lines were added.
+    pub plus: Hsla,
+    /// How many lines were removed.
+    pub minus: Hsla,
     pub selection: Hsla,
     pub scrim: Hsla,
     pub keyword: Hsla,
     pub string: Hsla,
     pub number: Hsla,
     pub kind: Hsla,
+    /// What tells the series of a chart apart, in this order.
+    pub series: [Hsla; 4],
 }
 
 impl Global for Theme {}
@@ -86,12 +92,15 @@ impl Theme {
             info: hex(0x0060_a5fa),
             added: alpha(hex(0x0010_b981), 0.14),
             removed: alpha(hex(0x00ef_4444), 0.14),
+            plus: hex(0x0034_d399),
+            minus: hex(0x00f8_7171),
             selection: alpha(hex(0x005b_7cfa), 0.35),
             scrim: alpha(hex(0), 0.55),
             keyword: hex(0x00c4_b5fd),
             string: hex(0x0086_efac),
             number: hex(0x00fd_ba74),
             kind: hex(0x007d_d3fc),
+            series: [0x005b_7cfa, 0x00d9_5926, 0x0019_9e70, 0x00b0_5fd0].map(hex),
         }
     }
 
@@ -121,12 +130,32 @@ impl Theme {
             info: hex(0x001d_4ed8),
             added: alpha(hex(0x0010_b981), 0.13),
             removed: alpha(hex(0x00ef_4444), 0.11),
+            plus: hex(0x0004_7857),
+            minus: hex(0x00c8_1e1e),
             selection: alpha(hex(0x0033_55d8), 0.20),
             scrim: alpha(ink, 0.28),
             keyword: hex(0x007c_3aed),
             string: hex(0x0015_803d),
             number: hex(0x00c2_410c),
             kind: hex(0x0003_69a1),
+            series: [0x0033_55d8, 0x00eb_6834, 0x0019_9e70, 0x008e_44ad].map(hex),
+        }
+    }
+
+    /// The same theme with changes in blue and orange.
+    #[must_use]
+    pub fn blue(self) -> Self {
+        let (plus, minus) = if self.dark {
+            (0x0060_a5fa, 0x00fb_923c)
+        } else {
+            (0x001d_4ed8, 0x00c2_410c)
+        };
+        Self {
+            added: alpha(hex(0x003b_82f6), 0.20),
+            removed: alpha(hex(0x00f9_7316), 0.17),
+            plus: hex(plus),
+            minus: hex(minus),
+            ..self
         }
     }
 
@@ -137,13 +166,14 @@ impl Theme {
     }
 
     /// Use the theme `appearance` asks for, given what the system shows.
-    pub fn apply(appearance: Appearance, system: WindowAppearance, cx: &mut App) {
+    pub fn apply(appearance: Appearance, system: WindowAppearance, blue: bool, cx: &mut App) {
         let dark = match appearance {
             Appearance::Dark => true,
             Appearance::Light => false,
             Appearance::System => matches!(system, WindowAppearance::Dark | WindowAppearance::VibrantDark),
         };
         let next = if dark { Self::dark() } else { Self::light() };
+        let next = if blue { next.blue() } else { next };
         if Self::of(cx) != next {
             cx.set_global(next);
             cx.refresh_windows();
@@ -175,15 +205,23 @@ mod tests {
 
     #[test]
     fn text_stays_readable_in_both_themes() {
-        for t in [Theme::dark(), Theme::light()] {
+        for t in [
+            Theme::dark(),
+            Theme::light(),
+            Theme::dark().blue(),
+            Theme::light().blue(),
+        ] {
             for on in [t.bg, t.sidebar, t.card, t.popover, t.message] {
                 assert!(contrast(t.fg, on) >= 7.0);
                 assert!(contrast(t.muted, on) >= 4.5, "{}", contrast(t.muted, on));
             }
-            for color in [t.ok, t.warn, t.bad, t.info] {
+            for color in [t.ok, t.warn, t.bad, t.info, t.plus, t.minus] {
                 assert!(contrast(color, t.sidebar) >= 4.5, "{}", contrast(color, t.sidebar));
             }
             assert!(contrast(t.faint, t.bg) >= 3.0);
+            for color in t.series {
+                assert!(contrast(color, t.card) >= 3.0, "{}", contrast(color, t.card));
+            }
         }
     }
 }

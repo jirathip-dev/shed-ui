@@ -1,8 +1,15 @@
-use shed_ui_core::{FilesCall, Reply};
+use std::path::{Path, PathBuf};
+
+use shed_ui_core::place::parted;
+use shed_ui_core::{Body, FilesCall, Reply};
 
 use crate::hub::Hub;
-use crate::{Error, files};
-use shed_ui_forge::git;
+use crate::{Error, fail, files};
+
+fn names(text: &str, path: &str) -> bool {
+    let goes_on = |c: char| c.is_alphanumeric() || matches!(c, '/' | '-' | '_');
+    text.split(path).skip(1).any(|after| !after.starts_with(goes_on))
+}
 
 impl Hub {
     pub(super) fn files_call(&self, call: FilesCall) -> Result<Reply, Error> {
@@ -11,7 +18,8 @@ impl Hub {
                 entries: files::list(&self.folder(&thread)?, &path)?,
             }),
             FilesCall::Read { thread, path } => {
-                files::read(&self.folder(&thread)?, &path).map(|text| Reply::Text { text })
+                let (root, path) = self.nearby(&thread, &path)?;
+                files::read(&root, &path).map(|text| Reply::Text { text })
             }
             FilesCall::Save {
                 thread,
@@ -20,13 +28,13 @@ impl Hub {
                 text,
             } => files::save(&self.folder(&thread)?, &path, &was, &text).map(|()| Reply::Done),
             FilesCall::Find { thread, query } => Ok(Reply::Names {
-                names: files::find(git::files(&self.folder(&thread)?), &query),
+                names: files::find(self.files_of(&thread)?, &query),
             }),
             FilesCall::Mention { thread, pulls, query } => Ok(Reply::Offers {
                 offers: if pulls {
                     self.pulls_named(&thread, &query)?
                 } else {
-                    self.named(&thread, &query)?
+                    self.named(&thread, &query)
                 },
             }),
         }
@@ -34,6 +42,42 @@ impl Hub {
 
     /// The bytes of a file in a thread's folder.
     pub fn read_raw(&self, thread: &str, path: &str) -> Result<Vec<u8>, Error> {
-        files::raw(&self.folder(thread)?, path)
+        let (root, path) = self.nearby(thread, path)?;
+        files::raw(&root, &path)
+    }
+
+    fn nearby(&self, thread: &str, path: &str) -> Result<(PathBuf, String), Error> {
+        let (root, given) = (self.folder(thread)?, Path::new(path));
+        let real = root.canonicalize().unwrap_or_else(|_| root.clone());
+        if !given.is_absolute() || given.starts_with(&root) || given.starts_with(real) {
+            return Ok((root, path.to_owned()));
+        }
+        let sent = self.from_guest(parted(thread).0, given);
+        let named = self
+            .world()
+            .db
+            .items(parted(thread).0)?
+            .iter()
+            .any(|item| match &item.body {
+                Body::User { text, .. } | Body::Assistant { text } => names(text, path),
+                _ => false,
+            });
+        match (given.parent(), given.file_name()) {
+            (Some(folder), Some(name)) if named || sent => Ok((folder.to_owned(), name.to_string_lossy().into_owned())),
+            _ => fail("That path is outside the thread's folder"),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::names;
+
+    #[test]
+    fn a_message_has_to_name_the_whole_path() {
+        assert!(names("See /tmp/a.txt.", "/tmp/a.txt"));
+        assert!(names("[a](/tmp/a.txt:4) and /tmp/a.txt2", "/tmp/a.txt"));
+        assert!(!names("See /tmp/a.txt2 and /tmp/a.txt/b", "/tmp/a.txt"));
+        assert!(!names("See /tmp", "/tmp/a.txt"));
     }
 }

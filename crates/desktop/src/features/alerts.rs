@@ -61,10 +61,11 @@ impl Part for Alerts {
         Some(self.notifications(cx).into_any_element())
     }
 
-    fn hear(&mut self, news: &News, window: &mut Window, cx: &mut Context<Self>) {
+    fn hear(&mut self, news: &News, _: &mut Window, cx: &mut Context<Self>) {
         if let News::Synced(synced) = news
             && let Some(before) = &synced.before
-            && !window.is_window_active()
+            && cx.active_window().is_none()
+            && self.here.read(cx).alone.is_none()
         {
             self.announce(&before.threads, cx);
         }
@@ -82,12 +83,17 @@ fn try_alert(cx: &App) {
 
 impl Alerts {
     fn announce(&self, before: &[Thread], cx: &App) {
-        let was: HashMap<&str, Status> = before.iter().map(|x| (x.id.as_str(), x.status)).collect();
+        let was: HashMap<&str, &Thread> = before.iter().map(|x| (x.id.as_str(), x)).collect();
         for thread in &self.here.read(cx).snap.threads {
-            let Some(text) = was.get(thread.id.as_str()).and_then(|w| thread.news(*w)) else {
+            let Some(was) = was.get(thread.id.as_str()) else {
                 continue;
             };
-            let asks = thread.status == Status::Approval;
+            let wrote = thread.guest_wrote(was.guest);
+            let wrote_so = wrote.then_some("A guest wrote");
+            let Some(text) = wrote_so.or_else(|| thread.news(was.status)) else {
+                continue;
+            };
+            let asks = wrote || thread.status == Status::Approval;
             if (asks && self.own.tell_asks) || (!asks && self.own.tell_done) {
                 cx.show_system_notification(SystemNotification {
                     tag: thread.id.clone().into(),

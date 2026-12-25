@@ -1,13 +1,14 @@
 use std::path::{Path, PathBuf};
 
 use crate::{Error, fail};
-use shed_ui_forge::git::{git_with, is_repo};
+use shed_ui_forge::git::{add_all, git_with, is_repo};
 
 /// Copies of a thread's files, one from before each of its messages, kept as trees inside its repository.
 pub struct Marks<'a> {
     dir: &'a Path,
     thread: &'a str,
     index: String,
+    leave: Vec<String>,
 }
 
 impl<'a> Marks<'a> {
@@ -21,7 +22,13 @@ impl<'a> Marks<'a> {
             dir,
             thread,
             index: index.display().to_string(),
+            leave: Vec::new(),
         })
+    }
+
+    /// Leave the repositories inside this one alone.
+    pub fn without(self, leave: Vec<String>) -> Self {
+        Self { leave, ..self }
     }
 
     fn git(&self, args: &[&str]) -> Result<String, Error> {
@@ -40,7 +47,7 @@ impl<'a> Marks<'a> {
         if usual.is_file() && !index.is_file() {
             std::fs::copy(usual, index)?;
         }
-        self.git(&["add", "-A"])?;
+        add_all(self.dir, &self.leave, &[("GIT_INDEX_FILE", &self.index)])?;
         self.git(&["write-tree"])
     }
 
@@ -65,15 +72,20 @@ impl<'a> Marks<'a> {
         }
     }
 
-    /// What changed between a message and the next one, or now.
-    pub fn diff(&self, item: u64) -> Result<String, Error> {
+    /// What changed between a message and the next one, or now, with `name` before each path.
+    pub fn diff(&self, item: u64, name: Option<&str>) -> Result<String, Error> {
         let from = self.find(item)?;
         let next = self.known()?.into_iter().find(|i| *i > item);
         let to = match next {
             Some(next) => self.name(&next.to_string()),
             None => self.now()?,
         };
-        self.git(&["diff", "--no-color", "--no-ext-diff", &from, &to])
+        let before = |side| name.map_or_else(|| format!("{side}/"), |n| format!("{side}/{n}/"));
+        let (old, new) = (
+            format!("--src-prefix={}", before("a")),
+            format!("--dst-prefix={}", before("b")),
+        );
+        self.git(&["diff", "--no-color", "--no-ext-diff", &old, &new, &from, &to])
     }
 
     /// Bring the files back to how they were before a message. What they held is kept as `undo`.
@@ -116,18 +128,18 @@ mod tests {
         put("b", "new\n");
         marks.keep(5).unwrap();
         put("a", "three\n");
-        let first = marks.diff(1).unwrap();
+        let first = marks.diff(1, None).unwrap();
         assert!(
             first.contains("+two") && first.contains("+new") && !first.contains("three"),
             "{first}"
         );
-        assert!(marks.diff(5).unwrap().contains("+three"));
-        assert!(marks.diff(4).is_err());
+        assert!(marks.diff(5, None).unwrap().contains("+three"));
+        assert!(marks.diff(4, None).is_err());
         marks.rewind(1).unwrap();
         assert_eq!((read("a").as_deref(), read("b")), (Some("one\n"), None));
         assert_eq!(read("secret").as_deref(), Some("stays"));
         assert_eq!(git_with(at, &["ls-files"], &[]).unwrap(), "");
         marks.forget().unwrap();
-        assert!(marks.diff(1).is_err());
+        assert!(marks.diff(1, None).is_err());
     }
 }

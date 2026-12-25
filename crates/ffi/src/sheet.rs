@@ -1,5 +1,8 @@
+use shed_ui_core::graph::Graph;
 use shed_ui_core::page::{self, Page};
 use shed_ui_core::{Action, Bar, Glyph, Tab, Tag, Tone};
+
+use crate::leaf::{FileRuns, leaves};
 
 /// A page of the service, under names Swift can tell from a message's blocks and a thread's rows.
 #[derive(Debug, Clone, uniffi::Record)]
@@ -15,13 +18,34 @@ pub struct Sheet {
 /// One part of a [`Sheet`].
 #[derive(Debug, Clone, uniffi::Enum)]
 pub enum Part {
-    Section { title: String, about: String },
-    Fact { fact: Fact },
-    Markdown { text: String },
-    Code { text: String },
-    Bars { title: String, bars: Vec<Bar> },
-    Diff { text: String },
-    Empty { text: String },
+    Section {
+        title: String,
+        about: String,
+    },
+    Fact {
+        fact: Fact,
+    },
+    Markdown {
+        text: String,
+    },
+    Code {
+        text: String,
+    },
+    Bars {
+        title: String,
+        bars: Vec<Bar>,
+    },
+    Chart {
+        chart: Graph,
+    },
+    Diff {
+        files: Vec<FileRuns>,
+        line: Option<Action>,
+        file: Option<Action>,
+    },
+    Empty {
+        text: String,
+    },
 }
 
 /// A line that says something and may lead somewhere.
@@ -75,7 +99,12 @@ impl From<page::Block> for Part {
             page::Block::Markdown { text } => Self::Markdown { text },
             page::Block::Code { text } => Self::Code { text },
             page::Block::Bars { title, bars } => Self::Bars { title, bars },
-            page::Block::Diff { text } => Self::Diff { text },
+            page::Block::Chart(chart) => Self::Chart { chart },
+            page::Block::Diff(patch) => Self::Diff {
+                files: leaves(&patch),
+                line: patch.line,
+                file: patch.file,
+            },
             page::Block::Empty { text } => Self::Empty { text },
         }
     }

@@ -4160,6 +4160,7 @@ dependencies = [
  "hyper-util",
  "jiff",
  "nix",
+ "reqwest",
  "rusqlite",
  "serde",
  "serde_json",

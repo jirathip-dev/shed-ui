@@ -138,6 +138,7 @@ pub struct Panel {
     pub icon: Icon,
     pub rank: u8,
     pub needs_thread: bool,
+    pub needs_git: bool,
 }
 
 fn ranked<T>(all: impl Iterator<Item = &'static T>, rank: fn(&T) -> u8) -> Vec<&'static T> {

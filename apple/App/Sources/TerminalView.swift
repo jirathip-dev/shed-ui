@@ -134,7 +134,8 @@ struct TerminalView: View {
     }
 
     private var scripts: [Script] {
-        model.snapshot?.projects.first { $0.id == model.conversation?.thread.project }?.scripts ?? []
+        let project = model.snapshot?.projects.first { $0.id == model.conversation?.thread.project }
+        return project.map { projectScripts(project: $0) } ?? []
     }
 
     private func run(_ script: Script) async {

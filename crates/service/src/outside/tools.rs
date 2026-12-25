@@ -1,0 +1,373 @@
+use std::fmt::Write as _;
+use std::path::Path;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use serde_json::{Value, json};
+use shed_ui_core::call::StartThread;
+use shed_ui_core::place::{parted, within};
+use shed_ui_core::{Access, Project, Reply, Status, Thread, ThreadCall};
+
+use super::{Level, Outsider};
+use crate::calls::spoken;
+use crate::hub::{Hub, Seat};
+use crate::own::{flag, pick, state, text};
+use crate::{Error, fail};
+
+const LOOK: Duration = Duration::from_secs(5);
+const LONGEST: u64 = 240;
+const USUAL: u64 = 50;
+const CALM: &[&str] = &["default", "plan", "read-only"];
+
+/// What a tool answers: for reading, and for programs.
+pub struct Said {
+    pub text: String,
+    pub data: Value,
+}
+
+/// Something an app from outside can do.
+pub struct Tool {
+    pub name: &'static str,
+    pub about: &'static str,
+    pub takes: fn() -> Value,
+    pub needs: &'static [&'static str],
+    /// The least it must be allowed.
+    pub level: Level,
+    pub run: fn(&Arc<Hub>, &Outsider, &Value) -> Result<Said, Error>,
+}
+
+pub const TOOLS: &[Tool] = &[
+    Tool {
+        name: "threads",
+        about: "List the projects, the agents with their models, and the threads of shed-ui, the newest first.",
+        takes: || {
+            json!({"query": {"type": "string", "description": "Words from a thread's title"},
+                "project": {"type": "string", "description": "Only this one: name, id or folder"},
+                "room": {"type": "boolean", "description": "Also tell how much more this computer can take on"}})
+        },
+        needs: &[],
+        level: Level::Read,
+        run: list,
+    },
+    Tool {
+        name: "thread_read",
+        about: "How a thread stands and the last messages in it.",
+        takes: || {
+            json!({"thread": {"type": "string", "description": "Its id"},
+                "messages": {"type": "integer", "description": "How many, 6 when left out"}})
+        },
+        needs: &["thread"],
+        level: Level::Read,
+        run: |hub, _, given| hub.shown(text(given, "thread"), number(given, "messages").unwrap_or(6)),
+    },
+    Tool {
+        name: "thread_wait",
+        about: "Wait until a thread is done or waits for the person, then read it. Call it again when it still works.",
+        takes: || {
+            json!({"thread": {"type": "string", "description": "Its id"},
+                "seconds": {"type": "integer", "description": "At most 240, 50 when left out"}})
+        },
+        needs: &["thread"],
+        level: Level::Read,
+        run: wait,
+    },
+    Tool {
+        name: "thread_start",
+        about: "Start a thread: an agent works on the prompt, in shed-ui on the person's computer. Follow it with \
+                thread_wait.",
+        takes: || {
+            json!({
+                "prompt": {"type": "string"},
+                "project": {"type": "string", "description": "Name, id or folder. Left out: a new folder of its own"},
+                "title": {"type": "string", "description": "A few words"},
+                "agent": {"type": "string", "description": "Such as claude or codex. The project's when left out"},
+                "model": {"type": "string", "description": "A model of that agent; threads lists them"},
+                "worktree": {"type": "boolean", "description": "In a git worktree of its own"},
+                "base": {"type": "string", "description": "The branch or commit the worktree starts from"},
+                "effort": {"type": "string", "description": "How hard it thinks, one the agent knows"},
+                "mode": {"type": "string", "description": "One of the agent's own modes"},
+                "access": {"type": "string", "enum": ["ask", "full"],
+                    "description": "Whether its agent asks the person before it acts. ask when left out"},
+            })
+        },
+        needs: &["prompt"],
+        level: Level::Ask,
+        run: start,
+    },
+    Tool {
+        name: "project_add",
+        about: "Clone a repository beside the other projects and add it as a project. One that is there already stays.",
+        takes: || json!({"address": {"type": "string", "description": "Where git clones it from"}}),
+        needs: &["address"],
+        level: Level::Full,
+        run: |hub, _, given| {
+            let project = hub.project_from(text(given, "address"))?;
+            Ok(Said {
+                text: format!("{} is a project now, in {}", project.name, project.path),
+                data: json!({"project": project.id}),
+            })
+        },
+    },
+    Tool {
+        name: "thread_send",
+        about: "Send a message to a thread. It waits its turn when the agent is working.",
+        takes: || json!({"thread": {"type": "string", "description": "Its id"}, "text": {"type": "string"}}),
+        needs: &["thread", "text"],
+        level: Level::Ask,
+        run: |hub, who, given| {
+            let thread = who.reach(hub, given)?;
+            hub.send(&thread.id, text(given, "text"), Vec::new())?;
+            Ok(short("Sent", &thread))
+        },
+    },
+    Tool {
+        name: "thread_stop",
+        about: "Stop the agent of a thread.",
+        takes: || json!({"thread": {"type": "string", "description": "Its id"}}),
+        needs: &["thread"],
+        level: Level::Ask,
+        run: |hub, who, given| {
+            let thread = who.reach(hub, given)?;
+            hub.stop(&thread.id)?;
+            Ok(short("Stopped", &thread))
+        },
+    },
+    Tool {
+        name: "thread_settle",
+        about: "Take a finished thread out of the list of open ones, or bring it back.",
+        takes: || {
+            json!({"thread": {"type": "string", "description": "Its id"},
+                "settled": {"type": "boolean", "description": "True when left out"}})
+        },
+        needs: &["thread"],
+        level: Level::Ask,
+        run: |hub, who, given| {
+            let thread = who.reach(hub, given)?;
+            let settled = flag(given, "settled") != Some(false);
+            let id = thread.id.clone();
+            hub.call(ThreadCall::Settle { thread: id, settled }, "")?;
+            Ok(short(if settled { "Settled" } else { "Open again" }, &thread))
+        },
+    },
+];
+
+fn short(done: &str, thread: &Thread) -> Said {
+    Said {
+        text: done.to_owned(),
+        data: json!({"thread": thread.id}),
+    }
+}
+
+fn number(given: &Value, key: &str) -> Option<u64> {
+    let value = given.get(key)?;
+    value.as_u64().or_else(|| value.as_str()?.parse().ok())
+}
+
+fn told(thread: &Thread) -> Value {
+    json!({
+        "id": thread.id, "title": thread.title, "status": state(thread), "project": thread.project,
+        "folder": thread.cwd, "branch": thread.branch, "agent": thread.agent, "model": thread.model,
+        "settled": thread.settled, "updated": thread.updated, "error": thread.error,
+        "full_access": thread.access == Access::Full,
+    })
+}
+
+fn project<'a>(all: &'a [Project], wanted: &str) -> Result<&'a Project, Error> {
+    let small = wanted.to_lowercase();
+    let named = all.iter().find(|p| p.id == wanted || p.name.to_lowercase() == small);
+    let holds = |p: &&Project| wanted.starts_with('/') && Path::new(wanted).starts_with(&p.path);
+    let inside = || all.iter().filter(holds).max_by_key(|p| p.path.len());
+    let found = named.or_else(inside);
+    found.ok_or_else(|| Error("There is no such project. Call threads to see them".into()))
+}
+
+fn list(hub: &Arc<Hub>, _: &Outsider, given: &Value) -> Result<Said, Error> {
+    let world = hub.world();
+    let query = text(given, "query").to_lowercase();
+    let only = match text(given, "project") {
+        "" => None,
+        wanted => Some(project(&world.projects, wanted)?.id.clone()),
+    };
+    let mut threads: Vec<&Thread> = world.threads.values().map(|l| &l.record.thread).collect();
+    threads.retain(|t| !t.archived && t.title.to_lowercase().contains(&query));
+    threads.retain(|t| only.is_none() || t.project == only);
+    threads.sort_by_key(|t| std::cmp::Reverse(t.updated));
+    threads.truncate(60);
+    let mut out = String::from("Projects:\n");
+    for project in &world.projects {
+        writeln!(out, "- {} ({}): {}", project.name, project.id, project.path)?;
+    }
+    out.push_str("\nAgents:\n");
+    let agents: Vec<_> = world.agents.iter().filter(|a| a.installed).collect();
+    for agent in &agents {
+        let models: Vec<&str> = agent.models.iter().map(|m| m.id.as_str()).collect();
+        writeln!(out, "- {}: {}", agent.id, models.join(", "))?;
+    }
+    out.push_str("\nThreads:\n");
+    for thread in &threads {
+        writeln!(out, "- {}: {} ({})", thread.id, thread.title, state(thread))?;
+    }
+    let projects = world.projects.iter();
+    let projects = projects.map(
+        |p| json!({"id": p.id, "name": p.name, "path": p.path, "repo": crate::far::repository(Path::new(&p.path))}),
+    );
+    let agents = agents.iter();
+    let agents = agents.map(|a| {
+        let models: Vec<&str> = a.models.iter().map(|m| m.id.as_str()).collect();
+        json!({"id": a.id, "name": a.name, "models": models})
+    });
+    let mut data = json!({
+        "projects": projects.collect::<Vec<_>>(),
+        "agents": agents.collect::<Vec<_>>(),
+        "threads": threads.into_iter().map(told).collect::<Vec<_>>(),
+    });
+    drop(world);
+    if flag(given, "room") == Some(true)
+        && let Some(data) = data.as_object_mut()
+    {
+        data.insert("room".into(), json!(hub.room()));
+    }
+    Ok(Said { text: out, data })
+}
+
+fn wait(hub: &Arc<Hub>, _: &Outsider, given: &Value) -> Result<Said, Error> {
+    let id = text(given, "thread");
+    let seconds = number(given, "seconds").unwrap_or(USUAL).clamp(1, LONGEST);
+    let mut events = hub.listen();
+    let until = Instant::now() + Duration::from_secs(seconds);
+    while hub.working(id)? && hub.world().thread(id)?.status != Status::Approval {
+        let left = until.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            break;
+        }
+        let next = async { tokio::time::timeout(left.min(LOOK), events.recv()).await };
+        tokio::runtime::Handle::current().block_on(next).ok();
+    }
+    hub.shown(id, 1)
+}
+
+fn detailed(start: &mut StartThread, who: &Outsider, given: &Value) -> Result<(), Error> {
+    let some = |key: &str| Some(text(given, key).to_owned()).filter(|t| !t.is_empty());
+    let list = |key: &str| {
+        let all = given.get(key)?.as_array()?.iter();
+        Some(all.filter_map(|v| v.as_str().map(str::to_owned)).collect::<Vec<_>>())
+    };
+    start.effort = some("effort").or_else(|| start.effort.take());
+    start.mode = some("mode");
+    if who.level < Level::Full && start.mode.as_ref().is_some_and(|m| !CALM.contains(&m.as_str())) {
+        return fail("Without full access a thread cannot start in that mode");
+    }
+    if who.computer.is_some() {
+        start.files = list("files").unwrap_or_default();
+        start.repos = list("repos");
+    }
+    Ok(())
+}
+
+fn start(hub: &Arc<Hub>, who: &Outsider, given: &Value) -> Result<Said, Error> {
+    let (named, part) = parted(text(given, "project"));
+    let wanted = match named {
+        "" => None,
+        wanted => Some(project(&hub.world().projects, wanted)?.clone()),
+    };
+    let full = text(given, "access") == "full";
+    if full && who.level < Level::Full {
+        return fail("This app may only start threads that ask first");
+    }
+    let mut start = hub.starting(wanted.as_ref())?;
+    start.project = wanted.as_ref().map(|p| within(&p.id, part.as_deref()));
+    let (agent, model) = (text(given, "agent"), text(given, "model"));
+    if !agent.is_empty() || !model.is_empty() {
+        let world = hub.world();
+        let (agent, model) = pick(&world.agents, &start.agent, agent, model)?;
+        if agent.id != start.agent || model.is_some() {
+            (start.effort, start.model) = (None, model);
+        }
+        start.agent.clone_from(&agent.id);
+    }
+    text(given, "prompt").clone_into(&mut start.text);
+    start.access = if full { Access::Full } else { Access::Ask };
+    start.worktree = flag(given, "worktree").unwrap_or(start.worktree) && wanted.is_some();
+    start.base = Some(text(given, "base").to_owned()).filter(|b| !b.is_empty() && start.worktree);
+    if let (Some(base), Some(project)) = (&start.base, &start.project) {
+        let at = hub.project_at(project)?;
+        if !shed_ui_forge::git::finds(Path::new(&at.path), base) {
+            return fail(format!("{} has no {base}. Push it first", at.name));
+        }
+    }
+    detailed(&mut start, who, given)?;
+    let title = text(given, "title").to_owned();
+    let by = who.computer.clone();
+    let named = |record: &mut crate::db::Record| {
+        if !title.is_empty() {
+            record.thread.title = title;
+        }
+        record.by = by;
+    };
+    match hub.launch_with(start, Seat::New, named)? {
+        Reply::Thread { thread } => Ok(short(&format!("Started as thread {}", thread.id), &thread)),
+        _ => fail("The thread did not start"),
+    }
+}
+
+impl Outsider {
+    fn reach(&self, hub: &Hub, given: &Value) -> Result<Thread, Error> {
+        let id = text(given, "thread");
+        let thread = hub.world().thread(id)?.clone();
+        if self.computer.is_some() && self.level < Level::Full {
+            let by = hub.world().threads.get(id).and_then(|l| l.record.by.clone());
+            if by != self.computer {
+                return fail("With this link that computer only changes threads it started itself");
+            }
+        }
+        if thread.access == Access::Full && self.level < Level::Full {
+            return fail("That thread acts without asking, and this app may only use threads that ask first");
+        }
+        Ok(thread)
+    }
+}
+
+impl Hub {
+    fn shown(&self, id: &str, count: u64) -> Result<Said, Error> {
+        let mut world = self.world();
+        let thread = world.thread(id)?.clone();
+        let count = usize::try_from(count).unwrap_or(1).clamp(1, 200);
+        let said = world.fold(id)?.items.iter().rev();
+        let said = said.filter_map(|i| Some((i.at, spoken(&i.body)?)));
+        let said = said.filter(|(_, (who, _))| *who != "You used a tool");
+        let mut said: Vec<Value> = said
+            .take(count)
+            .map(|(at, (who, text))| {
+                let who = if who == "Me" { "person" } else { "agent" };
+                json!({"from": who, "at": at, "text": text})
+            })
+            .collect();
+        said.reverse();
+        drop(world);
+        let mut out = format!(
+            "Thread {id} \"{}\": {}\nFolder: {}\n",
+            thread.title,
+            state(&thread),
+            thread.cwd
+        );
+        if let Some(branch) = &thread.branch {
+            writeln!(out, "Branch: {branch}")?;
+        }
+        if let Some(why) = &thread.error {
+            writeln!(out, "It failed: {why}")?;
+        }
+        for one in &said {
+            let who = if text(one, "from") == "person" {
+                "Person"
+            } else {
+                "Agent"
+            };
+            write!(out, "\n## {who}\n\n{}\n", text(one, "text"))?;
+        }
+        let mut data = told(&thread);
+        if let Some(data) = data.as_object_mut() {
+            data.insert("messages".into(), json!(said));
+        }
+        Ok(Said { text: out, data })
+    }
+}

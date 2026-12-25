@@ -2,6 +2,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 
 use shed_ui_core::{Action, Approval, Arg, Choice, Event, Outcome, Reply, Status};
 
+use crate::guests::Letter;
 use crate::hub::{Hub, Live};
 use crate::{Error, fail};
 
@@ -11,14 +12,36 @@ const FILL: &str = "fill";
 pub struct Ask {
     card: Approval,
     form: Option<Action>,
+    about: Option<String>,
     give: Sender<Vec<Arg>>,
+}
+
+fn choice(id: &str, name: &str, kind: &str) -> Choice {
+    Choice {
+        id: id.into(),
+        name: name.into(),
+        kind: kind.into(),
+    }
+}
+
+impl Ask {
+    /// Whether the agent waits for the answer.
+    pub const fn blocks(&self) -> bool {
+        self.about.is_none()
+    }
 }
 
 impl Live {
     /// What the thread waits for the person to answer.
     pub fn waiting(&self) -> Option<Approval> {
-        let own = || self.asks.first().map(|a| a.card.clone());
+        let blocks = self.asks.iter().find(|a| a.blocks());
+        let own = || blocks.or_else(|| self.asks.first()).map(|a| a.card.clone());
         self.record.approval.clone().or_else(own)
+    }
+
+    /// Whether the agent cannot go on before the person answers.
+    pub fn blocked(&self) -> bool {
+        self.record.approval.is_some() || self.asks.iter().any(Ask::blocks)
     }
 }
 
@@ -33,14 +56,15 @@ impl Hub {
             return Ok(out);
         }
         let status = live.record.thread.status;
-        let status = match (&now, status) {
-            (Some(_), _) => Status::Approval,
-            (None, Status::Approval) => Status::Working,
+        let blocked = live.blocked();
+        let status = match (blocked, status) {
+            (true, _) => Status::Approval,
+            (false, Status::Approval) => Status::Working,
             _ => status,
         };
         world.edit(id, &|e| self.emit(e), |r| {
             r.thread.status = status;
-            if now.is_some() {
+            if blocked {
                 r.thread.snoozed = None;
             }
         })?;
@@ -52,11 +76,44 @@ impl Hub {
     }
 
     pub(super) fn put(&self, thread: &str, title: &str, why: &str, form: Action) -> Result<Receiver<Vec<Arg>>, Error> {
-        self.show_card(thread, [title, why, "Fill it in"], Some(form))
+        self.show_card(thread, [title, why, "Fill it in"], Some(form), None)
+    }
+
+    /// Offer something a page can do, in a card of the thread. `about` names it for [`Hub::settle_offer`].
+    pub fn offer(&self, thread: &str, [title, why]: [&str; 2], form: Action, about: &str) -> Result<(), Error> {
+        let yes = form.name.clone();
+        self.show_card(thread, [title, why, &yes], Some(form), Some(about.to_owned()))
+            .map(drop)
+    }
+
+    /// Take away the card of what is done.
+    pub fn settle_offer(&self, thread: &str, about: &str) -> Result<(), Error> {
+        self.change_asks(thread, |live| live.asks.retain(|a| a.about.as_deref() != Some(about)))
+    }
+
+    /// Ask what to do with the message of a guest.
+    pub fn offer_letter(&self, thread: &str, letter: &Letter) -> Result<(), Error> {
+        let look = (!letter.files.is_empty()).then(|| choice("look", "Look at the files", "allow_always"));
+        let sent = [
+            choice("dismiss", "Dismiss", "reject_once"),
+            choice("send", "Send", "allow_once"),
+        ];
+        let ask = Ask {
+            card: Approval {
+                id: letter.id.clone(),
+                tool: "A guest wrote".into(),
+                detail: letter.whole(),
+                options: sent.into_iter().chain(look).collect(),
+            },
+            form: None,
+            about: Some(letter.id.clone()),
+            give: channel().0,
+        };
+        self.change_asks(thread, |live| live.asks.push(ask))
     }
 
     pub(super) fn confirm(&self, thread: &str, title: &str, why: &str, yes: &str) -> Result<Receiver<Vec<Arg>>, Error> {
-        self.show_card(thread, [title, why, yes], None)
+        self.show_card(thread, [title, why, yes], None, None)
     }
 
     fn show_card(
@@ -64,13 +121,9 @@ impl Hub {
         thread: &str,
         [title, why, yes]: [&str; 3],
         form: Option<Action>,
+        about: Option<String>,
     ) -> Result<Receiver<Vec<Arg>>, Error> {
         let id = crate::auth::new_id()?;
-        let choice = |id: &str, name: &str, kind: &str| Choice {
-            id: id.into(),
-            name: name.into(),
-            kind: kind.into(),
-        };
         let (give, take) = channel();
         let ask = Ask {
             card: Approval {
@@ -83,12 +136,16 @@ impl Hub {
                 ],
             },
             form: form.map(|form| {
+                if about.is_some() {
+                    return form;
+                }
                 let form = Action {
                     act: "ask.fill".into(),
                     ..form
                 };
                 form.arg("thread", thread).arg("ask", id)
             }),
+            about,
             give,
         };
         self.change_asks(thread, |live| live.asks.push(ask))?;

@@ -3,7 +3,7 @@ use std::collections::BTreeSet;
 use gpui::prelude::*;
 use gpui::{App, Context, Div, Window, div, px};
 use serde::{Deserialize, Serialize};
-use shed_ui_core::timeline::Row;
+use shed_ui_core::timeline::{Noise, Row};
 use shed_ui_kit::{Icon, Side, Theme, icon, icon_button, item, menu, menu_label, popover};
 
 use super::attach::Attached;
@@ -31,7 +31,7 @@ impl Stashed {
 
 impl Composer {
     fn said_before(&self, cx: &App) -> Vec<String> {
-        let rows = self.here.read(cx).rows(&BTreeSet::new());
+        let rows = self.here.read(cx).rows(&BTreeSet::new(), Noise::Zen);
         let texts = rows.into_iter().rev().filter_map(|row| match row {
             Row::User { text, .. } if !text.is_empty() => Some(text),
             _ => None,

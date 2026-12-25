@@ -1,14 +1,17 @@
+use crate::db::Record;
+use crate::repos::Kind;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
-use shed_ui_core::{Status, Thread};
+use shed_ui_core::{Status, Thread, Tie};
 
+use crate::awake::Awake;
+use crate::health::{Level, Reading};
 use crate::hub::Hub;
-use crate::{Error, now};
-use shed_ui_forge::git;
-use shed_ui_forge::text;
+use crate::{Error, moment, now};
+use shed_ui_forge::{git, text};
 
 const DAY: u64 = 86_400;
 
@@ -23,6 +26,21 @@ pub struct Rules {
     pub archive_days: u64,
     /// Remove the clean worktree of a thread that is archived.
     pub clean: bool,
+    /// Days until the clean worktree of a settled thread is removed; 0 for never.
+    pub clean_days: u64,
+    /// Keep the computer from sleeping while an agent works.
+    pub awake: bool,
+    pub limits: Limits,
+}
+
+/// What a thread does by itself when its agent reaches a usage limit.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Limits {
+    /// Go on once the limit resets.
+    pub resume: bool,
+    /// Stay out of the way until then.
+    pub snooze: bool,
 }
 
 impl Default for Rules {
@@ -32,6 +50,9 @@ impl Default for Rules {
             settle_merged: true,
             archive_days: 0,
             clean: false,
+            clean_days: 0,
+            awake: true,
+            limits: Limits::default(),
         }
     }
 }
@@ -48,13 +69,18 @@ fn due(thread: &Thread, rules: &Rules, now: u64) -> Option<Due> {
     if thread.snoozed.is_some_and(|at| at <= now) {
         return Some(Due::Wake);
     }
-    if thread.status.busy() || thread.pinned || thread.archived || thread.snoozed.is_some() {
+    if thread.status.busy() || thread.pinned || thread.watched || thread.archived || thread.snoozed.is_some() {
+        return None;
+    }
+    if thread.guest.is_some_and(|waiting| waiting > 0) {
         return None;
     }
     if thread.settled {
         return quiet(rules.archive_days).then_some(Due::Archive);
     }
-    let merged = rules.settle_merged && thread.pull_state.as_deref() == Some("merged");
+    let ended = matches!(thread.pull_state.as_deref(), Some("merged" | "closed"));
+    let waits = thread.linked.iter().any(|l| l.kind == Tie::Pull && l.open());
+    let merged = rules.settle_merged && ended && !waits;
     let old = quiet(rules.settle_days) && !thread.unread && thread.status != Status::Failed;
     (merged || old).then_some(Due::Settle)
 }
@@ -66,12 +92,35 @@ impl Hub {
 
     /// Do what has come due, for as long as the service runs.
     pub fn keep(self: Arc<Self>) {
-        let hub = Arc::clone(&self);
+        let started = format!("Started version {}", env!("CARGO_PKG_VERSION"));
+        self.health.journal.write(Level::Note, &started);
+        self.hold_ways();
+        self.follow_held();
+        let [hub, watcher, puller, finisher, nurse] = [(); 5].map(|()| Arc::clone(&self));
         std::thread::spawn(move || {
             loop {
+                std::thread::sleep(Duration::from_secs(3));
+                finisher.mind_settled();
+                finisher.mind_moves();
+            }
+        });
+        std::thread::spawn(move || {
+            loop {
+                nurse.mark_online(now()).ok();
+                nurse.feel(Reading::now(&nurse.config.data));
+                std::thread::sleep(Duration::from_secs(30));
+            }
+        });
+        std::thread::spawn(move || {
+            let mut awake = Awake::default();
+            loop {
+                awake.mind(&self);
                 self.tidy(now());
+                self.mind_limits(now());
                 self.run_due(now());
+                self.mind_shares(now());
                 self.drop_old_secrets();
+                self.mind_leaves(now());
                 std::thread::sleep(Duration::from_secs(5));
             }
         });
@@ -79,6 +128,22 @@ impl Hub {
             loop {
                 std::thread::sleep(Duration::from_mins(3));
                 hub.look_at_pulls();
+                hub.look_at_linked();
+                hub.learn_all_shared();
+                hub.clear_trees(now());
+                hub.air_held(now());
+            }
+        });
+        std::thread::spawn(move || {
+            loop {
+                std::thread::sleep(Duration::from_mins(2));
+                watcher.mind_pulls();
+            }
+        });
+        std::thread::spawn(move || {
+            loop {
+                std::thread::sleep(Duration::from_mins(10));
+                puller.pull_projects();
             }
         });
     }
@@ -96,6 +161,7 @@ impl Hub {
             match due {
                 Due::Wake => drop(self.edit(&id, |r| {
                     (r.thread.snoozed, r.thread.unread, r.thread.updated) = (None, true, now);
+                    r.thread.rise(moment());
                 })),
                 Due::Settle => drop(self.edit(&id, |r| r.thread.settled = true)),
                 Due::Archive => drop(self.archive(&id, true)),
@@ -103,17 +169,36 @@ impl Hub {
         }
     }
 
+    /// Remove the worktrees of threads that settled long ago, when no work is lost by it.
+    pub fn clear_trees(&self, now: u64) {
+        let rules = self.rules();
+        let due = |t: &Thread| {
+            let quiet = now.saturating_sub(t.updated) > rules.clean_days.saturating_mul(DAY);
+            t.worktree && t.settled && !t.pinned && !t.status.busy() && quiet
+        };
+        let world = self.world();
+        let all = world.threads.values().map(|l| &l.record);
+        let old: Vec<Record> = all
+            .filter(|r| rules.clean_days > 0 && due(&r.thread) && Path::new(&r.thread.cwd).exists())
+            .cloned()
+            .collect();
+        drop(world);
+        for record in old.iter().filter(|r| can_return(r)) {
+            self.take_down(record, false).ok();
+        }
+    }
+
     /// Put a thread away, or bring it back.
     pub fn archive(&self, id: &str, archived: bool) -> Result<shed_ui_core::Reply, Error> {
+        if archived {
+            self.end_share(id)?;
+        }
         let reply = self.edit(id, |r| {
             (r.thread.archived, r.thread.settled, r.thread.snoozed) = (archived, archived, None);
         })?;
         if archived && self.rules().clean {
             let record = self.world().live(id)?.record.clone();
-            let at = Path::new(&record.thread.cwd);
-            if let Some(repo) = record.repo.filter(|_| at.exists()) {
-                git::remove_worktree(Path::new(&repo), at).ok();
-            }
+            self.take_down(&record, false).ok();
         }
         Ok(reply)
     }
@@ -139,6 +224,7 @@ impl Hub {
                 && (thread.pull_request.as_ref(), thread.pull_state.as_ref()) != (Some(&link), Some(&state))
             {
                 self.edit(&thread.id, |r| {
+                    r.thread.linked.retain(|l| l.link != link);
                     (r.thread.pull_request, r.thread.pull_state) = (Some(link), Some(state));
                 })
                 .ok();
@@ -151,15 +237,34 @@ impl Hub {
         if thread.pull_request.is_none() && branch.is_empty() {
             return None;
         }
-        let forge = self.forge_of(Path::new(&thread.cwd))?;
-        let found = forge.standing(thread.pull_request.as_deref(), branch)?;
+        let link = thread.pull_request.as_deref();
+        let look = |dir: &Path| self.forge_of(dir)?.standing(link, branch);
+        let found = if link.is_some() {
+            let record = self.world().live(&thread.id).ok()?.record.clone();
+            look(&self.pull_dir(&record))?
+        } else {
+            let all = self.checkouts(&thread.id).ok()?.into_iter();
+            let mut all = all.filter(|c| !c.missing && c.kind != Kind::Module);
+            let (name, found) = all.find_map(|c| Some((c.name, look(&c.path)?)))?;
+            let link = text(&found, "/url");
+            let keep = |r: &mut Record| drop(r.pulls.insert(name.unwrap_or_default(), link));
+            self.edit(&thread.id, keep).ok();
+            found
+        };
         Some((text(&found, "/url"), text(&found, "/state").to_lowercase()))
     }
+}
+
+fn can_return(record: &Record) -> bool {
+    let branch = record.thread.branch.as_deref().unwrap_or_default();
+    let repo = record.repo.as_deref().map(Path::new);
+    !branch.is_empty() && repo.is_some_and(|r| git::knows(r, &format!("refs/heads/{branch}")))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use shed_ui_core::Linked;
 
     #[test]
     fn time_wakes_settles_and_archives_but_leaves_what_is_pinned_busy_or_unread() {
@@ -198,7 +303,18 @@ mod tests {
             pull_state: Some("merged".into()),
             ..old.clone()
         };
-        assert_eq!(is(merged, 0), Some(Due::Settle));
+        assert_eq!(is(merged.clone(), 0), Some(Due::Settle));
+        let with = |kind, state: &str| Thread {
+            linked: vec![Linked {
+                kind,
+                state: Some(state.into()),
+                ..Linked::default()
+            }],
+            ..merged.clone()
+        };
+        assert_eq!(is(with(Tie::Pull, "open"), 0), None);
+        assert_eq!(is(with(Tie::Pull, "merged"), 0), Some(Due::Settle));
+        assert_eq!(is(with(Tie::Issue, "open"), 0), Some(Due::Settle));
         let asleep = Thread {
             snoozed: Some(DAY),
             ..old.clone()

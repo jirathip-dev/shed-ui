@@ -1,12 +1,14 @@
 use gpui::prelude::*;
-use gpui::{App, Context, FontWeight, Window, div, px};
-use shed_ui_core::{Git, Thread, fmt};
+use gpui::{AnyElement, App, Context, FontWeight, Window, div, px};
+use shed_ui_core::place::{pull_place, within};
+use shed_ui_core::{Git, GitCall, Reply, Repo, Thread, fmt};
 use shed_ui_kit::{Icon, Kind, Theme, button, icon, icon_button, rule};
 
 use super::workspace::Workspace;
-use crate::base::here::News;
+use crate::base::here::{News, Wish};
 use crate::base::look::pull_color;
 use crate::base::part::{Asks, Slot, fill};
+use crate::base::text::repo_name;
 
 impl Workspace {
     pub(super) fn details_shown(&self, cx: &App) -> bool {
@@ -94,19 +96,41 @@ impl Workspace {
                 n => format!("{n} changed files"),
             }))
             .when(count > 0, |s| {
-                s.child(div().text_color(t.ok).child(format!("+{}", git.additions)))
-                    .child(div().text_color(t.bad).child(format!("-{}", git.deletions)))
+                s.child(div().text_color(t.plus).child(format!("+{}", git.additions)))
+                    .child(div().text_color(t.minus).child(format!("-{}", git.deletions)))
             })
             .on_click(cx.listener(|this, _, window, cx| this.toggle("diff", window, cx)))
     }
 
-    fn pull_row(thread: &Thread, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
+    fn pull_row(thread: &Thread, git: Option<&Git>, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
         let t = Theme::of(cx);
         let link = thread.pull_request.clone()?;
         let number = link.rsplit('/').next().unwrap_or_default().to_owned();
-        let place = thread.project.as_ref().map(|p| format!("pull/{p}/{number}"));
+        let place = pull_place(thread, git);
         let word = thread.pull_state.clone().unwrap_or_else(|| "open".into());
         let color = pull_color(&word, &t);
+        let (id, on) = (thread.id.clone(), !thread.watched);
+        let hint = if on {
+            "Watch: the agent hears of checks, comments and conflicts"
+        } else {
+            "Stop watching"
+        };
+        let eye = icon(Icon::Eye, 14., if on { t.faint } else { t.primary });
+        let watch = div()
+            .id("watch-pr")
+            .role(gpui::accesskit::Role::Button)
+            .aria_label(hint)
+            .tooltip(shed_ui_kit::tip(hint))
+            .p(px(4.))
+            .rounded(px(5.))
+            .hover(move |s| s.bg(t.active))
+            .child(eye)
+            .on_click(cx.listener(move |this, _, window, cx| {
+                cx.stop_propagation();
+                let thread = id.clone();
+                this.tell(GitCall::Watch { thread, on }, window, cx);
+            }));
+        let watch = (word == "open" && thread.parent.is_none()).then_some(watch);
         Some(
             div()
                 .id("open-pr")
@@ -121,6 +145,7 @@ impl Workspace {
                 .hover(move |s| s.bg(t.hover))
                 .child(icon(Icon::Pull, 14., color))
                 .child(div().flex_1().child(format!("Pull request #{number}")))
+                .children(watch)
                 .child(shed_ui_kit::tag(word.to_lowercase(), color))
                 .on_click(cx.listener(move |this, _, _, cx| match &place {
                     Some(place) => this.go(place.clone(), cx),
@@ -128,6 +153,62 @@ impl Workspace {
                     None => {}
                 })),
         )
+    }
+
+    fn repo_rows(git: &Git, cx: &Context<Self>) -> Vec<AnyElement> {
+        let t = Theme::of(cx);
+        let row = |(i, r): (usize, &Repo)| {
+            let (name, on) = (r.name.clone(), r.name == git.at);
+            let side = match (r.missing, r.changed) {
+                (true, _) => "Add".to_owned(),
+                (false, 0) => String::new(),
+                (false, n) => n.to_string(),
+            };
+            let missing = r.missing;
+            div()
+                .id(("repo", i))
+                .role(gpui::accesskit::Role::Button)
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .min_h(px(26.))
+                .px(px(6.))
+                .mx(px(-6.))
+                .rounded(px(7.))
+                .cursor_pointer()
+                .when(on, |s| s.bg(t.active))
+                .when(missing, |s| s.text_color(t.muted))
+                .hover(move |s| s.bg(t.hover))
+                .child(icon(if missing { Icon::Plus } else { Icon::Folder }, 14., t.faint))
+                .child(div().flex_1().min_w_0().truncate().child(repo_name(name.as_deref())))
+                .child(div().text_color(t.muted).child(side))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    if missing {
+                        this.add_repo(name.as_deref(), window, cx);
+                    } else {
+                        this.wish(Wish::Repo(name.clone()), cx);
+                    }
+                }))
+                .into_any_element()
+        };
+        git.repos.iter().enumerate().map(row).collect()
+    }
+
+    fn add_repo(&self, name: Option<&str>, window: &Window, cx: &Context<Self>) {
+        let Some(id) = self.thread_id(cx) else { return };
+        let thread = within(&id, name);
+        self.ask(GitCall::Join { thread }, window, cx, |this, reply, _, cx| {
+            if let Reply::Git { git } = reply {
+                this.here.update(cx, |here, _| here.git = Some(git));
+            }
+        });
+    }
+
+    fn pull_button(git: &Git, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
+        let label = format!("Pull {} new", git.behind);
+        let pull = button("pull", label, Kind::Outline, cx).mt(px(4.));
+        let behind = git.upstream && git.behind > 0;
+        behind.then(|| pull.on_click(cx.listener(|this, _, _, cx| this.tell_all(News::Pull, cx))))
     }
 
     fn git_rows(&self, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
@@ -142,7 +223,9 @@ impl Workspace {
             (0, b) => format!("↓{b}"),
             (a, b) => format!("↑{a} ↓{b}"),
         };
-        let ship = git.unfinished(thread.pull_request.is_some());
+        let pull = git.repos.iter().find(|r| r.name == git.at);
+        let pull = pull.map_or(thread.pull_request.is_some(), |r| r.pull_request.is_some());
+        let ship = git.unfinished(pull);
         Some(
             div()
                 .flex()
@@ -170,8 +253,10 @@ impl Workspace {
                         )
                         .child(div().text_color(t.muted).child(track)),
                 )
+                .children(Self::repo_rows(git, cx))
                 .child(Self::changes(git, cx))
-                .children(Self::pull_row(thread, cx))
+                .children(Self::pull_row(thread, Some(git), cx))
+                .children(Self::pull_button(git, cx))
                 .when(ship, |s| {
                     let label = if count > 0 { "Commit, push & PR" } else { "Push & PR" };
                     s.child(

@@ -23,6 +23,7 @@ fn an_agent_can_read_a_thread_that_a_message_names() {
     let old = rig.start(&project, false).id;
     rig.finish(&old, "Fix the login page", "It needs a label");
     let new = rig.start(&project, false).id;
+    until("both prompts", || (rig.prompts().len() == 2).then_some(()));
     rig.finish(&new, "Fix the login page", "Which one?");
 
     let found = offered(&rig, &new, false, "login");

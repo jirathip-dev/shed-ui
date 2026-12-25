@@ -3,7 +3,9 @@ use std::rc::Rc;
 use gpui::prelude::*;
 use gpui::{AnyElement, Context, Div, MouseButton, StyledText, Window, div, px, uniform_list};
 use shed_ui_core::TerminalCall;
-use shed_ui_kit::{Icon, MONO, Side, Theme, Words, dots, icon_button, item, menu, menu_label, popover, segment};
+use shed_ui_kit::{
+    Icon, MONO, Passage, Side, Theme, Words, dots, icon_button, item, menu, menu_label, popover, segment,
+};
 
 use super::screen::line;
 use super::{LINE, Past, SIZE, Shell, Terminal};
@@ -31,7 +33,7 @@ impl Terminal {
         let id = here.open.as_ref()?.thread.project.as_ref()?;
         let project = here.project(id)?;
         let body = (self.menu("scripts", cx)).then(|| {
-            let rows = project.scripts.iter().map(|script| {
+            let rows = project.all_scripts().into_iter().map(|script| {
                 let name = script.name.clone();
                 item(
                     format!("script-{name}"),
@@ -42,7 +44,7 @@ impl Terminal {
                 )
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.no_menu(cx);
-                    this.start(Some(name.clone()), window, cx);
+                    this.run(&name, window, cx);
                 }))
             });
             let place = format!("project/{id}");
@@ -163,7 +165,7 @@ impl Terminal {
                     cx.notify();
                 }),
             )
-            .child(body)
+            .child(Passage::new(("screen-text", at), body))
             .into_any_element()
     }
 

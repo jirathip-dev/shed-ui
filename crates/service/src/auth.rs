@@ -21,7 +21,7 @@ fn random<const N: usize>() -> Result<[u8; N], Error> {
     Ok(bytes)
 }
 
-fn hex(bytes: &[u8]) -> String {
+pub fn hex(bytes: &[u8]) -> String {
     bytes.iter().fold(String::new(), |mut out, b| {
         write!(out, "{b:02x}").ok();
         out
@@ -36,8 +36,28 @@ pub fn new_token() -> Result<String, Error> {
     random::<32>().map(|b| hex(&b))
 }
 
+/// The HMAC-SHA256 of `text`, as RFC 2104 makes it.
+pub fn seal(secret: &[u8], text: &[u8]) -> Vec<u8> {
+    let mut key = [0_u8; 64];
+    let short = Sha256::digest(secret);
+    let secret = if secret.len() > key.len() { &short[..] } else { secret };
+    key.iter_mut().zip(secret).for_each(|(k, s)| *k = *s);
+    let inner = Sha256::new().chain_update(key.map(|k| k ^ 0x36)).chain_update(text);
+    let outer = Sha256::new().chain_update(key.map(|k| k ^ 0x5c));
+    outer.chain_update(inner.finalize()).finalize().to_vec()
+}
+
+/// The same seal, in letters and digits.
+pub fn sealed(secret: &[u8], text: &[u8]) -> String {
+    hex(&seal(secret, text))
+}
+
 pub fn hash(token: &str) -> String {
-    hex(&Sha256::digest(token.as_bytes()))
+    hash_bytes(token.as_bytes())
+}
+
+pub fn hash_bytes(bytes: &[u8]) -> String {
+    hex(&Sha256::digest(bytes))
 }
 
 /// The token this machine's own apps use, made on first run and readable by its owner only.
@@ -81,6 +101,14 @@ impl Pairing {
         };
         *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(code);
         Ok((text, expires))
+    }
+
+    /// The open code, with when it expires.
+    pub fn shown(&self, at: u64) -> Option<(String, u64)> {
+        let slot = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        slot.as_ref()
+            .filter(|c| c.expires > at)
+            .map(|c| (c.text.clone(), c.expires))
     }
 
     /// Use the open code up. Five wrong tries close it.

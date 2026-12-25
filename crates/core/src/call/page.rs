@@ -8,4 +8,5 @@ use crate::page::Arg;
 pub enum PageCall {
     Show { place: String },
     Act { act: String, args: Vec<Arg> },
+    Find { link: String },
 }

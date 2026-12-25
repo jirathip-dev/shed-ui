@@ -10,13 +10,14 @@ use axum::response::{IntoResponse, Response};
 use futures_util::stream;
 use serde_json::{Value, json};
 
-use super::{OWN, listed};
+use super::{OWN, listed, reaches};
 use crate::auth::hash;
 use crate::hub::Hub;
 
 const PROTOCOL: &str = "2025-06-18";
 
-fn answer(id: &Value, result: &Value) -> Value {
+/// The answer to a message of the protocol.
+pub fn answer(id: &Value, result: &Value) -> Value {
     json!({"jsonrpc": "2.0", "id": id, "result": result})
 }
 
@@ -24,19 +25,49 @@ fn refusal(id: &Value, code: i32, why: &str) -> Value {
     json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": why}})
 }
 
+fn lacks(given: &Value, key: &str) -> bool {
+    match given.get(key) {
+        None | Some(Value::Null) => true,
+        Some(Value::String(text)) => text.trim().is_empty(),
+        Some(_) => false,
+    }
+}
+
+/// The first parameter that is missing.
+pub fn lacking<'a>(needs: &[&'a str], given: &Value) -> Option<&'a str> {
+    needs.iter().copied().find(|n| lacks(given, n))
+}
+
 fn run(hub: &Arc<Hub>, thread: &str, params: &Value) -> Value {
     let name = super::text(params, "name");
     let given = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
     let done = match hub.own_tools().find(|t| t.name == name) {
         None => Err("There is no such tool".to_owned()),
-        Some(tool) => match tool.needs.iter().find(|n| super::text(&given, n).is_empty()) {
+        Some(tool) if (reaches(tool.name) || !super::text(&given, "computer").is_empty()) && hub.bounded(thread) => {
+            Err(
+                "Another computer started this thread over a link without full access, so it may not do this"
+                    .to_owned(),
+            )
+        }
+        Some(tool) => match lacking(tool.needs, &given) {
             Some(lacking) => Err(format!("Give {lacking}")),
-            None => (tool.run)(hub, thread, &given).map_err(|e| e.0),
+            None => crate::far::carried(hub, thread, tool.name, &given)
+                .unwrap_or_else(|| (tool.run)(hub, thread, &given))
+                .map_err(|e| e.0),
         },
     };
     let failed = done.is_err();
     let text = done.unwrap_or_else(|why| why);
     json!({"content": [{"type": "text", "text": text}], "isError": failed})
+}
+
+impl Hub {
+    /// Whether a request comes from the agent of `thread`.
+    pub fn is_agent_of(&self, thread: &str, headers: &HeaderMap) -> bool {
+        let pass = headers.get(AUTHORIZATION).and_then(|v| v.to_str().ok());
+        let pass = pass.and_then(|v| v.strip_prefix("Bearer ")).unwrap_or_default();
+        hash(pass) == hash(&self.pass(thread)) && self.world().thread(thread).is_ok()
+    }
 }
 
 /// One message of the Model Context Protocol from a thread's agent.
@@ -46,33 +77,42 @@ pub async fn serve(
     headers: HeaderMap,
     Json(message): Json<Value>,
 ) -> Response {
-    let pass = headers.get(AUTHORIZATION).and_then(|v| v.to_str().ok());
-    let pass = pass.and_then(|v| v.strip_prefix("Bearer ")).unwrap_or_default();
-    if hash(pass) != hash(&hub.pass(&thread)) || hub.world().thread(&thread).is_err() {
+    if !hub.is_agent_of(&thread, &headers) {
         return StatusCode::UNAUTHORIZED.into_response();
     }
+    let linked = !hub.computers().is_empty();
+    let all: Vec<Value> = hub.own_tools().map(|t| listed(t, linked)).collect();
+    talk(&message, &json!({"tools": {}}), &all, move |params| {
+        run(&hub, &thread, params)
+    })
+}
+
+/// Answer one message of the protocol, with what this server can, its tools and what runs them.
+pub fn talk(
+    message: &Value,
+    can: &Value,
+    tools: &[Value],
+    run: impl FnOnce(&Value) -> Value + Send + 'static,
+) -> Response {
     let Some(id) = message.get("id").cloned() else {
         return StatusCode::ACCEPTED.into_response();
     };
     let params = message.get("params").cloned().unwrap_or_default();
-    match super::text(&message, "method") {
+    match super::text(message, "method") {
         "initialize" => {
             let version = Some(super::text(&params, "protocolVersion")).filter(|v| !v.is_empty());
             let about = json!({
                 "protocolVersion": version.unwrap_or(PROTOCOL),
-                "capabilities": {"tools": {}},
+                "capabilities": can,
                 "serverInfo": {"name": OWN, "version": env!("CARGO_PKG_VERSION")},
             });
             Json(answer(&id, &about)).into_response()
         }
         "ping" => Json(answer(&id, &json!({}))).into_response(),
-        "tools/list" => {
-            let all: Vec<Value> = hub.own_tools().map(listed).collect();
-            Json(answer(&id, &json!({"tools": all}))).into_response()
-        }
+        "tools/list" => Json(answer(&id, &json!({"tools": tools}))).into_response(),
         "tools/call" => {
             let work = async move {
-                let done = tokio::task::spawn_blocking(move || run(&hub, &thread, &params)).await;
+                let done = tokio::task::spawn_blocking(move || run(&params)).await;
                 let message = done.map_or_else(
                     |_| refusal(&id, -32603, "The service failed on that call"),
                     |result| answer(&id, &result),

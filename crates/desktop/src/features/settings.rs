@@ -67,13 +67,47 @@ impl Part for Settings {
 }
 
 impl Settings {
+    fn change_lines(&self, cx: &Context<Self>) -> [Div; 2] {
+        let hue = |id: &'static str, label: &'static str, blue: bool| {
+            segment(id, label, self.here.read(cx).prefs.changes.blue == blue, cx).on_click(cx.listener(
+                move |this, _, window, cx| {
+                    this.set_prefs(|p| p.changes.blue = blue, cx);
+                    let look = this.here.read(cx).prefs.appearance();
+                    Theme::apply(look, window.appearance(), blue, cx);
+                },
+            ))
+        };
+        let hues = div()
+            .flex()
+            .gap(px(2.))
+            .child(hue("green", "Green and red", false))
+            .child(hue("blue", "Blue and orange", true));
+        let calm = self.here.read(cx).prefs.changes.calm;
+        let calm_switch = switch("calm", "Hide changes of white space", calm, cx)
+            .on_click(cx.listener(move |this, _, _, cx| this.set_prefs(|p| p.changes.calm = !calm, cx)));
+        [
+            line(
+                "Colours of changes",
+                "What was added and removed. Blue and orange are easier to tell apart for some eyes.",
+                hues,
+                cx,
+            ),
+            line(
+                "Hide changes of white space",
+                "In the Changes panel and in pull requests.",
+                calm_switch,
+                cx,
+            ),
+        ]
+    }
+
     fn general(&self, cx: &Context<Self>) -> Div {
         let look = |id: &'static str, label: &'static str| {
             segment(id, label, self.here.read(cx).prefs.appearance == id, cx).on_click(cx.listener(
                 move |this, _, window, cx| {
                     this.set_prefs(|p| id.clone_into(&mut p.appearance), cx);
-                    let look = this.here.read(cx).prefs.appearance();
-                    Theme::apply(look, window.appearance(), cx);
+                    let prefs = &this.here.read(cx).prefs;
+                    Theme::apply(prefs.appearance(), window.appearance(), prefs.changes.blue, cx);
                 },
             ))
         };
@@ -111,6 +145,7 @@ impl Settings {
             .map_or_else(|| "Not running".to_owned(), |v| format!("Version {v}"));
         card(cx)
             .child(line("Appearance", "Follow the system, or always use one.", looks, cx))
+            .children(self.change_lines(cx))
             .child(line(
                 "New worktree by default",
                 "Give each new thread its own checkout and branch.",

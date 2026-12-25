@@ -1,5 +1,7 @@
 use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
 
+use crate::{aim, tex};
+
 /// A run of text with one style.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 #[expect(clippy::struct_excessive_bools, reason = "text styles are independent")]
@@ -36,6 +38,13 @@ pub enum Block {
         head: Vec<Vec<Span>>,
         rows: Vec<Vec<Vec<Span>>>,
     },
+    Formula {
+        tex: String,
+    },
+    Picture {
+        path: String,
+        name: String,
+    },
     Rule,
 }
 
@@ -51,6 +60,8 @@ struct Reader {
     row: Vec<Vec<Span>>,
     head: Vec<Vec<Span>>,
     rows: Vec<Vec<Vec<Span>>>,
+    tight: bool,
+    picture: Option<String>,
 }
 
 impl Reader {
@@ -77,6 +88,46 @@ impl Reader {
             }
             _ => self.spans.push(next),
         }
+    }
+
+    fn apart(&mut self) {
+        if self.marker.is_some() || !self.spans.is_empty() {
+            self.flush();
+        }
+    }
+
+    fn formula(&mut self, tex: &str, own: bool) {
+        if own && !self.tight {
+            self.apart();
+            let tex = tex.trim().to_owned();
+            self.out.push(Block::Formula { tex });
+            return;
+        }
+        let kept = self.style.italic;
+        for (text, slanted) in tex::line(&tex::read(tex)) {
+            self.style.italic = kept || slanted;
+            self.push(&text);
+        }
+        self.style.italic = kept;
+    }
+
+    fn see(&mut self, link: &str) {
+        match aim::picture(link).filter(|_| !self.tight) {
+            Some(path) => {
+                self.apart();
+                self.picture = Some(path);
+            }
+            None => self.style.link = Some(link.to_owned()),
+        }
+    }
+
+    fn seen(&mut self) {
+        let Some(path) = self.picture.take() else {
+            self.style.link = None;
+            return;
+        };
+        let name = std::mem::take(&mut self.spans).into_iter().map(|s| s.text).collect();
+        self.out.push(Block::Picture { path, name });
     }
 
     fn html(&mut self, text: &str) {
@@ -173,7 +224,9 @@ impl Reader {
             Tag::Strong => self.style.bold = true,
             Tag::Emphasis => self.style.italic = true,
             Tag::Strikethrough => self.style.strike = true,
-            Tag::Link { dest_url, .. } | Tag::Image { dest_url, .. } => self.style.link = Some(dest_url.to_string()),
+            Tag::Link { dest_url, .. } => self.style.link = Some(dest_url.to_string()),
+            Tag::Image { dest_url, .. } => self.see(&dest_url),
+            Tag::Heading { .. } | Tag::Table(_) => self.tight = true,
             Tag::BlockQuote(_) => self.quotes += 1,
             Tag::List(first) => {
                 if self.marker.is_some() {
@@ -210,7 +263,8 @@ impl Reader {
             TagEnd::Strong => self.style.bold = false,
             TagEnd::Emphasis => self.style.italic = false,
             TagEnd::Strikethrough => self.style.strike = false,
-            TagEnd::Link | TagEnd::Image => self.style.link = None,
+            TagEnd::Link => self.style.link = None,
+            TagEnd::Image => self.seen(),
             TagEnd::BlockQuote(_) => self.quotes = self.quotes.saturating_sub(1),
             TagEnd::Paragraph | TagEnd::HtmlBlock => self.flush(),
             TagEnd::Heading(level) => {
@@ -218,19 +272,18 @@ impl Reader {
                     + u8::from(level > pulldown_cmark::HeadingLevel::H2)
                     + 1;
                 let spans = std::mem::take(&mut self.spans);
+                self.tight = false;
                 self.out.push(Block::Heading { level, spans });
             }
-            TagEnd::Item => {
-                if self.marker.is_some() || !self.spans.is_empty() {
-                    self.flush();
-                }
-            }
+            TagEnd::Item => self.apart(),
             TagEnd::List(_) => drop(self.lists.pop()),
             TagEnd::CodeBlock => {
                 if let Some((language, text)) = self.code.take() {
-                    self.out.push(Block::Code {
-                        language,
-                        text: text.trim_end_matches('\n').to_owned(),
+                    let text = text.trim_end_matches('\n').to_owned();
+                    self.out.push(if language == "math" {
+                        Block::Formula { tex: text }
+                    } else {
+                        Block::Code { language, text }
                     });
                 }
             }
@@ -245,6 +298,7 @@ impl Reader {
             }
             TagEnd::Table => {
                 let (head, rows) = (std::mem::take(&mut self.head), std::mem::take(&mut self.rows));
+                self.tight = false;
                 self.out.push(Block::Table { head, rows });
             }
             _ => {}
@@ -258,40 +312,20 @@ fn attribute(tag: &str, name: &str) -> Option<String> {
     rest.split(quote).nth(1).map(str::to_owned)
 }
 
-/// A message as someone would read it out; code blocks are left out.
-#[must_use]
-pub fn spoken(text: &str) -> String {
-    let flat = |spans: &[Span]| spans.iter().map(|s| s.text.as_str()).collect::<String>();
-    let said = parse(text).into_iter().filter_map(|block| match block {
-        Block::Heading { spans, .. } | Block::Text { spans, .. } | Block::Item { spans, .. } => Some(flat(&spans)),
-        Block::Table { head, rows } => {
-            let lines = std::iter::once(&head).chain(&rows);
-            let lines = lines.map(|cells| cells.iter().map(|c| flat(c)).collect::<Vec<_>>().join(", "));
-            Some(lines.collect::<Vec<_>>().join(".\n"))
-        }
-        Block::Code { .. } | Block::Rule => None,
-    });
-    let ended = |line: String| {
-        let line = line.trim().to_owned();
-        if line.is_empty() || line.ends_with(['.', '!', '?', ':', ';', ',']) {
-            line
-        } else {
-            line + "."
-        }
-    };
-    let lines: Vec<String> = said.map(ended).filter(|l| !l.is_empty()).collect();
-    lines.join("\n")
-}
-
 /// Read a message's Markdown; common HTML becomes styles, and other tags stay as text.
 #[must_use]
 pub fn parse(text: &str) -> Vec<Block> {
     let mut reader = Reader::default();
-    for event in Parser::new_ext(
-        text,
-        Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS,
-    ) {
+    let text = tex::dollars(text);
+    let wide = Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS;
+    let events = Parser::new_ext(&text, wide | Options::ENABLE_MATH).into_offset_iter();
+    for (event, range) in events {
         match event {
+            Event::InlineMath(_) if text.as_bytes().get(range.end).is_some_and(u8::is_ascii_alphanumeric) => {
+                reader.push(text.get(range).unwrap_or_default());
+            }
+            Event::InlineMath(t) => reader.formula(&t, false),
+            Event::DisplayMath(t) => reader.formula(&t, true),
             Event::Start(tag) => reader.open(tag),
             Event::End(tag) => reader.close(tag),
             Event::Text(t) => reader.push(&t),
@@ -305,7 +339,7 @@ pub fn parse(text: &str) -> Vec<Block> {
             Event::HardBreak => reader.push("\n"),
             Event::Rule => reader.out.push(Block::Rule),
             Event::TaskListMarker(done) => reader.marker = Some(if done { "☑" } else { "☐" }.to_owned()),
-            _ => {}
+            Event::FootnoteReference(_) => {}
         }
     }
     reader.flush();
@@ -318,16 +352,6 @@ mod tests {
 
     fn plain(spans: &[Span]) -> String {
         spans.iter().map(|s| s.text.as_str()).collect()
-    }
-
-    #[test]
-    fn reading_aloud_skips_code_and_marks() {
-        let text = "# Done\n\nThe **greeting** is in `main.rs`\n\n```rust\nfn main() {}\n```\n\n- It builds!\n\n|File|Lines|\n|-|-|\n|a|2|";
-        assert_eq!(
-            spoken(text),
-            "Done.\nThe greeting is in main.rs.\nIt builds!\nFile, Lines.\na, 2."
-        );
-        assert_eq!(spoken("```\nx\n```"), "");
     }
 
     #[test]
@@ -378,6 +402,43 @@ mod tests {
             })
             .collect();
         assert_eq!(texts, ["Notes", "One two\nthree", "Chart"]);
+    }
+
+    #[test]
+    fn formulas_are_read_and_prices_are_not() {
+        let text = |t: &str| match parse(t).as_slice() {
+            [Block::Text { spans, .. }] => plain(spans),
+            other => format!("{other:?}"),
+        };
+        assert_eq!(text(r"So $x^2$ or \(a_1\)."), "So x² or a₁.");
+        for prose in ["From $5 to $10", "US$5,US$6", "echo $HOME/$USER", "one $ sign"] {
+            assert_eq!(text(prose), prose);
+        }
+        let tex = r"\frac{1}{2}".to_owned();
+        let own = [Block::Formula { tex: tex.clone() }];
+        for shown in [
+            format!("$$\n{tex}\n$$"),
+            format!("\\[ {tex} \\]"),
+            format!("```math\n{tex}\n```"),
+        ] {
+            assert_eq!(parse(&shown), own, "{shown}");
+        }
+        assert!(matches!(
+            parse("| a |\n|-|\n| $$x$$ |").as_slice(),
+            [Block::Table { .. }]
+        ));
+    }
+
+    #[test]
+    fn pictures_of_the_thread_stand_alone() {
+        let blocks = parse("See ![A shot](out/a%20b.png) now\n\n![far](https://a.example/x.png)");
+        let shot = Block::Picture {
+            path: "out/a b.png".into(),
+            name: "A shot".into(),
+        };
+        assert_eq!((blocks.len(), &blocks[1]), (4, &shot));
+        assert!(matches!(&blocks[3], Block::Text { spans, .. } if spans[0].link.is_some()));
+        assert!(matches!(parse("# ![x](a.png)").as_slice(), [Block::Heading { .. }]));
     }
 
     #[test]

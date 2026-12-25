@@ -1,32 +1,23 @@
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use shed_client::Shed;
 use shed_client::proto::{AcpSession, EventKind};
 use shed_ui_core::{
-    Agent, Body, Defaults, Detail, Device, Event, Item, Named, Project, Screen, Snapshot, Status, Thread,
+    Agent, Body, Defaults, Detail, Device, Event, Item, Limit, Named, Project, Screen, Snapshot, Status, Thread,
+    folders,
 };
 use tokio::sync::broadcast;
 
 use crate::auth::{LOCAL, Pairing, hash, local_token};
-use crate::db::{Db, Held, Record};
+use crate::config::Config;
+use crate::db::{DATABASE, Db, Held, Record};
 use crate::fold::{Change, Fold};
 use crate::own::{Ask, Asked};
-use crate::{Error, fail, now};
+use crate::{Error, fail, moment, now};
 
 pub const SOURCE: &str = "shed-ui";
-
-/// Where the service keeps its data and finds shed.
-#[derive(Debug, Clone)]
-pub struct Config {
-    pub data: PathBuf,
-    pub shed: PathBuf,
-    /// The GitHub command line.
-    pub gh: PathBuf,
-    /// Where agents on this computer reach the service, if they can.
-    pub port: Option<u16>,
-}
 
 /// Where a new thread works.
 pub enum Seat {
@@ -74,8 +65,18 @@ pub struct Hub {
     events: broadcast::Sender<(u64, Event)>,
     told: Mutex<u64>,
     pub(crate) local: String,
-    pub(crate) runs: Mutex<()>,
+    pub(crate) runs: crate::flows::Desk,
     asked: Mutex<BTreeMap<String, Asked>>,
+    pub(crate) guides: crate::guide::Runs,
+    pub(crate) lines: crate::relay::Lines,
+    pub(crate) desk: crate::oauth::Desk,
+    pub(crate) looks: crate::review::Looks,
+    pub(crate) health: crate::health::Health,
+    pub(crate) spent: crate::spent::Ledger,
+    pub(crate) vault: crate::vault::Vault,
+    pub(crate) gate: crate::outside::Gate,
+    pub(crate) chrome: crate::chrome::Desk,
+    pub(crate) sizes: crate::device::Sizes,
 }
 
 impl Hub {
@@ -83,15 +84,17 @@ impl Hub {
         use std::os::unix::fs::PermissionsExt as _;
         std::fs::create_dir_all(&config.data)?;
         std::fs::set_permissions(&config.data, std::fs::Permissions::from_mode(0o700))?;
-        let db = Db::open(&config.data.join("shed-ui.sqlite"))?;
+        let db = Db::open(&config.data.join(DATABASE))?;
         let local = hash(&local_token(&config.data.join("token"))?);
         let threads = db
             .records()?
             .into_iter()
             .map(|record| (record.thread.id.clone(), Live::again(record)))
             .collect();
+        let mut projects = db.projects()?;
+        folders::line_up(&mut projects);
         let world = World {
-            projects: db.projects()?,
+            projects,
             defaults: db.get("defaults")?.unwrap_or_default(),
             seq: db.get("seq")?.unwrap_or(0),
             db,
@@ -103,6 +106,8 @@ impl Hub {
         };
         let (events, _) = broadcast::channel(4_096);
         Ok(Arc::new(Self {
+            health: crate::health::Health::new(&config.data),
+            spent: crate::spent::Ledger::new(&config.data)?,
             config,
             pairing: Pairing::default(),
             pulls: Mutex::default(),
@@ -110,8 +115,16 @@ impl Hub {
             events,
             told: Mutex::default(),
             local,
-            runs: Mutex::default(),
+            runs: crate::flows::Desk::default(),
             asked: Mutex::default(),
+            guides: Mutex::default(),
+            lines: Mutex::default(),
+            desk: crate::oauth::Desk::default(),
+            looks: crate::review::Looks::default(),
+            vault: crate::vault::Vault::default(),
+            gate: crate::outside::Gate::default(),
+            chrome: crate::chrome::Desk::default(),
+            sizes: crate::device::Sizes::default(),
         }))
     }
 
@@ -189,6 +202,8 @@ impl Hub {
             threads: world.threads.values().map(|l| l.record.thread.clone()).collect(),
             agents: world.agents.clone(),
             defaults: world.defaults.clone(),
+            strains: self.health.strains(),
+            fleet: crate::far::fleet(&world),
         }
     }
 
@@ -204,10 +219,15 @@ impl Hub {
         if next.is_some() || ended {
             let (hub, id) = (Arc::clone(self), id.to_owned());
             std::thread::spawn(move || {
+                let waits = next.is_none();
                 if let Some(held) = next {
                     hub.send(&id, &held.text, held.files).ok();
                 }
                 hub.step_runs();
+                if waits {
+                    hub.learn_limit(&id);
+                    hub.suggest(&id);
+                }
             });
         }
     }
@@ -256,6 +276,7 @@ impl Live {
             Change::Approval(approval) => {
                 if approval.is_some() {
                     (thread.status, thread.snoozed) = (Status::Approval, None);
+                    thread.rise(moment());
                 }
                 if self.record.approval != approval {
                     self.record.approval = approval;
@@ -267,22 +288,11 @@ impl Live {
                 (thread.updated, thread.settled, thread.error) = (now(), false, None);
             }
             Change::Resumed => {
-                if thread.status == Status::Approval && self.asks.is_empty() {
+                if thread.status == Status::Approval && !self.asks.iter().any(Ask::blocks) {
                     thread.status = Status::Working;
                 }
             }
-            Change::Ended { failed } => {
-                if thread.status.busy() {
-                    (thread.unread, thread.updated, thread.snoozed) = (true, now(), None);
-                    let go = !std::mem::take(&mut self.halted) && !self.record.held.is_empty();
-                    next = go.then(|| self.record.held.remove(0));
-                }
-                thread.status = if failed { Status::Failed } else { Status::Idle };
-                thread.working_since = None;
-                if !std::mem::take(&mut self.asks).is_empty() {
-                    emit(self.asked(id));
-                }
-            }
+            Change::Ended { failed, limited } => next = self.ended(id, failed, limited, emit),
             Change::Session(s) => {
                 self.adopt(&s);
                 emit(self.offers(id));
@@ -296,6 +306,44 @@ impl Live {
         next
     }
 
+    fn ended(&mut self, id: &str, failed: bool, limited: bool, emit: &mut dyn FnMut(Event)) -> Option<Held> {
+        let thread = &mut self.record.thread;
+        let mut next = None;
+        if thread.status.busy() {
+            (thread.unread, thread.updated, thread.snoozed) = (true, now(), None);
+            thread.rise(moment());
+            let go = !std::mem::take(&mut self.halted) && !limited && !self.record.held.is_empty();
+            next = go.then(|| self.record.held.remove(0));
+            thread.limit = limited.then(|| Limit {
+                since: now(),
+                ..Limit::default()
+            });
+            if !limited {
+                self.record.resumed = 0;
+            }
+        }
+        thread.status = if failed { Status::Failed } else { Status::Idle };
+        thread.working_since = None;
+        let count = self.asks.len();
+        self.asks.retain(|a| !a.blocks());
+        if self.asks.len() < count {
+            emit(self.asked(id));
+        }
+        next
+    }
+
+    fn hush(&mut self, before: &Thread) {
+        let thread = &mut self.record.thread;
+        if !before.status.busy() || thread.status.busy() || !std::mem::take(&mut self.record.quiet) {
+            return;
+        }
+        let kept = thread.pinned || thread.watched || before.snoozed.is_some() || !self.record.held.is_empty();
+        let silent = self.fold.as_ref().is_some_and(Fold::silent);
+        if silent && !kept && thread.status == Status::Idle {
+            (thread.settled, thread.unread) = (true, false);
+        }
+    }
+
     fn asked(&self, id: &str) -> Event {
         Event::Approval {
             thread: id.to_owned(),
@@ -303,7 +351,12 @@ impl Live {
         }
     }
 
-    fn offers(&self, id: &str) -> Event {
+    /// Forget what the agent offered, before another one takes its place.
+    pub fn forget_offers(&mut self) {
+        (self.modes, self.mode, self.commands) = (Vec::new(), None, Vec::new());
+    }
+
+    pub fn offers(&self, id: &str) -> Event {
         Event::Offers {
             thread: id.to_owned(),
             modes: self.modes.clone(),
@@ -348,7 +401,7 @@ impl World {
             .ok_or_else(|| Error("That project is gone".into()))
     }
 
-    /// The values a project gives its agents, terminals and preparation.
+    /// The values of a project as they were written down.
     pub fn values_of(&self, project: Option<&str>) -> Result<BTreeMap<String, String>, Error> {
         let Some(project) = project else {
             return Ok(BTreeMap::new());
@@ -415,7 +468,7 @@ impl World {
         let record = live.record.clone();
         self.db.save(&record, &[])?;
         emit(Event::Thread {
-            thread: record.thread.clone(),
+            thread: Box::new(record.thread.clone()),
         });
         Ok(record.thread)
     }
@@ -433,6 +486,23 @@ impl World {
             item,
         });
         Ok(at)
+    }
+
+    /// The modes each agent offered last.
+    pub fn known_modes(&self) -> Result<BTreeMap<String, Vec<Named>>, Error> {
+        Ok(self.db.get("modes")?.unwrap_or_default())
+    }
+
+    fn learn_modes(&mut self, id: &str, modes: &[Named]) -> bool {
+        let mut known = self.known_modes().unwrap_or_default();
+        if modes.is_empty() || known.get(id).is_some_and(|k| k == modes) {
+            return false;
+        }
+        for agent in self.agents.iter_mut().filter(|a| a.id == id) {
+            agent.modes = modes.to_vec();
+        }
+        known.insert(id.to_owned(), modes.to_vec());
+        self.db.set("modes", &known).is_ok()
     }
 
     /// Fold one shed event in. Returns the next held prompt when the turn it ends lets one go.
@@ -455,14 +525,17 @@ impl World {
         }
         let fold = live.fold.as_mut()?;
         let before = live.record.thread.clone();
+        let modes = live.modes.clone();
         let mut items: Vec<Item> = Vec::new();
         let mut next = None;
         for change in fold.apply(kind, now()) {
             next = live.change(id, change, &mut items, emit).or(next);
         }
+        let modes = (live.modes != modes).then(|| live.modes.clone());
+        live.hush(&before);
         if live.record.thread != before {
             emit(Event::Thread {
-                thread: live.record.thread.clone(),
+                thread: Box::new(live.record.thread.clone()),
             });
         }
         if next.is_some() {
@@ -476,12 +549,17 @@ impl World {
             let record = live.record.clone();
             if let Err(e) = self.db.save(&record, &items) {
                 emit(Event::Thread {
-                    thread: Thread {
+                    thread: Box::new(Thread {
                         error: Some(e.0),
                         ..record.thread
-                    },
+                    }),
                 });
             }
+        }
+        if modes.is_some_and(|m| self.learn_modes(&before.agent, &m)) {
+            emit(Event::Agents {
+                agents: self.agents.clone(),
+            });
         }
         next
     }

@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::sync::{Arc, PoisonError};
 
 use serde::{Deserialize, Serialize};
@@ -97,6 +98,12 @@ pub fn steps(text: &str) -> Result<Vec<Step>, Error> {
     }
 }
 
+impl State {
+    pub const fn live(self) -> bool {
+        matches!(self, Self::Running | Self::Asking)
+    }
+}
+
 impl Run {
     /// The steps that run now: the current one and those beside it.
     pub fn group(&self) -> &[Step] {
@@ -110,7 +117,7 @@ impl Run {
     }
 
     pub const fn live(&self) -> bool {
-        matches!(self.state, State::Running | State::Asking)
+        self.state.live()
     }
 }
 
@@ -127,8 +134,13 @@ impl Hub {
     pub fn with_runs<T>(&self, change: impl FnOnce(&mut Vec<Run>) -> Result<T, Error>) -> Result<T, Error> {
         let world = self.world();
         let mut all: Vec<Run> = world.db.get("runs")?.unwrap_or_default();
+        let was: BTreeMap<String, State> = all.iter().map(|r| (r.id.clone(), r.state)).collect();
         let out = change(&mut all)?;
         world.db.set("runs", &all)?;
+        drop(world);
+        for run in &all {
+            self.tell_run(was.get(&run.id).copied(), run);
+        }
         Ok(out)
     }
 
@@ -174,7 +186,7 @@ impl Hub {
 
     /// Move every run on whose threads have finished.
     pub fn step_runs(self: &Arc<Self>) {
-        let turn = self.runs.lock().unwrap_or_else(PoisonError::into_inner);
+        let turn = self.runs.turn.lock().unwrap_or_else(PoisonError::into_inner);
         for run in self.runs() {
             if run.state == State::Running
                 && let Err(e) = self.step(run.clone())
@@ -187,6 +199,7 @@ impl Hub {
             }
         }
         drop(turn);
+        self.move_flows();
     }
 
     fn step(self: &Arc<Self>, mut run: Run) -> Result<(), Error> {
@@ -244,10 +257,10 @@ impl Hub {
         }
         let flow = &run.workflow;
         let project = self.world().project(&flow.project)?.clone();
-        let base = self.starting(&project)?;
+        let base = self.starting(Some(&project))?;
         let own = flow.agent.as_ref().is_some_and(|a| *a != base.agent);
         let start = StartThread {
-            project: project.id,
+            project: Some(project.id),
             text,
             agent: flow.agent.clone().unwrap_or(base.agent),
             model: base.model.filter(|_| !own),

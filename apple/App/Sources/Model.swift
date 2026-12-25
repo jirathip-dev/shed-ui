@@ -30,19 +30,28 @@ final class Model {
     private(set) var conversation: Conversation?
     private(set) var screen: Screen?
     private(set) var git: Git?
+    private(set) var waiting: [Waiting] = []
+    var given: Given?
     var query = "" { didSet { sort() } }
     var project: String? { didSet { sort() } }
+    var place: String??
     var trouble: String?
     var notice: String?
     var wanted: String?
+    var aimed: Aimed?
+    var goal: UInt64?
+    private(set) var hits: [Hit] = []
     var drafts: [String: String] = [:]
     var sheets = 0
 
     private(set) var current: String?
     private var unfolded: Set<UInt64> = []
+    private var bare = false
     private var terminal: String?
     private var connection: Connection?
     private var following: Task<Void, Never>?
+    private var collecting = false
+    private var offered: Set<String> = []
 
     init() {
         Alerts.shared.open = { [weak self] in self?.wanted = $0 }
@@ -62,8 +71,51 @@ final class Model {
     func disconnect() {
         following?.cancel()
         (following, connection, service, snapshot, conversation, current) = (nil, nil, nil, nil, nil, nil)
-        link = .connecting
+        (link, waiting) = (.connecting, [])
+        try? FileManager.default.removeItem(at: Self.folder)
+        Glance.show(nil)
+        Progressing.shared.follow(nil)
+        Tile.forgetAll()
         Service.forget()
+    }
+
+    private static let folder = URL.applicationSupportDirectory.appending(path: "service")
+
+    func keep() { connection?.keep() }
+
+    func post(_ command: Command, files: [Packed] = []) async throws -> Answer? {
+        guard let connection else { throw Trouble.Offline(message: "Not connected") }
+        return try await connection.post(command: command, files: files)
+    }
+
+    func later(_ command: Command) {
+        Task {
+            do { _ = try await post(command) } catch { trouble = message(error) }
+        }
+    }
+
+    func takeBack(_ letter: Waiting) { connection?.takeBack(id: letter.id) }
+
+    func collect() async {
+        guard snapshot != nil, !collecting else { return }
+        collecting = true
+        defer { collecting = false }
+        for given in Given.all() where !offered.contains(given.id) {
+            guard let thread = given.note.thread, snapshot?.threads.contains(where: { $0.id == thread }) == true else {
+                if self.given == nil {
+                    self.given = given
+                    offered.insert(given.id)
+                }
+                continue
+            }
+            let send = Command.thread(.send(thread: thread, text: given.note.text, files: [], now: false))
+            do {
+                _ = try await post(send, files: given.files.map { Packed(name: $0.name, bytes: $0.bytes) })
+                given.forget()
+            } catch {
+                trouble = message(error)
+            }
+        }
     }
 
     func wake() {
@@ -75,12 +127,13 @@ final class Model {
     private func connect(to service: Service) {
         let bell = Bell()
         do {
-            connection = try Connection.open(url: service.url, token: service.token, listener: bell)
+            connection = try Connection.open(url: service.url, token: service.token, folder: Self.folder.path, listener: bell)
         } catch {
             trouble = message(error)
             return
         }
         self.service = service
+        refresh()
         following = Task { [weak self] in
             for await _ in bell.rings {
                 self?.refresh()
@@ -93,9 +146,14 @@ final class Model {
         guard let connection else { return }
         link = connection.link()
         let latest = connection.snapshot()
+        waiting = connection.waiting()
         if latest != snapshot, link == .online || !latest.host.isEmpty {
+            let first = snapshot == nil
             snapshot = latest
+            if first { Task { await collect(); await tile() } }
             Alerts.tell(latest.threads, except: UIApplication.shared.applicationState == .active ? current : nil)
+            Glance.show(latest)
+            Progressing.shared.follow(Glance.load())
             sort()
         }
         read()
@@ -104,16 +162,25 @@ final class Model {
         }
     }
 
+    var groups: [String] { connection?.groups() ?? [] }
+
     private func sort() {
         sections = connection?.sections(query: query, project: project) ?? sections
     }
 
+    func reread() { read() }
+
     private func read() {
         guard let connection, let current else { return }
-        let latest = connection.thread(id: current, unfolded: Array(unfolded))
+        let latest = connection.thread(id: current, unfolded: Array(unfolded), noise: bare ? .all : Calls.now)
         if latest != conversation {
             conversation = latest
         }
+    }
+
+    func glass(_ id: String, after mark: String) async throws -> Seen? {
+        guard let connection else { throw Trouble.Offline(message: "Not connected") }
+        return try await connection.glass(id: id, mark: mark)
     }
 
     @discardableResult
@@ -151,6 +218,31 @@ final class Model {
         await reach { try await $0.file(thread: thread, path: path) }
     }
 
+    func picture(_ path: String) async -> Data? {
+        guard let thread = conversation?.thread.id else { return nil }
+        return try? await connection?.file(thread: thread, path: path)
+    }
+
+    func seek() async {
+        let asked = query
+        guard asked.count > 2 else {
+            hits = []
+            return
+        }
+        try? await Task.sleep(for: .milliseconds(250))
+        guard !Task.isCancelled else { return }
+        if case let .hits(found)? = try? await attempt(.shelf(.seek(query: asked))), asked == query { hits = found }
+    }
+
+    func find(_ item: UInt64) -> String? {
+        let found = conversation?.rows.first { $0.key == "a\(item)" || $0.key == "u\(item)" }
+        if let found { return found.key }
+        bare = true
+        read()
+        for case let .worked(id, _, false) in conversation?.rows ?? [] { toggle(id) }
+        return conversation?.rows.first { $0.key == "a\(item)" || $0.key == "u\(item)" }?.key
+    }
+
     private func reach<T: Sendable>(_ work: (Connection) async throws -> T) async -> T? {
         guard let connection else { return nil }
         do {
@@ -161,6 +253,11 @@ final class Model {
         }
     }
 
+    func measure() async {
+        guard link == .online, case let .page(page)? = try? await attempt(.page(.show(place: "usage/1"))) else { return }
+        Glance.measure(page)
+    }
+
     func look() async {
         Alerts.plan()
         wake()
@@ -168,6 +265,10 @@ final class Model {
             try? await Task.sleep(for: .milliseconds(500))
         }
         refresh()
+        await collect()
+        await tile()
+        await measure()
+        keep()
     }
 
     func tell(_ command: Command) {
@@ -177,9 +278,9 @@ final class Model {
     func open(_ id: String) async {
         if current != id {
             leave()
-            (current, unfolded, git) = (id, [], nil)
+            (current, unfolded, git, bare) = (id, [], nil, false)
         }
-        await ask(.thread(.open(thread: id)))
+        if link == .online { await ask(.thread(.open(thread: id))) } else { _ = try? await attempt(.thread(.open(thread: id))) }
         read()
         await refreshGit()
     }
@@ -202,9 +303,9 @@ final class Model {
         read()
     }
 
-    func refreshGit() async {
+    func refreshGit(at repo: String? = nil) async {
         guard let current else { return }
-        if case let .git(state)? = try? await attempt(.git(.status(thread: current))), self.current == current {
+        if case let .git(state)? = try? await attempt(.git(.status(thread: repoId(id: current, name: repo)))), self.current == current {
             git = state
         }
     }
@@ -228,7 +329,7 @@ final class Model {
 
     func project(of thread: Thread) -> String {
         let named = snapshot?.projects.first { $0.id == thread.project }?.name
-        return named ?? thread.cwd.split(separator: "/").last.map(String.init) ?? "No project"
+        return named ?? folderName(path: thread.cwd)
     }
 
     func agent(_ id: String?) -> Agent? {

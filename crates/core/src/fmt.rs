@@ -26,8 +26,19 @@ pub fn duration(secs: u64) -> String {
     match secs {
         0..60 => format!("{secs}s"),
         60..3_600 => format!("{}m {}s", secs / 60, secs % 60),
-        _ => format!("{}h {}m", secs / 3_600, secs % 3_600 / 60),
+        3_600..172_800 => format!("{}h {}m", secs / 3_600, secs % 3_600 / 60),
+        _ => format!("{}d {}h", secs / 86_400, secs % 86_400 / 3_600),
     }
+}
+
+/// The name of a tool an agent used, without how an MCP server's tools are spelled.
+#[must_use]
+pub fn tool(name: &str) -> String {
+    let parts = name.strip_prefix("mcp__").and_then(|rest| rest.split_once("__"));
+    parts.map_or_else(
+        || name.to_owned(),
+        |(server, tool)| format!("{server}: {}", tool.replace('_', " ")),
+    )
 }
 
 /// A large number such as `950`, `12.3k` or `4.0M`.
@@ -107,6 +118,17 @@ pub fn agent_name(id: &str) -> String {
     chars.next().map_or_default(|c| c.to_uppercase().chain(chars).collect())
 }
 
+/// Who works in a thread: its model when that is known, else its agent.
+#[must_use]
+pub fn worker(thread: &crate::Thread, agents: &[crate::Agent]) -> String {
+    let models = agents.iter().filter(|a| a.id == thread.agent).flat_map(|a| &a.models);
+    let own = |m: &&crate::Named| m.id != "default" && Some(&m.id) == thread.model.as_ref();
+    models
+        .into_iter()
+        .find(own)
+        .map_or_else(|| agent_name(&thread.agent), |m| m.name.clone())
+}
+
 /// A thread's title until it is renamed: the first line of its first prompt.
 #[must_use]
 pub fn title_from(prompt: &str) -> String {
@@ -122,6 +144,19 @@ pub fn title_from(prompt: &str) -> String {
     let cut: String = line.chars().take(59).collect();
     let end = cut.rfind(' ').filter(|&i| i > 30).unwrap_or(cut.len());
     format!("{}…", cut.get(..end).unwrap_or(&cut))
+}
+
+/// What stands for the project of a thread that has none.
+pub const NO_PROJECT: &str = "No project";
+
+/// What to call the folder of a thread that has no project.
+#[must_use]
+pub fn folder_name(path: &str) -> &str {
+    let mut parts = path.rsplit('/');
+    match (parts.next(), parts.next()) {
+        (Some("") | None, _) | (_, Some("scratch")) => NO_PROJECT,
+        (Some(name), _) => name,
+    }
 }
 
 /// A branch-safe form of `text`.
@@ -168,12 +203,22 @@ mod tests {
     }
 
     #[test]
+    fn a_folder_of_its_own_is_no_project() {
+        assert_eq!(folder_name("/home/me/app"), "app");
+        assert_eq!(folder_name("/data/scratch/2030-01-01-try-1a2b"), "No project");
+        assert_eq!([folder_name(""), folder_name("/")], ["No project"; 2]);
+    }
+
+    #[test]
     fn ages_and_durations_are_short() {
         assert_eq!(ago(100, 90), "now");
         assert_eq!(ago(10_000, 2_800), "2h");
         assert_eq!(ago(5, 90), "now");
         assert_eq!(duration(134), "2m 14s");
         assert_eq!(duration(3_780), "1h 3m");
+        assert_eq!(tool("mcp__shed-ui__task_save"), "shed-ui: task save");
+        assert_eq!(tool("Edit"), "Edit");
+        assert_eq!(duration(326_040), "3d 18h");
         assert_eq!([count(950), count(12_345), count(4_000_000)], ["950", "12.3k", "4.0M"]);
         assert_eq!(
             [size(1), size(5_300_000), size(1_450_000_000)],

@@ -12,8 +12,12 @@ use crate::hub::Hub;
 use crate::{Error, fail};
 
 const ANSWERED: Duration = Duration::from_secs(5);
+const SOON: Duration = Duration::from_secs(2);
 const DONE: Duration = Duration::from_secs(45);
 const ASKED: Duration = Duration::from_mins(30);
+
+const UNSEEN: &str = "No app shows this page beside the thread, so it is in a browser without a window. The person is not \
+                      signed in there, and can watch it under Live.";
 
 pub const TOOLS: &[Tool] = &[
     Tool {
@@ -25,8 +29,13 @@ pub const TOOLS: &[Tool] = &[
         run: |hub, own, given| {
             let url = address(text(given, "url")).ok_or_else(|| Error("Give an address".into()))?;
             hub.may_visit(own, &url)?;
-            hub.browse(own, None, Work::Open { url })?;
-            look(hub, own)
+            hub.browse(own, None, &Work::Open { url })?;
+            let seen = look(hub, own)?;
+            Ok(if hub.has_leaf(own) {
+                format!("{seen}\n\n{UNSEEN}")
+            } else {
+                seen
+            })
         },
     },
     Tool {
@@ -62,7 +71,7 @@ pub const TOOLS: &[Tool] = &[
         needs: &[],
         run: |hub, own, _| {
             let on = hub.open_site(own)?;
-            let did = hub.browse(own, Some(on), Work::Picture)?;
+            let did = hub.browse(own, Some(&on), &Work::Picture)?;
             let upload = did.upload.ok_or_else(|| Error("The page gave no picture".into()))?;
             Ok(hub.upload_path(&upload)?.display().to_string())
         },
@@ -77,7 +86,7 @@ pub struct Asked {
 
 fn look(hub: &Arc<Hub>, own: &str) -> Result<String, Error> {
     let on = hub.open_site(own)?;
-    Ok(hub.browse(own, Some(on), Work::Look)?.text)
+    Ok(hub.browse(own, Some(&on), &Work::Look)?.text)
 }
 
 fn act(hub: &Arc<Hub>, own: &str, given: &Value) -> Result<String, Error> {
@@ -121,7 +130,7 @@ fn act(hub: &Arc<Hub>, own: &str, given: &Value) -> Result<String, Error> {
     };
     let on = hub.open_site(own)?;
     let runs = matches!(work, Work::Run { .. });
-    let did = hub.browse(own, Some(on), work)?;
+    let did = hub.browse(own, Some(&on), &work)?;
     if runs {
         return Ok(did.text);
     }
@@ -130,7 +139,7 @@ fn act(hub: &Arc<Hub>, own: &str, given: &Value) -> Result<String, Error> {
 
 impl Hub {
     fn open_site(&self, own: &str) -> Result<String, Error> {
-        let url = self.browse(own, None, Work::Look)?.url;
+        let url = self.browse(own, None, &Work::Look)?.url;
         self.may_visit(own, &url)?;
         site(&url).ok_or_else(|| Error("No page is open. Use browser_open first".into()))
     }
@@ -162,27 +171,34 @@ impl Hub {
         Ok(())
     }
 
-    fn browse(&self, own: &str, on: Option<String>, work: Work) -> Result<Did, Error> {
+    fn browse(&self, own: &str, on: Option<&str>, work: &Work) -> Result<Did, Error> {
+        let opens = matches!(work, Work::Open { .. });
+        if !opens && self.has_leaf(own) {
+            return self.browse_alone(own, on, work);
+        }
         let id = crate::auth::new_id()?;
         let (tell, hear) = channel();
         self.asked().insert(id.clone(), Asked { taken: false, tell });
         let job = Job {
             id: id.clone(),
             thread: own.to_owned(),
-            on,
-            work,
+            on: on.map(str::to_owned),
+            work: work.clone(),
         };
         self.emit(Event::Job { job });
-        let mut told = hear.recv_timeout(ANSWERED);
+        let mut told = hear.recv_timeout(if self.browser().is_some() { SOON } else { ANSWERED });
         let taken = told.is_ok();
         if matches!(told, Ok(None)) {
             told = hear.recv_timeout(DONE);
         }
         self.asked().remove(&id);
+        if taken && opens {
+            self.close_leaf(own);
+        }
         match told {
             Ok(Some(did)) => did.error.clone().map_or(Ok(did), fail),
             Err(RecvTimeoutError::Timeout) if taken => fail("The page took too long"),
-            _ => fail("No app with a browser is open. Ask the person to open shed-ui on the Mac"),
+            _ => self.browse_alone(own, on, work),
         }
     }
 

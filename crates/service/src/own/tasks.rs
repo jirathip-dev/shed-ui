@@ -28,6 +28,12 @@ pub const TOOLS: &[Tool] = &[
                 "minutes": {"type": "integer"},
                 "at": {"type": "string", "description": "YYYY-MM-DD HH:MM"},
                 "worktree": {"type": "boolean", "description": "Run in a git worktree of its own"},
+                "to": {"type": "string", "enum": ["new", "one", "fresh"],
+                    "description": "A new thread for every run, one thread that keeps its conversation, or one \
+                        thread with a new session each time. A run that ends without any text settles its thread \
+                        quietly, so tell the prompt to say nothing when there is nothing to report"},
+                "here": {"type": "boolean", "description": "The one thread is this one"},
+                "joins": {"type": "boolean", "description": "Join a turn that is running instead of waiting"},
             })
         },
         needs: &["name", "prompt", "when"],
@@ -61,10 +67,10 @@ pub const TOOLS: &[Tool] = &[
 
 fn save(hub: &Arc<Hub>, own: &str, given: &Value) -> Result<String, Error> {
     let me = hub.world().thread(own)?.clone();
-    let Some(project) = me.project else {
-        return fail("This thread has no project");
-    };
-    let known = ["id", "name", "prompt", "when", "time", "minutes", "at", "worktree"];
+    let project = me.project.unwrap_or_default();
+    let known = [
+        "id", "name", "prompt", "when", "time", "minutes", "at", "worktree", "to", "joins",
+    ];
     let word = |v: &Value| v.as_str().map_or_else(|| v.to_string(), str::to_owned);
     let mut args: Vec<Arg> = known
         .iter()
@@ -75,6 +81,16 @@ fn save(hub: &Arc<Hub>, own: &str, given: &Value) -> Result<String, Error> {
             })
         })
         .collect();
+    if given.get("here") == Some(&Value::Bool(true)) {
+        let way = args.iter().find(|a| a.key == "to" && a.value == "fresh");
+        let way = way.map_or("one", |_| "fresh");
+        for (key, value) in [("thread", own), ("to", way)] {
+            args.push(Arg {
+                key: key.into(),
+                value: value.into(),
+            });
+        }
+    }
     let access = if me.access == Access::Full { "full" } else { "ask" };
     for (key, value) in [("project", project.as_str()), ("agent", &me.agent), ("access", access)] {
         args.push(Arg {

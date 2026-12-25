@@ -8,10 +8,13 @@ use crate::base::here::{Here, News, Wish};
 use crate::base::look::{boxed, feet, field, titled};
 use crate::base::part::{Asks, Part, cover, on, open};
 
-actions!(ship, [ShipIt]);
+actions!(ship, [ShipIt, PullIt]);
 
 pub(crate) const FEATURE: Feature = Feature {
-    offers: &[Offer::new::<ShipIt>("Commit, push & open PR", Icon::Pull, 3).in_thread()],
+    offers: &[
+        Offer::new::<ShipIt>("Commit, push & open PR", Icon::Pull, 3).in_thread(),
+        Offer::new::<PullIt>("Pull new commits", Icon::Down, 9).in_thread(),
+    ],
     ..Feature::new(open::<Ship>)
 };
 
@@ -33,17 +36,32 @@ impl Part for Ship {
     }
 
     fn hear(&mut self, news: &News, window: &mut Window, cx: &mut Context<Self>) {
-        if matches!(news, News::Ship) {
-            Shipping::cover(&self.here, cx.entity(), window, cx);
+        match news {
+            News::Ship => Shipping::cover(&self.here, cx.entity(), window, cx),
+            News::Pull => self.pull(window, cx),
+            _ => {}
         }
     }
 
     fn actions(this: &Entity<Self>, root: Div) -> Div {
+        let root = on::<_, PullIt>(root, this, |this, _, cx| this.tell_all(News::Pull, cx));
         on::<_, ShipIt>(root, this, |this, _, cx| this.tell_all(News::Ship, cx))
     }
 }
 
 impl Ship {
+    fn pull(&self, window: &Window, cx: &Context<Self>) {
+        let Some(thread) = self.here.read(cx).repo_id() else {
+            return;
+        };
+        self.ask(GitCall::Pull { thread }, window, cx, |this, reply, _, cx| {
+            if let Reply::Text { text } = reply {
+                this.notice(text, false, cx);
+            }
+            this.wish(Wish::Git, cx);
+        });
+    }
+
     fn next_step(&mut self, mut steps: Vec<GitCall>, window: &Window, cx: &mut Context<Self>) {
         let Some(step) = steps.pop() else {
             self.busy = false;
@@ -81,6 +99,7 @@ struct Shipping {
     here: Entity<Here>,
     ship: Entity<Ship>,
     message: Entity<Field>,
+    writing: bool,
     _held: Subscription,
 }
 
@@ -104,12 +123,48 @@ impl Shipping {
                 _ => {}
             }),
             message,
+            writing: false,
         });
         cover(here, 500., &view, Some(focus), cx);
     }
 
+    fn write(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let Some(thread) = self.here.read(cx).repo_id() else {
+            return;
+        };
+        self.writing = true;
+        cx.notify();
+        self.ask_or(
+            GitCall::Draft { thread },
+            window,
+            cx,
+            |this, reply, _, cx| {
+                this.writing = false;
+                if let Reply::Text { text } = reply {
+                    this.message.update(cx, |field, cx| field.set(&text, cx));
+                }
+            },
+            |this, why, _, cx| {
+                this.writing = false;
+                this.notice(why, true, cx);
+            },
+        );
+    }
+
+    fn writer(&self, cx: &Context<Self>) -> Div {
+        let label = if self.writing { "Writing…" } else { "Write it for me" };
+        let write = button("ship-write", label, Kind::Ghost, cx)
+            .when(self.writing, |s| s.opacity(0.5))
+            .when(!self.writing, |s| {
+                s.on_click(cx.listener(|this, _, window, cx| this.write(window, cx)))
+            });
+        div().flex().ml(px(-12.)).child(write)
+    }
+
     fn ship(&self, reach: Reach, window: &Window, cx: &mut Context<Self>) {
-        let Some(thread) = self.thread_id(cx) else { return };
+        let Some(thread) = self.here.read(cx).repo_id() else {
+            return;
+        };
         let message = self.message.read(cx).text().to_owned();
         let changed = self.here.read(cx).git.as_ref().is_some_and(|g| !g.files.is_empty());
         if changed && message.trim().is_empty() {
@@ -180,10 +235,14 @@ impl Render for Shipping {
         let t = Theme::of(cx);
         let git = self.here.read(cx).git.clone().unwrap_or_default();
         let count = git.files.len();
+        let place = match &git.at {
+            Some(name) => format!("{} in {name}", git.branch),
+            None => git.branch.clone(),
+        };
         let line = match count {
-            0 => format!("Everything on {} is committed.", git.branch),
-            1 => format!("1 file on {}", git.branch),
-            n => format!("{n} files on {}", git.branch),
+            0 => format!("Everything on {place} is committed."),
+            1 => format!("1 file on {place}"),
+            n => format!("{n} files on {place}"),
         };
         let remote = git.remote.is_some();
         let files = git.files.iter().take(50).map(|f| {
@@ -193,8 +252,8 @@ impl Render for Shipping {
                 .text_size(px(12.))
                 .child(div().flex_none().w(px(18.)).text_color(t.faint).child(f.code.clone()))
                 .child(div().flex_1().min_w_0().truncate().child(f.path.clone()))
-                .child(div().text_color(t.ok).child(format!("+{}", f.additions)))
-                .child(div().text_color(t.bad).child(format!("-{}", f.deletions)))
+                .child(div().text_color(t.plus).child(format!("+{}", f.additions)))
+                .child(div().text_color(t.minus).child(format!("-{}", f.deletions)))
         });
         let body = div()
             .flex()
@@ -212,6 +271,7 @@ impl Render for Shipping {
                 )
             })
             .child(boxed(&self.message, cx))
+            .child(self.writer(cx))
             .when(!remote, |s| {
                 s.child(
                     div()

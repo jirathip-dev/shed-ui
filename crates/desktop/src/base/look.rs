@@ -1,12 +1,22 @@
 use gpui::prelude::*;
-use gpui::{App, ClickEvent, Div, Entity, FontWeight, Hsla, SharedString, Stateful, Window, div, px};
-use shed_ui_core::fmt;
-use shed_ui_kit::{Field, Icon, Kind, Theme, badge, button, icon, icon_button};
+use gpui::{App, ClickEvent, Div, Entity, Focusable as _, FontWeight, Hsla, SharedString, Stateful, Window, div, px};
+use shed_ui_core::{Tone, fmt};
+use shed_ui_kit::{Field, Hold, Icon, Kind, Theme, badge, button, icon, icon_button};
 
-use crate::base::here::{Here, Wish};
+use crate::base::here::{Here, News, Wish};
 
 pub(crate) const COLUMN: f32 = 752.;
 pub(crate) const WIDE: f32 = 860.;
+
+pub(crate) const fn color(tone: Tone, t: &Theme) -> Hsla {
+    match tone {
+        Tone::Plain => t.muted,
+        Tone::Good => t.ok,
+        Tone::Warn => t.warn,
+        Tone::Bad => t.bad,
+        Tone::Info => t.info,
+    }
+}
 
 pub(crate) fn dismiss(here: &Entity<Here>) -> impl Fn(&ClickEvent, &mut Window, &mut App) + use<> + 'static {
     let here = here.clone();
@@ -43,6 +53,27 @@ pub(crate) fn boxed(field: &Entity<Field>, cx: &App) -> Div {
         .border_color(t.input)
         .bg(t.card)
         .child(field.clone())
+}
+
+pub(crate) fn spoken(field: &Entity<Field>, here: &Entity<Here>, cx: &App) -> Div {
+    let mic = here.read(cx).dictates.then(|| {
+        let (here, field) = (here.clone(), field.clone());
+        let held = field.read(cx).hold != Hold::Free;
+        let (glyph, name) = if held {
+            (Icon::Stop, "Stop and write it down (⇧⌘D)")
+        } else {
+            (Icon::Mic, "Dictate (⇧⌘D)")
+        };
+        icon_button(("mic", field.entity_id()), glyph, name, cx)
+            .absolute()
+            .right(px(4.))
+            .bottom(px(4.))
+            .on_click(move |_, window, cx| {
+                window.focus(&field.focus_handle(cx), cx);
+                here.update(cx, |_, cx| cx.emit(Wish::Tell(News::Dictate(field.downgrade()))));
+            })
+    });
+    boxed(field, cx).relative().pr(px(34.)).children(mic)
 }
 
 /// A form's field with its text selected.

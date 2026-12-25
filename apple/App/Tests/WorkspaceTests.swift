@@ -133,7 +133,7 @@ nonisolated final class WorkspaceTests: XCTestCase {
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 10))
         app.textViews.firstMatch.typeText("More words ")
         shoot("7b-edit")
-        tap(app.buttons["Save"].firstMatch)
+        tap(app.buttons["Done"].firstMatch)
         XCTAssertTrue(app.staticTexts.containing(contains("More words")).firstMatch.waitForExistence(timeout: 10))
         shoot("7c-saved")
         app.navigationBars.buttons.firstMatch.tap()

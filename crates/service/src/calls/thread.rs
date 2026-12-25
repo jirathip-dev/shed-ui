@@ -1,4 +1,3 @@
-use std::path::Path;
 use std::sync::Arc;
 
 use shed_client::Calls as _;
@@ -6,19 +5,16 @@ use shed_client::proto::{Applied, Method, SetParams, Setting};
 use shed_ui_core::{Access, Defaults, Event, Reply, Status, ThreadCall};
 
 use super::turn::policy;
-use crate::hub::{Hub, Seat};
-use crate::marks::Marks;
+use crate::hub::Hub;
 use crate::{Error, fail};
 use shed_ui_forge::git;
 
 impl Hub {
     pub(super) fn thread_call(self: &Arc<Self>, call: ThreadCall) -> Result<Reply, Error> {
         match call {
-            ThreadCall::Start(start) => match start.beside.clone() {
-                Some(parent) => self.aside(&parent, start),
-                None => self.start_on(start, Seat::New),
-            },
+            ThreadCall::Start(start) => self.start_call(start),
             ThreadCall::Open { thread } => self.open_thread(&thread),
+            ThreadCall::Unread { thread } => self.edit(&thread, |r| r.thread.unread = !r.thread.settled),
             ThreadCall::Seen { thread } => self.edit(&thread, |r| r.thread.unread = false),
             ThreadCall::Send {
                 thread,
@@ -35,6 +31,7 @@ impl Hub {
                 approval,
                 choice,
             } => self.answer(&thread, &approval, &choice),
+            ThreadCall::SetAgent { thread, agent, model } => self.set_agent(&thread, agent, model),
             ThreadCall::SetModel { thread, model } => self.set_model(&thread, model),
             ThreadCall::SetEffort { thread, effort } => self.set_effort(&thread, effort),
             ThreadCall::SetMode { thread, mode } => self.set_mode(&thread, mode),
@@ -43,12 +40,15 @@ impl Hub {
             ThreadCall::Clear { thread } => self.clear(&thread),
             ThreadCall::Restart { thread } => self.rest(&thread),
             ThreadCall::Rename { thread, title } => self.rename_thread(&thread, title.trim()),
+            ThreadCall::Retitle { thread } => self.retitle(&thread),
             ThreadCall::Settle { thread, settled } => self.edit(&thread, |r| {
                 r.thread.settled = settled;
                 r.thread.unread &= !settled;
             }),
             ThreadCall::Pin { thread, pinned } => self.edit(&thread, |r| r.thread.pinned = pinned),
             ThreadCall::Snooze { thread, until } => self.snooze(&thread, until),
+            ThreadCall::SnoozeTill { thread, when } => self.snooze_till(&thread, &when),
+            ThreadCall::Relocate { thread, project } => self.relocate(&thread, project.as_deref()),
             ThreadCall::Archive { thread, archived } => {
                 if archived && self.world().thread(&thread)?.status.busy() {
                     return fail("Stop the agent first, then archive the thread");
@@ -71,7 +71,15 @@ impl Hub {
         }
     }
 
-    fn answer(&self, thread: &str, approval: &str, choice: &str) -> Result<Reply, Error> {
+    fn snooze_till(&self, thread: &str, when: &str) -> Result<Reply, Error> {
+        let until = crate::moment::read(when, &jiff::Zoned::now())?;
+        self.snooze(thread, Some(until))
+    }
+
+    fn answer(self: &Arc<Self>, thread: &str, approval: &str, choice: &str) -> Result<Reply, Error> {
+        if let Some(reply) = self.answer_letter(thread, approval, choice)? {
+            return Ok(reply);
+        }
         if let Some(reply) = self.answer_ask(thread, approval, choice)? {
             return Ok(reply);
         }
@@ -163,7 +171,7 @@ impl Hub {
 
     fn open_thread(&self, id: &str) -> Result<Reply, Error> {
         let folder = self.folder(id)?;
-        let branch = git::branch(&folder);
+        let branch = git::branch(&self.checkout(id)?.path);
         let mut world = self.world();
         let thread = world.thread(id)?;
         if thread.unread || (thread.branch != branch && folder.exists()) {
@@ -181,15 +189,9 @@ impl Hub {
         let live = world.live(id)?;
         let (record, shells) = (live.record.clone(), live.shells.clone());
         drop(world);
-        Marks::of(Path::new(&record.thread.cwd), id)
-            .and_then(|m| m.forget())
-            .ok();
-        if remove_worktree
-            && record.thread.worktree
-            && Path::new(&record.thread.cwd).exists()
-            && let Some(repo) = &record.repo
-        {
-            git::remove_worktree(Path::new(repo), Path::new(&record.thread.cwd))?;
+        self.each_mark(id, |m, _| m.forget()).ok();
+        if remove_worktree && record.thread.worktree {
+            self.take_down(&record, false)?;
         }
         let shed = self.shed();
         for name in shells.iter().chain([&record.terminal]) {
@@ -197,6 +199,8 @@ impl Hub {
         }
         std::fs::remove_file(self.transcript(id)).ok();
         self.forget_secrets(id);
+        self.end_share(id)?;
+        self.unbind(id)?;
         let mut world = self.world();
         world.hide(record.thread.session)?;
         world.db.remove_thread(id)?;

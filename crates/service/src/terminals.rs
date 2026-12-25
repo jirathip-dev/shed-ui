@@ -10,6 +10,9 @@ use crate::bridge::{SHELL, THREAD};
 use crate::hub::{Hub, SOURCE};
 use crate::{Error, fail};
 
+/// The label that says which script a shell runs.
+pub const SCRIPT: &str = "script";
+
 fn colour(c: Color) -> String {
     match c {
         Color::Index(i) => i.to_string(),
@@ -44,19 +47,21 @@ pub fn merge(screen: &mut Screen, update: ScreenUpdate) {
 }
 
 impl Hub {
-    pub fn open_shell(&self, thread: &str) -> Result<String, Error> {
+    pub fn open_shell(&self, thread: &str, script: Option<&str>) -> Result<String, Error> {
         let world = self.world();
         let home = world.thread(thread)?;
-        let (cwd, env) = (PathBuf::from(&home.cwd), world.values_of(home.project.as_deref())?);
+        let (cwd, project) = (PathBuf::from(&home.cwd), home.project.clone());
         drop(world);
+        let env = self.values_for(project.as_deref())?;
+        let env = self.with_account(env, &cwd);
         let name = format!("ui-sh-{}", crate::auth::new_id()?);
         let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".into());
         let labels = [("source", SOURCE), (THREAD, thread), (SHELL, "1")];
+        let labels = labels.into_iter().chain(script.map(|s| (SCRIPT, s)));
         self.shed().run(&RunParams {
             name: Some(name.clone()),
             labels: labels
                 .map(|(k, v)| (k.to_owned(), v.to_owned()))
-                .into_iter()
                 .collect::<BTreeMap<_, _>>(),
             cwd,
             env,
@@ -73,12 +78,12 @@ impl Hub {
     pub fn run_script(&self, thread: &str, name: &str) -> Result<String, Error> {
         let world = self.world();
         let project = world.thread(thread)?.project.clone().unwrap_or_default();
-        let scripts = &world.project(&project)?.scripts;
+        let scripts = world.project(&project)?.all_scripts();
         let Some(command) = scripts.iter().find(|s| s.name == name).map(|s| s.command.clone()) else {
             return fail("That script is gone");
         };
         drop(world);
-        let terminal = self.open_shell(thread)?;
+        let terminal = self.open_shell(thread, Some(name))?;
         self.shed().send(&SendParams {
             name: terminal.clone(),
             text: command,

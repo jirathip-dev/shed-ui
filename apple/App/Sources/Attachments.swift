@@ -8,6 +8,9 @@ struct Attached: Identifiable {
     let name: String
     let picture: UIImage?
     var upload: String?
+    var bytes: Data?
+
+    var packed: Packed? { upload == nil ? bytes.map { Packed(name: name, bytes: $0) } : nil }
 }
 
 @Observable
@@ -15,7 +18,7 @@ final class Attachments {
     private(set) var items: [Attached] = []
 
     var ready: [String] { items.compactMap(\.upload) }
-    var waiting: Bool { items.contains { $0.upload == nil } }
+    var waiting: Bool { items.contains { $0.upload == nil && $0.bytes == nil } }
 
     func remove(_ id: UUID) {
         items.removeAll { $0.id == id }
@@ -33,7 +36,9 @@ final class Attachments {
     func add(name: String, bytes: Data, to model: Model) async {
         let item = Attached(name: name, picture: isPicture(name: name) ? await Self.small(bytes) : nil)
         items.append(item)
-        if let upload = await model.upload(name: name, bytes: bytes) {
+        if model.link != .online {
+            if let at = items.firstIndex(where: { $0.id == item.id }) { items[at].bytes = bytes }
+        } else if let upload = await model.upload(name: name, bytes: bytes) {
             if let at = items.firstIndex(where: { $0.id == item.id }) { items[at].upload = upload }
         } else {
             remove(item.id)
@@ -158,13 +163,17 @@ struct AttachmentStrip: View {
                 HStack(spacing: 8) {
                     ForEach(attachments.items) { item in
                         HStack(spacing: 6) {
-                            if let picture = item.picture {
-                                Image(uiImage: picture).resizable().scaledToFill().frame(width: 30, height: 30).clipShape(.rect(cornerRadius: 6))
-                            } else {
-                                Image(systemName: "doc").foregroundStyle(Tone.muted)
+                            LookButton(upload: item.upload) {
+                                HStack(spacing: 6) {
+                                    if let picture = item.picture {
+                                        Image(uiImage: picture).resizable().scaledToFill().frame(width: 30, height: 30).clipShape(.rect(cornerRadius: 6))
+                                    } else {
+                                        Image(systemName: "doc").foregroundStyle(Tone.muted)
+                                    }
+                                    Text(item.name).lineLimit(1).frame(maxWidth: 140)
+                                }
                             }
-                            Text(item.name).lineLimit(1).frame(maxWidth: 140)
-                            if item.upload == nil { ProgressView().controlSize(.mini) }
+                            if item.upload == nil, item.bytes == nil { ProgressView().controlSize(.mini) }
                             Button("Remove \(item.name)", systemImage: "xmark") { attachments.remove(item.id) }.labelStyle(.iconOnly)
                         }
                         .font(.caption)
@@ -194,10 +203,12 @@ struct SentFile: View {
                 .buttonStyle(.plain)
                 .accessibilityLabel(name)
             } else {
-                Label(name, systemImage: isPicture(name: name) ? "photo" : "doc")
-                    .font(.caption)
-                    .padding(8)
-                    .overlay { RoundedRectangle(cornerRadius: 10).stroke(Tone.border) }
+                LookButton(upload: upload) {
+                    Label(name, systemImage: isPicture(name: name) ? "photo" : "doc")
+                        .font(.caption)
+                        .padding(8)
+                        .overlay { RoundedRectangle(cornerRadius: 10).stroke(Tone.border) }
+                }
             }
         }
         .task(id: upload) {
@@ -205,6 +216,35 @@ struct SentFile: View {
         }
         .fullScreenCover(isPresented: $large) {
             if let picture { PictureView(name: name, picture: picture) }
+        }
+    }
+}
+
+struct ShownPicture: View {
+    let path: String
+    let name: String
+    @Environment(Model.self) private var model
+    @State private var picture: UIImage?
+    @State private var large = false
+
+    var body: some View {
+        let title = name.isEmpty ? uploadName(upload: path) : name
+        Group {
+            if let picture {
+                Button { large = true } label: {
+                    Image(uiImage: picture).resizable().scaledToFit()
+                        .frame(maxWidth: picture.size.width, maxHeight: 420)
+                        .clipShape(.rect(cornerRadius: 10))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(title)
+            } else {
+                Label(title, systemImage: "photo").font(.footnote).foregroundStyle(Tone.muted)
+            }
+        }
+        .task(id: path) { picture = await model.picture(path).flatMap(UIImage.init(data:)) }
+        .fullScreenCover(isPresented: $large) {
+            if let picture { PictureView(name: title, picture: picture) }
         }
     }
 }

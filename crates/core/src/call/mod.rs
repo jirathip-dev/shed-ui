@@ -1,39 +1,61 @@
+mod applet;
+mod board;
 mod browser;
 mod device;
 mod files;
 mod git;
+mod glass;
+mod limit;
 mod page;
 mod project;
+mod shelf;
 mod terminal;
 mod thread;
+mod write;
 
+pub use applet::AppletCall;
+pub use board::BoardCall;
 pub use browser::BrowserCall;
 pub use device::{DeviceCall, PairRequest, Paired};
 pub use files::FilesCall;
-pub use git::{DiffScope, GitCall};
+pub use git::{Commit, DiffScope, GitCall};
+pub use glass::GlassCall;
+pub use limit::LimitCall;
 pub use page::PageCall;
 pub use project::ProjectCall;
+pub use shelf::ShelfCall;
 pub use terminal::TerminalCall;
-pub use thread::{StartThread, ThreadCall};
+pub use thread::{Picked, StartThread, ThreadCall};
+pub use write::WriteCall;
 
 use serde::{Deserialize, Serialize};
 
+use crate::applet::Told;
+use crate::board::Board;
+use crate::glass::Glass;
 use crate::mention::Offer;
 use crate::model::{Detail, Device, Entry, Git, Port, Project, Thread};
 use crate::page::{Outcome, Page};
+use crate::said::Hit;
 
 /// Everything a client can ask the service to do, sent as one JSON body.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "area", rename_all = "snake_case")]
 pub enum Command {
+    Applet(AppletCall),
+    Board(BoardCall),
     Browser(BrowserCall),
     Device(DeviceCall),
     Files(FilesCall),
     Git(GitCall),
+    Glass(GlassCall),
+    Limit(LimitCall),
     Page(PageCall),
     Project(ProjectCall),
+    Shelf(ShelfCall),
     Terminal(TerminalCall),
     Thread(ThreadCall),
+    Write(WriteCall),
 }
 
 macro_rules! areas {
@@ -47,14 +69,43 @@ macro_rules! areas {
 }
 
 areas! {
+    Applet: AppletCall,
+    Board: BoardCall,
     Browser: BrowserCall,
     Device: DeviceCall,
     Files: FilesCall,
     Git: GitCall,
+    Glass: GlassCall,
+    Limit: LimitCall,
     Page: PageCall,
     Project: ProjectCall,
+    Shelf: ShelfCall,
     Terminal: TerminalCall,
     Thread: ThreadCall,
+    Write: WriteCall,
+}
+
+impl Command {
+    /// The part of the service that hears it.
+    #[must_use]
+    pub const fn area(&self) -> &'static str {
+        match self {
+            Self::Applet(_) => "applet",
+            Self::Board(_) => "board",
+            Self::Browser(_) => "browser",
+            Self::Device(_) => "device",
+            Self::Files(_) => "files",
+            Self::Git(_) => "git",
+            Self::Glass(_) => "glass",
+            Self::Limit(_) => "limit",
+            Self::Page(_) => "page",
+            Self::Project(_) => "project",
+            Self::Shelf(_) => "shelf",
+            Self::Terminal(_) => "terminal",
+            Self::Thread(_) => "thread",
+            Self::Write(_) => "write",
+        }
+    }
 }
 
 /// The service's answer to a [`Command`].
@@ -62,21 +113,26 @@ areas! {
 #[serde(tag = "reply", rename_all = "snake_case")]
 pub enum Reply {
     Done,
-    Project { project: Project },
-    Thread { thread: Thread },
+    Project { project: Box<Project> },
+    Thread { thread: Box<Thread> },
     Detail { detail: Box<Detail> },
     Git { git: Git },
     Text { text: String },
     Prompt { text: String, files: Vec<String> },
     Names { names: Vec<String> },
+    Commits { commits: Vec<Commit> },
     Offers { offers: Vec<Offer> },
     Entries { entries: Vec<Entry> },
+    Hits { hits: Vec<Hit> },
     Terminal { terminal: String },
     Code { code: String, expires: u64 },
     Devices { devices: Vec<Device> },
     Ports { ports: Vec<Port> },
     Page { page: Box<Page> },
     Outcome { outcome: Outcome },
+    Applet { told: Told },
+    Boards { boards: Vec<Board> },
+    Glasses { glasses: Vec<Glass> },
 }
 
 /// The body of every failed request.

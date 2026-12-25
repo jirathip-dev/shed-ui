@@ -29,13 +29,18 @@ final class Alerts: NSObject, UNUserNotificationCenterDelegate {
     static func remember(_ threads: [Thread]) {
         let known = Dictionary(threads.map { ($0.id, code($0.status)) }) { $1 }
         UserDefaults.standard.set(known, forKey: "statuses")
+        let guests = Dictionary(threads.compactMap { thread in thread.guest.map { (thread.id, Int($0)) } }) { $1 }
+        UserDefaults.standard.set(guests, forKey: "guests")
     }
 
     static func tell(_ threads: [Thread], except shown: String?) {
         let known = UserDefaults.standard.dictionary(forKey: "statuses") as? [String: Int] ?? [:]
+        let guests = UserDefaults.standard.dictionary(forKey: "guests") as? [String: Int] ?? [:]
         for thread in threads where thread.id != shown {
-            guard let was = known[thread.id].flatMap(status), let text = news(thread: thread, was: was) else { continue }
-            guard thread.status == .approval ? asks : done else { continue }
+            guard let was = known[thread.id].flatMap(status) else { continue }
+            let wrote = guestWrote(thread: thread, before: guests[thread.id].map(UInt32.init))
+            guard let text = wrote ? "A guest wrote" : news(thread: thread, was: was) else { continue }
+            guard wrote || thread.status == .approval ? asks : done else { continue }
             let content = UNMutableNotificationContent()
             (content.title, content.body, content.sound) = (thread.title, text, .default)
             (content.threadIdentifier, content.userInfo) = (thread.id, ["thread": thread.id])

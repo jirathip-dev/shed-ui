@@ -10,6 +10,9 @@ impl Hub {
             BrowserCall::Ports { thread } => Ok(Reply::Ports {
                 ports: ports::list(&self.folder(&thread)?, &expand("~"))?,
             }),
+            BrowserCall::Stop { thread, port } => {
+                ports::stop(&self.folder(&thread)?, &expand("~"), port).map(|()| Reply::Done)
+            }
             BrowserCall::Take { id } => self.take_job(&id).map(|()| Reply::Done),
             BrowserCall::Did { id, did } => {
                 self.end_job(&id, did);

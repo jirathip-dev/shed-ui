@@ -16,6 +16,11 @@ fn state(account: &Account) -> (&'static str, Tone) {
     }
 }
 
+/// Whether an account can be used. One that was never looked at counts.
+pub fn signed_in(account: &Account) -> bool {
+    account.flow.as_ref().is_none_or(|f| f.state != State::SignedOut)
+}
+
 fn title(account: &Account) -> String {
     format!("{} · {}", fmt::agent_name(&account.provider), account.name)
 }

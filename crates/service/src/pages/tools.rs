@@ -7,6 +7,7 @@ use shed_ui_core::{Action, Block, Glyph, Input, InputKind, Outcome, Page, Row, T
 
 use super::{Args, done, empty, line, pick, section, sure, text, unknown};
 use crate::hub::Hub;
+use crate::oauth;
 use crate::own::{GROUPS, OWN};
 use crate::servers::{KEYS, Kept, Values, checked, given, read, shown, source};
 use crate::{Error, fail};
@@ -18,6 +19,9 @@ fn reason(why: &Why, kept: &Kept) -> String {
         Why::NoKey { key } => {
             let own = kept.secret("");
             let name = key.strip_prefix("secret:").unwrap_or(key);
+            if oauth::is_key(name) {
+                return "Needs you to sign in".into();
+            }
             format!("Needs {}", name.strip_prefix(&own).unwrap_or(name))
         }
         Why::NoCommand => "Its command is not installed".into(),
@@ -72,7 +76,8 @@ fn wanted(args: &Args) -> Option<Vec<String>> {
 }
 
 impl Hub {
-    fn servers(&self) -> Vec<Kept> {
+    /// The servers that agents get.
+    pub fn servers(&self) -> Vec<Kept> {
         self.world().db.get("servers").ok().flatten().unwrap_or_default()
     }
 
@@ -92,6 +97,9 @@ impl Hub {
             Err(e) => return (None, Some(format!("The MCP servers were left out. shed: {e}"))),
         };
         tools.servers.retain(|s| !missing.iter().any(|m| m.name == s.name));
+        let (own, given) = tools.servers.into_iter().partition(|s| s.name == OWN);
+        tools.servers = self.with_views(&thread.id, given);
+        tools.servers.extend::<Vec<_>>(own);
         let names = missing.iter().map(|m| m.name.as_str()).filter(|n| *n != OWN);
         let names: Vec<&str> = names.collect();
         let told = format!("Started without {}. Settings, MCP servers says why.", names.join(", "));
@@ -143,6 +151,13 @@ impl Hub {
         } else {
             row.tag("Off", Tone::Plain)
         };
+        let (signs, needs) = (
+            oauth::applies(&kept.server.source),
+            kept.server.source.refs().values().any(oauth::signs),
+        );
+        if signs && needs {
+            row = self.sign_row(row, kept);
+        }
         let keys = kept.server.source.refs().keys();
         row = row
             .act(act(if kept.on { "Turn off" } else { "Turn on" }, "flip"))
@@ -152,6 +167,9 @@ impl Hub {
                     .input(line("key", "Variable or header").value(keys.map(String::as_str).next().unwrap_or("")))
                     .input(Input::new("value", "Value", InputKind::Secret).hint("Or ${NAME} for one shed has")),
             );
+        if signs && !needs {
+            row = self.sign_row(row, kept);
+        }
         if kept.project.is_none() && !projects.is_empty() {
             let choice = pick("where", "Project", None, projects.to_vec(), None);
             row = row.act(act("On or off in a project", "without").input(choice));
@@ -161,6 +179,21 @@ impl Hub {
             .arg("name", &kept.server.name)
             .arg("project", &project);
         row.act(remove).into()
+    }
+
+    fn sign_row(&self, row: Row, kept: &Kept) -> Row {
+        let act = |verb: &str| oauth::action(verb, &kept.server.name, kept.project.as_deref());
+        if self.expects(kept) {
+            let at = line("address", "Address").hint("Where the browser ended, if that page did not open");
+            return row
+                .tag("Waiting for your browser", Tone::Info)
+                .act(act("enter"))
+                .act(act("finish").input(at));
+        }
+        if self.signed(kept) {
+            return row.tag("Signed in", Tone::Good).act(act("leave"));
+        }
+        row.act(act("enter"))
     }
 
     pub(super) fn tools_page(&self) -> Page {
@@ -206,6 +239,7 @@ impl Hub {
                     .input(place()),
             ],
             blocks,
+            refresh: if all.iter().any(|k| self.expects(k)) { 2 } else { 0 },
             ..Page::default()
         }
     }
@@ -217,7 +251,7 @@ impl Hub {
                 return fail(format!("There is already a server called {}", kept.server.name));
             }
             for (name, value) in values {
-                self.shed().secret_set(Some(KEYS), &name, value)?;
+                self.give_shed(Some(KEYS), &name, value)?;
             }
             all.push(kept);
         }
@@ -266,15 +300,36 @@ impl Hub {
             return fail("That server is gone");
         };
         match verb {
+            "enter" => {
+                let client = args.some("client");
+                let secret = args.get("secret");
+                return self.enter(kept, client.as_deref().map(|id| (id, secret)));
+            }
+            "finish" => {
+                let name = self.arrive(args.need("address")?)?;
+                return Ok(done(format!("Signed in to {name}")));
+            }
+            "leave" => {
+                self.leave_all(kept)?;
+                return Ok(done("Signed out"));
+            }
             "flip" => kept.on = !kept.on,
             "change" => {
+                if shown(&kept.server.source) != args.get("at") {
+                    self.leave_all(kept)?;
+                    kept.server.source.refs_mut().retain(|_, v| !oauth::signs(v));
+                }
                 let refs = kept.server.source.refs().clone();
                 (kept.server.source, kept.server.tools) = (source(args.need("at")?)?, wanted(args));
                 *kept.server.source.refs_mut() = refs;
             }
             "set" => {
+                if args.get("key").eq_ignore_ascii_case(oauth::HEADER) {
+                    self.leave_all(kept)?;
+                    kept.server.source.refs_mut().retain(|_, v| !oauth::signs(v));
+                }
                 if let Some((name, value)) = kept.put(args.need("key")?, args.need("value")?)? {
-                    self.shed().secret_set(Some(KEYS), &name, value)?;
+                    self.give_shed(Some(KEYS), &name, value)?;
                 }
             }
             "without" => {
@@ -286,7 +341,8 @@ impl Hub {
                 }
             }
             "remove" => {
-                for value in kept.server.source.refs().values() {
+                self.leave_all(kept)?;
+                for value in kept.server.source.refs().values().filter(|v| !oauth::signs(v)) {
                     if let Ref::Secret(name) = value {
                         self.shed().secret_rm(Some(KEYS), name)?;
                     }

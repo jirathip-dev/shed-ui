@@ -1,4 +1,5 @@
 mod screen;
+mod scripts;
 mod view;
 
 use std::collections::BTreeSet;
@@ -18,6 +19,7 @@ use crate::base::feature::{Feature, Key, Panel};
 use crate::base::here::{Here, News, Wish};
 use crate::base::part::{Asks, Part, on, open};
 use screen::{Press, press};
+use scripts::{Script1, Script2, Script3, Script4, Script5};
 
 const ID: &str = "terminal";
 const SIZE: f32 = 12.;
@@ -32,6 +34,11 @@ pub(crate) const FEATURE: Feature = Feature {
             .item("View", 23, "Terminal")
             .everywhere::<ToggleTerminal>(),
         Key::new::<SplitTerminal>("split", "Split the terminal", "cmd-\\", 8),
+        Key::new::<Script1>("script-1", "Run the first script", "cmd-alt-1", 73),
+        Key::new::<Script2>("script-2", "Run the second script", "cmd-alt-2", 74),
+        Key::new::<Script3>("script-3", "Run the third script", "cmd-alt-3", 75),
+        Key::new::<Script4>("script-4", "Run the fourth script", "cmd-alt-4", 76),
+        Key::new::<Script5>("script-5", "Run the fifth script", "cmd-alt-5", 77),
     ],
     panel: Some(Panel {
         id: ID,
@@ -40,6 +47,7 @@ pub(crate) const FEATURE: Feature = Feature {
         icon: Icon::Terminal,
         rank: 3,
         needs_thread: true,
+        needs_git: false,
     }),
     ..Feature::new(open::<Terminal>)
 };
@@ -110,6 +118,7 @@ impl Part for Terminal {
                 self.watching.clear();
             }
             News::Shown(ID) => self.enter(window, cx),
+            News::Run(name) => self.run(name, window, cx),
             News::Synced(synced) => {
                 let session = self.here.read(cx).session.clone();
                 if synced.relinked {
@@ -127,7 +136,8 @@ impl Part for Terminal {
 
     fn actions(this: &Entity<Self>, root: Div) -> Div {
         let root = on::<_, ToggleTerminal>(root, this, |this, _, cx| this.wish(Wish::Panel(ID), cx));
-        on::<_, SplitTerminal>(root, this, Self::split)
+        let root = on::<_, SplitTerminal>(root, this, Self::split);
+        scripts::actions(root, this)
     }
 }
 

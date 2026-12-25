@@ -1,12 +1,18 @@
+use std::time::Duration;
+
 use gpui::prelude::*;
-use gpui::{Action, App, Context, Div, Entity, Focusable as _, Subscription, Window, actions, div, px};
+use gpui::{Action, App, Context, Div, Entity, Focusable as _, Subscription, Task, Window, actions, div, px};
 use shed_ui_core::page::{MAIN, SETTINGS};
+use shed_ui_core::{Hit, Reply, ShelfCall};
 use shed_ui_kit::{Field, FieldEvent, Icon, Theme, icon, item, menu_label, rule};
 
 use crate::base::feature::{Feature, Key, offers, pages, panels};
-use crate::base::here::{Here, View, Wish};
+use crate::base::here::{Here, News, View, Wish};
 use crate::base::part::{Asks, Part, cover, on, open};
 use crate::base::stops::glyph_icon;
+
+const PAUSE: Duration = Duration::from_millis(180);
+const FEWEST: usize = 3;
 
 actions!(palette, [OpenPalette]);
 
@@ -42,6 +48,8 @@ struct Finder {
     here: Entity<Here>,
     field: Entity<Field>,
     at: usize,
+    said: Vec<Hit>,
+    look: Option<Task<()>>,
     _held: Subscription,
 }
 
@@ -50,6 +58,8 @@ enum Pick {
     Do(fn() -> Box<dyn Action>),
     Panel(&'static str),
     Show(View),
+    Said(String, u64),
+    Run(String),
 }
 
 fn hit(query: &str, text: &str) -> bool {
@@ -66,7 +76,7 @@ impl Asks for Finder {
 impl Finder {
     fn cover(here: &Entity<Here>, window: &Window, cx: &mut App) {
         let field = cx.new(|cx| {
-            let mut field = Field::new("Search threads, projects and actions", cx);
+            let mut field = Field::new("Search threads, messages, projects and actions", cx);
             field.choosing = true;
             field
         });
@@ -78,6 +88,8 @@ impl Finder {
             }),
             field,
             at: 0,
+            said: Vec::new(),
+            look: None,
         });
         cover(here, 560., &view, Some(focus), cx);
     }
@@ -92,6 +104,9 @@ impl Finder {
             let name = format!("Show {}", panel.name.to_lowercase());
             all.push((2, (name, panel.icon, Pick::Panel(panel.id))));
         }
+        for script in here.scripts() {
+            all.push((5, (format!("Run {}", script.name), Icon::Play, Pick::Run(script.name))));
+        }
         all.sort_by_key(|(rank, _)| *rank);
         all.into_iter().map(|(_, pick)| pick).collect()
     }
@@ -103,10 +118,15 @@ impl Finder {
         let all = s.open.iter().chain(&s.working).chain(&s.settled);
         let limit = if query.is_empty() { 6 } else { 20 };
         let threads = all
-            .filter(|x| hit(query, &x.title))
+            .filter(|x| {
+                hit(
+                    query,
+                    &format!("{} {}", x.title, x.branch.as_deref().unwrap_or_default()),
+                )
+            })
             .take(limit)
             .map(|x| (x.title.clone(), Icon::Chat, Pick::Show(View::Thread(x.id.clone()))));
-        let projects = here.snap.projects.iter().filter(|p| hit(query, &p.name)).take(limit);
+        let projects = here.snap.choices().filter(|p| hit(query, &p.name)).take(limit);
         let projects = projects.map(|p| {
             (
                 format!("New thread in {}", p.name),
@@ -135,17 +155,61 @@ impl Finder {
             )
         });
         if query.is_empty() {
-            actions.chain(pages).chain(threads).chain(projects).collect()
+            let last = here.recent(limit).into_iter().map(|x| {
+                let to = Pick::Show(View::Thread(x.id.clone()));
+                (x.title.clone(), Icon::Chat, to)
+            });
+            last.chain(actions).chain(pages).chain(projects).collect()
         } else {
-            threads.chain(actions).chain(pages).chain(projects).collect()
+            let said = self.said(here);
+            threads
+                .chain(actions)
+                .chain(pages)
+                .chain(projects)
+                .chain(said)
+                .collect()
         }
+    }
+
+    fn said(&self, here: &Here) -> Vec<(String, Icon, Pick)> {
+        let row = |hit: &Hit| {
+            let thread = here.snap.threads.iter().find(|t| t.id == hit.thread)?;
+            let name = format!("{}: {}", thread.title, hit.text);
+            Some((name, Icon::Search, Pick::Said(hit.thread.clone(), hit.item)))
+        };
+        self.said.iter().filter_map(row).collect()
+    }
+
+    fn look(&mut self, query: String, window: &Window, cx: &Context<Self>) {
+        if query.trim().chars().count() < FEWEST {
+            self.said.clear();
+            self.look = None;
+            return;
+        }
+        self.look = Some(cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor().timer(PAUSE).await;
+            this.update_in(cx, |this, window, cx| {
+                let asked = query.clone();
+                this.ask(ShelfCall::Seek { query }, window, cx, move |this, reply, _, cx| {
+                    if let Reply::Hits { hits } = reply
+                        && this.field.read(cx).text() == asked
+                    {
+                        this.said = hits;
+                    }
+                });
+            })
+            .ok();
+        }));
     }
 
     fn typed(&mut self, event: FieldEvent, window: &mut Window, cx: &mut Context<Self>) {
         let query = self.field.read(cx).text().to_owned();
         let picks = self.picks(&query, cx);
         match event {
-            FieldEvent::Changed => self.at = 0,
+            FieldEvent::Changed => {
+                self.at = 0;
+                self.look(query, window, cx);
+            }
             FieldEvent::Move(down) => {
                 let count = picks.len().max(1);
                 self.at = (self.at + if down { 1 } else { count - 1 }) % count;
@@ -156,7 +220,7 @@ impl Finder {
                 }
             }
             FieldEvent::Escape => self.wish(Wish::Dismiss, cx),
-            FieldEvent::Focused | FieldEvent::Files => {}
+            FieldEvent::Focused | FieldEvent::Files | FieldEvent::Take => {}
         }
         cx.notify();
     }
@@ -168,6 +232,11 @@ impl Finder {
             Pick::Panel(id) if self.here.read(cx).tab == Some(id) => {}
             Pick::Panel(id) => self.wish(Wish::Panel(id), cx),
             Pick::Show(view) => self.show(view, cx),
+            Pick::Run(name) => self.tell_all(News::Run(name), cx),
+            Pick::Said(thread, item) => {
+                self.show(View::Thread(thread.clone()), cx);
+                self.tell_all(News::Reach(thread, item), cx);
+            }
         }
     }
 }

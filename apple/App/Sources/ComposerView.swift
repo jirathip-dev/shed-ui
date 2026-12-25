@@ -11,6 +11,7 @@ struct ComposerView: View {
     @AppStorage("follow") private var follow = Follow.steer
     @AppStorage("dictation") private var dictates = true
     @AppStorage("language") private var language = ""
+    @AppStorage("writes") private var writes = Writes.near
 
     private var thread: Thread { conversation.thread }
     private var text: String {
@@ -24,6 +25,7 @@ struct ComposerView: View {
         VStack(alignment: .leading, spacing: 8) {
             AttachmentStrip(attachments: attachments)
             if dictation.on { DictationBar(dictation: dictation) }
+            if !busy, text.isEmpty, let next = thread.next { suggestion(next) }
             PromptField(
                 name: "Message",
                 label: "Ask anything. @ files, # pull requests",
@@ -50,6 +52,20 @@ struct ComposerView: View {
         .onDisappear { dictation.cancel() }
     }
 
+    private func suggestion(_ next: String) -> some View {
+        HStack(spacing: 8) {
+            Button { text = next } label: {
+                Label(next, systemImage: "sparkles").lineLimit(2).frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .accessibilityHint("Writes this in the message")
+            Button("Dismiss the suggestion", systemImage: "xmark") { model.tell(.write(.dismiss(thread: thread.id))) }
+                .labelStyle(.iconOnly)
+        }
+        .font(.subheadline)
+        .foregroundStyle(Tone.muted)
+        .buttonStyle(.plain)
+    }
+
     private var micButton: some View {
         Button(dictation.on ? "Stop and write it down" : "Dictate", systemImage: dictation.on ? "stop.circle" : "mic") {
             if dictation.on { dictation.stop() } else { dictate() }
@@ -61,11 +77,38 @@ struct ComposerView: View {
     }
 
     private func dictate() {
-        dictation.start(language: language) { said, trouble in
-            if let trouble { model.trouble = trouble.localizedDescription }
-            if !said.isEmpty { text += (text.isEmpty || text.last?.isWhitespace == true ? "" : " ") + said }
-            if waiting, trouble == nil { send() }
-            waiting = false
+        guard writes != .near else { return dictation.write(language: language, model: model, done: take) }
+        let lost = Trouble.Offline(message: "The recording could not be sent")
+        dictation.record { sound, trouble in
+            guard let sound else { return take("", trouble) }
+            if writes == .sound {
+                let before = attachments.ready.count
+                await attachments.add(name: "Dictation.wav", bytes: sound, to: model)
+                return take("", attachments.ready.count > before ? nil : lost)
+            }
+            guard let upload = await model.upload(name: "Dictation.wav", bytes: sound) else { return take("", lost) }
+            do {
+                let answer = try await model.attempt(.write(.hear(upload: upload, language: language)))
+                if case let .text(said) = answer { take(said, nil) }
+            } catch {
+                take("", error)
+            }
+        }
+    }
+
+    private func take(_ said: String, _ trouble: Error?) {
+        if let trouble { model.trouble = model.message(trouble) }
+        let before = text
+        if !said.isEmpty { text += (text.isEmpty || text.last?.isWhitespace == true ? "" : " ") + said }
+        if waiting, trouble == nil { send() } else if !said.isEmpty { tidy(said, after: before) }
+        waiting = false
+    }
+
+    private func tidy(_ said: String, after before: String) {
+        Task {
+            guard case let .text(tidied)? = try? await model.attempt(.write(.tidy(text: said, before: before))), tidied != said,
+                  let place = text.range(of: said, options: .backwards) else { return }
+            text.replaceSubrange(place, with: tidied)
         }
     }
 
@@ -137,8 +180,12 @@ struct ComposerView: View {
         let files = attachments.take()
         text = ""
         Task {
-            if await model.ask(.thread(.send(thread: thread.id, text: prompt, files: files.compactMap(\.upload), now: now))) == nil, text.isEmpty {
-                text = prompt
+            let call = ThreadCall.send(thread: thread.id, text: prompt, files: files.compactMap(\.upload), now: now)
+            do {
+                _ = try await model.post(.thread(call), files: files.compactMap(\.packed))
+            } catch {
+                model.trouble = model.message(error)
+                if text.isEmpty { text = prompt }
                 attachments.restore(files)
             }
         }
@@ -146,12 +193,7 @@ struct ComposerView: View {
 
     @ViewBuilder private var pickers: some View {
         let agent = model.agent(thread.agent)
-        PickerMenu(
-            label: "\(agentName(id: thread.agent)) · \(model.modelName(thread.agent, thread.model))",
-            symbol: "sparkle",
-            options: agent?.models ?? [],
-            chosen: thread.model
-        ) { model.tell(.thread(.setModel(thread: thread.id, model: $0))) }
+        ModelMenu(thread: thread)
         if let efforts = agent?.efforts, !efforts.isEmpty {
             PickerMenu(label: effortName(thread.effort), options: efforts.map { Named(id: $0, name: $0) }, chosen: thread.effort) {
                 model.tell(.thread(.setEffort(thread: thread.id, effort: $0)))
@@ -170,6 +212,42 @@ struct ComposerView: View {
 
 func effortName(_ effort: String?) -> String {
     effort.flatMap { $0 == "default" ? nil : $0 } ?? "Default effort"
+}
+
+struct ModelMenu: View {
+    let thread: Thread
+    @Environment(Model.self) private var model
+
+    var body: some View {
+        let own = model.agent(thread.agent)?.models ?? []
+        let others = model.snapshot?.agents.filter { $0.installed && $0.id != thread.agent } ?? []
+        Menu {
+            if own.isEmpty { Text("Models show after the first turn") }
+            ForEach(own, id: \.id) { option in
+                Toggle(option.name, isOn: Binding { option.id == thread.model } set: { _ in
+                    model.tell(.thread(.setModel(thread: thread.id, model: option.id)))
+                })
+            }
+            if !others.isEmpty {
+                Section("Go on with another agent") {
+                    ForEach(others, id: \.id) { agent in
+                        Menu(agentName(id: agent.id)) {
+                            Button("Default model") { change(to: agent.id, nil) }
+                            ForEach(agent.models, id: \.id) { option in
+                                Button(option.name) { change(to: agent.id, option.id) }
+                            }
+                        }
+                    }
+                }
+            }
+        } label: {
+            MenuLabel(text: "\(agentName(id: thread.agent)) · \(model.modelName(thread.agent, thread.model))", symbol: "sparkle")
+        }
+    }
+
+    private func change(to agent: String, _ chosen: String?) {
+        model.tell(.thread(.setAgent(thread: thread.id, agent: agent, model: chosen)))
+    }
 }
 
 struct PickerMenu: View {

@@ -11,14 +11,37 @@ struct PromptField: View {
     let lines: ClosedRange<Int>
     @Environment(Model.self) private var model
     @State private var offers: [Offer] = []
+    @State private var left = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             if !offers.isEmpty { list }
+            if holdsKey(text: text), !left { keyBar }
             TextField(label, text: $text, axis: .vertical).lineLimit(lines).accessibilityLabel(name)
         }
         .task(id: text) { await suggest() }
         .onChange(of: text, shorten)
+        .onChange(of: text.isEmpty) { left = false }
+    }
+
+    private var keyBar: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Label("This looks like a key. The conversation would keep it.", systemImage: "lock")
+            HStack {
+                Button("Put it in a private file") { hide() }.buttonStyle(.bordered)
+                Button("Leave it") { left = true }
+            }
+        }
+        .font(.footnote)
+        .foregroundStyle(Tone.muted)
+    }
+
+    private func hide() {
+        let before = text
+        let thread = place.flatMap { place in model.snapshot?.threads.contains { $0.id == place } == true ? place : nil }
+        Task {
+            if case let .text(hidden)? = await model.ask(.write(.hide(thread: thread, text: before))), text == before { text = hidden }
+        }
     }
 
     private var list: some View {
@@ -60,8 +83,9 @@ struct PromptField: View {
 
     private var mark: (sign: Character, word: String)? {
         let last = text.split(omittingEmptySubsequences: false, whereSeparator: \.isWhitespace).last ?? ""
-        guard let sign = last.first, "@#".contains(sign) || (sign == "/" && last.count == text.count) else { return nil }
-        return (sign, String(last.dropFirst()))
+        guard let sign = last.first, "@#$/".contains(sign), sign != "/" || last.count == text.count || last.count > 1 else { return nil }
+        let within = sign == "/" && last.count != text.count
+        return (within ? "$" : sign, String(last.dropFirst()))
     }
 
     private func suggest() async {
@@ -69,9 +93,12 @@ struct PromptField: View {
             offers = []
             return
         }
-        if mark.sign == "/" {
+        if "/$".contains(mark.sign) {
             let word = mark.word.lowercased()
-            let fitting = commands.filter { word.isEmpty || $0.id.lowercased().contains(word) }
+            let fitting = commands.filter {
+                let id = $0.id.trimmingPrefix("/").lowercased()
+                return word.isEmpty || (mark.sign == "/" ? id.contains(word) : id.hasPrefix(word))
+            }
             offers = fitting.prefix(12).map {
                 let name = "/" + $0.id.trimmingPrefix("/")
                 return Offer(kind: .command, name: name, about: $0.name, text: name)

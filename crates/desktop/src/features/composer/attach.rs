@@ -9,8 +9,8 @@ use shed_ui_core::fmt::is_picture;
 use shed_ui_core::mention::pasted_name;
 use shed_ui_kit::{Icon, Theme, icon, icon_button, spinner};
 
-use super::Composer;
-use crate::base::here::fresh;
+use super::{Composer, Drafts};
+use crate::base::here::{News, fresh};
 use crate::base::part::Asks;
 use crate::base::uploads::picture;
 
@@ -54,9 +54,6 @@ const fn ending(format: ImageFormat) -> &'static str {
 
 fn read(path: &Path) -> Result<Vec<u8>, String> {
     let about = std::fs::metadata(path).map_err(|e| e.to_string())?;
-    if about.is_dir() {
-        return Err("Folders cannot be attached. Name them with @ instead.".into());
-    }
     if about.len() > LIMIT {
         return Err("That file is larger than 50 MB".into());
     }
@@ -92,7 +89,12 @@ impl Composer {
             this.update(cx, |this, cx| {
                 match sent {
                     Ok(upload) => {
-                        if let Some(file) = this.attached.iter_mut().find(|a| a.id == id) {
+                        let kept = cx
+                            .default_global::<Drafts>()
+                            .0
+                            .values_mut()
+                            .flat_map(|(_, files)| files);
+                        if let Some(file) = this.attached.iter_mut().chain(kept).find(|a| a.id == id) {
                             file.upload = Some(upload);
                         }
                     }
@@ -112,7 +114,11 @@ impl Composer {
         if self.on_page(cx) {
             return;
         }
-        for path in paths {
+        let (folders, files): (Vec<_>, Vec<_>) = paths.iter().partition(|p| p.is_dir());
+        for folder in folders {
+            self.put_words(&format!("`{}`", folder.display()), cx);
+        }
+        for path in files {
             let name = path
                 .file_name()
                 .map_or_else(|| "file".into(), |n| n.to_string_lossy().into_owned());
@@ -121,6 +127,16 @@ impl Composer {
             self.attach(name, shown, move || read(&path), window, cx);
         }
         Self::focus_later(window, cx);
+    }
+
+    pub(super) fn attach_kept(&mut self, name: &str, upload: &str, cx: &mut Context<Self>) {
+        self.attached.push(Attached {
+            id: fresh(),
+            name: name.to_owned(),
+            upload: Some(upload.to_owned()),
+            picture: None,
+        });
+        cx.notify();
     }
 
     fn focus_later(window: &Window, cx: &mut Context<Self>) {
@@ -173,7 +189,7 @@ impl Composer {
         }
         let picked = cx.prompt_for_paths(PathPromptOptions {
             files: true,
-            directories: false,
+            directories: true,
             multiple: true,
             prompt: Some("Attach".into()),
         });
@@ -201,7 +217,9 @@ impl Composer {
                     .into_any_element(),
                 None => icon(Icon::File, 15., t.muted).into_any_element(),
             };
+            let upload = file.upload.clone();
             div()
+                .id(("attached", id))
                 .flex()
                 .flex_none()
                 .items_center()
@@ -215,6 +233,12 @@ impl Composer {
                 .border_color(t.border)
                 .bg(t.hover)
                 .text_size(px(12.))
+                .cursor_pointer()
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if let Some(upload) = &upload {
+                        this.tell_all(News::Look(upload.clone()), cx);
+                    }
+                }))
                 .child(face)
                 .child(div().min_w_0().truncate().child(file.name.clone()))
                 .when(file.upload.is_none(), |s| {
@@ -224,6 +248,7 @@ impl Composer {
                     icon_button(("detach", id), Icon::Close, "Remove", cx)
                         .size(px(22.))
                         .on_click(cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
                             this.attached.retain(|a| a.id != id);
                             cx.notify();
                         })),

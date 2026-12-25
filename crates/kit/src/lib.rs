@@ -4,6 +4,7 @@ mod icon;
 mod overlay;
 mod parts;
 mod passage;
+mod picture;
 mod span;
 mod theme;
 mod words;
@@ -14,6 +15,7 @@ pub use icon::{Icon, icon};
 pub use overlay::{Side, dialog, item, menu, menu_label, popover, toast};
 pub use parts::{Kind, badge, button, dots, icon_button, meter, rule, segment, spinner, switch, tag, tip};
 pub use passage::{Passage, selected, selected_from};
+pub use picture::whole;
 pub use theme::{Appearance, MONO, Theme, UI, alpha};
 pub use words::{Words, matches, point_away, point_out, pointed, seek};
 

@@ -108,9 +108,17 @@ fn a_person_opens_a_simulator_beside_a_thread_and_uses_it() {
     );
     rig.act(&open.act, &args).unwrap();
     assert_eq!(glasses(&rig, &thread).len(), 1);
-    rig.call(GlassCall::Close { id: glass.id });
+    rig.program("adb", ADB);
+    rig.act("phone.show", &[("host", ""), ("id", "R5"), ("thread", &thread)])
+        .unwrap();
+    let both = glasses(&rig, &thread);
+    let listed: Vec<&str> = both.iter().map(|g| &*g.name).collect();
+    assert_eq!(listed, ["Pixel 9", "Pocket"]);
+    for one in both {
+        rig.call(GlassCall::Close { id: one.id });
+    }
     until("no name", || named().is_none().then_some(()));
-    assert_eq!(rows(&rig.page("phones"))[1].actions[0].name, "Turn off");
+    assert_eq!(rows(&rig.page("phones"))[2].actions[0].name, "Turn off");
 }
 
 #[test]

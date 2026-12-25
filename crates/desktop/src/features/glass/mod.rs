@@ -111,6 +111,13 @@ fn fitted(area: Bounds<Pixels>, wide: i32, high: i32) -> Bounds<Pixels> {
     Bounds::centered_at(area.center(), size(px(wide * scale), px(high * scale)))
 }
 
+fn shown(at: Option<String>, before: &[Glass], now: &[Glass]) -> Option<String> {
+    let new = now.iter().find(|g| before.iter().all(|b| b.id != g.id));
+    let kept = at.filter(|at| now.iter().any(|g| g.id == *at));
+    let new = new.map(|g| g.id.clone());
+    new.or(kept).or_else(|| now.first().map(|g| g.id.clone()))
+}
+
 fn named(key: &str) -> bool {
     KEYS.contains(&key)
 }
@@ -165,9 +172,7 @@ impl Glasses {
             NEW.clone_into(mark);
             return this
                 .update(cx, |this, cx| {
-                    let known = |at: &String| all.iter().any(|g| g.id == *at);
-                    let first = || all.first().map(|g| g.id.clone());
-                    this.at = this.at.take().filter(known).or_else(first);
+                    this.at = shown(this.at.take(), &this.all, &all);
                     this.all = all;
                     cx.notify();
                     this.at.is_some()
@@ -308,6 +313,21 @@ impl Glasses {
 mod tests {
     use super::*;
     use gpui::point;
+
+    #[test]
+    fn what_was_opened_last_is_shown() {
+        let glass = |id: &str| Glass {
+            id: id.into(),
+            ..Glass::default()
+        };
+        let (old, both) = ([glass("a")], [glass("b"), glass("a")]);
+        let at = |at: &str, before: &[Glass], now: &[Glass]| shown(Some(at.into()), before, now).unwrap_or_default();
+        assert_eq!(shown(None, &[], &both).as_deref(), Some("b"));
+        assert_eq!(at("a", &old, &both), "b");
+        assert_eq!(at("a", &both, &both), "a");
+        assert_eq!(at("b", &both, &old), "a");
+        assert_eq!(at("a", &old, &[]), "");
+    }
 
     #[test]
     fn a_picture_sits_in_the_middle_of_its_area() {

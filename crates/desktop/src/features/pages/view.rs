@@ -160,7 +160,8 @@ impl Pages {
     fn code_card(at: usize, text: &str, cx: &gpui::App) -> AnyElement {
         let t = Theme::of(cx);
         div()
-            .relative()
+            .flex()
+            .items_start()
             .my(px(6.))
             .rounded(px(10.))
             .border_1()
@@ -169,6 +170,8 @@ impl Pages {
             .child(
                 div()
                     .id(("page-code", at))
+                    .flex_1()
+                    .min_w_0()
                     .max_h(px(420.))
                     .overflow_scroll()
                     .p(px(12.))
@@ -178,7 +181,7 @@ impl Pages {
                     .whitespace_nowrap()
                     .child(code_words(format!("page-code-{at}"), "", text, cx)),
             )
-            .child(div().absolute().top(px(5.)).right(px(5.)).child(copy_button(
+            .child(div().flex_none().py(px(9.)).pr(px(8.)).child(copy_button(
                 format!("page-copy-{at}"),
                 text.to_owned(),
                 cx,

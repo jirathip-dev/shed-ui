@@ -71,7 +71,14 @@ Found by comparing T3 Code's user guide with this code in December 2026, area by
 
 | Area | What |
 |---|---|
-| Devices | Devices leased from a Simlock pool or from Expo's cloud, a device drawn in 3D, and video instead of stills |
+| Devices | Video instead of stills |
+
+Left out on purpose:
+
+| What | Why |
+|---|---|
+| Devices leased from a Simlock pool or from Expo's cloud | The owner does not need them |
+| A device drawn in 3D | It only changes how the device looks |
 
 Blocked by something outside this repository:
 

@@ -1,10 +1,7 @@
 use gpui::prelude::*;
-use gpui::{
-    AnyElement, Context, ImageSource, MouseButton, MouseDownEvent, MouseUpEvent, ObjectFit, RenderImage, canvas, div,
-    img, px,
-};
+use gpui::{AnyElement, Context, MouseButton, MouseDownEvent, MouseUpEvent, RenderImage, canvas, div, px};
 use shed_ui_core::{Glass, Touch};
-use shed_ui_kit::{Icon, Kind, Theme, alpha, button, icon, icon_button};
+use shed_ui_kit::{Icon, Kind, Theme, alpha, button, icon, icon_button, whole};
 
 use super::{Glasses, ID};
 use crate::base::here::Wish;
@@ -144,11 +141,7 @@ impl Glasses {
                 MouseButton::Left,
                 cx.listener(|this, event: &MouseUpEvent, window, cx| this.lift(event.position, window, cx)),
             )
-            .child(
-                img(ImageSource::Render(picture))
-                    .object_fit(ObjectFit::Contain)
-                    .size_full(),
-            )
+            .child(whole(picture))
             .child(measure.absolute().inset_0())
     }
 }

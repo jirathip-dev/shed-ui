@@ -337,6 +337,7 @@ impl Hub {
         Looks::of(&self.bench(&one.host), one.make, &one.id)
     }
 
+    /// The devices beside a thread, the one opened last first.
     pub fn device_glasses(&self, thread: &str) -> Vec<Glass> {
         let all = self.devices_beside().into_iter().filter(|o| o.thread == thread);
         let glass = |o: Opened| Glass {
@@ -346,7 +347,7 @@ impl Hub {
             buttons: touch::buttons(o.make).iter().map(|b| (*b).to_owned()).collect(),
             place: Some(format!("phone/{}", o.slot)),
         };
-        all.map(glass).collect()
+        all.rev().map(glass).collect()
     }
 
     pub fn device_picture(&self, slot: &str) -> Result<Vec<u8>, Error> {

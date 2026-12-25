@@ -56,6 +56,8 @@ final class Model {
     init() {
         Alerts.shared.open = { [weak self] in self?.wanted = $0 }
         Alerts.shared.start()
+        Pushes.look = { [weak self] in await self?.look() }
+        Pushes.ask = { [weak self] in try? await self?.attempt($0) }
         if let saved = Service.load() {
             connect(to: saved)
         }
@@ -76,6 +78,7 @@ final class Model {
         Glance.show(nil)
         Progressing.shared.follow(nil)
         Tile.forgetAll()
+        Pushes.forget()
         Service.forget()
     }
 

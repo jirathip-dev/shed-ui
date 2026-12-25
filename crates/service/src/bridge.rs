@@ -29,6 +29,8 @@ impl Hub {
         });
         let hub = Arc::clone(&self);
         std::thread::spawn(move || hub.mind_tidings());
+        let hub = Arc::clone(&self);
+        std::thread::spawn(move || hub.mind_pushes());
         std::thread::spawn(move || {
             self.offer_letters();
             self.end_questions().ok();

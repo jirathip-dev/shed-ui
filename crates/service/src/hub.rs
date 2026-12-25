@@ -80,6 +80,7 @@ pub struct Hub {
     pub(crate) chrome: crate::chrome::Desk,
     pub(crate) sizes: crate::device::Sizes,
     pub(crate) films: crate::device::Films,
+    pub(crate) pushes: crate::push::Desk,
 }
 
 impl Hub {
@@ -130,6 +131,7 @@ impl Hub {
             chrome: crate::chrome::Desk::default(),
             sizes: crate::device::Sizes::default(),
             films: crate::device::Films::default(),
+            pushes: crate::push::Desk::default(),
         }))
     }
 

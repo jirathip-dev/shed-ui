@@ -12,3 +12,16 @@ service off the tailnet; it also removes anything else you serve that way.
 
 Do not use `tailscale funnel`, which would put the service on the public internet. [Web hooks](hooks.md) and [guest links](guests.md) have
 ways of their own.
+
+## Notifications
+
+Turn them on in the settings of the iOS app. Without more, the app looks for news when iOS lets it, which can be late.
+
+To be told at once, open Settings, Phone notifications, and give the computer a key for Apple's push service: the key ID, the
+team ID and the text of the `.p8` file, or an `op://` reference to it. The key must belong to the team that signed the app.
+
+A server that holds the key for several apps can stand in between. Enter its address up to and without `/3/device`, and what it
+knows this computer by as key ID, team ID and key. It is reached over https, or on this computer.
+
+Apple sees which app and phone an alert is for, a sentence such as “A thread needs your answer”, and the id of the thread. It
+sees the title of the thread only when you allow that. The app reads everything else from your computer.

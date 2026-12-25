@@ -22,12 +22,12 @@ targets:
     platform: iOS
     sources: [Sources, Shared, Assets.xcassets]
     dependencies: [{ package: ShedFFI }, { package: Voice }, { target: ShedUIShare }, { target: ShedUIWidgets }]
-    entitlements: { path: App.entitlements, properties: &group { com.apple.security.application-groups: [group.dev.shed.ui] } }
+    entitlements: { path: App.entitlements, properties: { <<: &group { com.apple.security.application-groups: [group.dev.shed.ui] }, aps-environment: development } }
     info:
       path: Info.plist
       properties:
         BGTaskSchedulerPermittedIdentifiers: [dev.shed.ui.look]
-        UIBackgroundModes: [fetch, audio]
+        UIBackgroundModes: [fetch, audio, remote-notification]
         NSSupportsLiveActivities: true
         CFBundleURLTypes: [{ CFBundleURLName: dev.shed.ui, CFBundleURLSchemes: [shed-ui] }]
         NSAppTransportSecurity: { NSAllowsArbitraryLoadsInWebContent: true, NSAllowsLocalNetworking: true }

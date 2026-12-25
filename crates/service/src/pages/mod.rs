@@ -24,6 +24,7 @@ mod phones;
 mod projects;
 mod publish;
 mod pulls;
+mod push;
 mod schedules;
 mod scratch;
 mod scripts;
@@ -186,6 +187,7 @@ impl Hub {
             "scratch" => Ok(self.scratch_page()),
             pens::PLACE => Ok(self.pens_page()),
             speech::PLACE => Ok(self.speech_page()),
+            push::PLACE => self.push_page(),
             "source" => Ok(self.source_page()),
             "agents" => self.agents_page(),
             "agent" => self.agent_page(rest),
@@ -262,6 +264,7 @@ impl Hub {
             "writer" => self.writer_act(verb, &args),
             "speech" => self.speech_act(verb, &args),
             "pen" => self.pen_act(verb, &args),
+            push::PLACE => self.push_act(verb, &args),
             "vault" => self.vault_act(verb, &args),
             "ask" => {
                 self.fill_ask(args.need("thread")?, args.need("ask")?, args.0.clone())?;

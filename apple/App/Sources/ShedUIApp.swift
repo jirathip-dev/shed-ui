@@ -3,6 +3,7 @@ import SwiftUI
 
 @main
 struct ShedUIApp: App {
+    @UIApplicationDelegateAdaptor(Pushes.self) private var pushes
     @State private var model = Model()
     @AppStorage("look") private var look = Look.system
     @Environment(\.scenePhase) private var phase
@@ -24,6 +25,7 @@ struct ShedUIApp: App {
             .onChange(of: phase) {
                 if phase == .active {
                     model.wake()
+                    Pushes.follow()
                     Task {
                         await model.collect()
                         await model.tile()

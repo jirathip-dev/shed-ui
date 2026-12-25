@@ -6,7 +6,16 @@ use serde::{Deserialize, Serialize};
 pub enum DeviceCall {
     PairingCode,
     List,
-    Revoke { device: String },
+    Revoke {
+        device: String,
+    },
+    Hear {
+        token: String,
+        topic: String,
+        sandbox: bool,
+        done: bool,
+        asks: bool,
+    },
 }
 
 /// A device asking to pair.

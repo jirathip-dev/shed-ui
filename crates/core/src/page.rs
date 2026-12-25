@@ -362,7 +362,7 @@ pub const MAIN: [Stop; 5] = [
 ];
 
 /// The settings the service holds, in menu order.
-pub const SETTINGS: [Stop; 18] = [
+pub const SETTINGS: [Stop; 19] = [
     stop("Work", "Threads", Glyph::Chat, "threads"),
     stop("Work", "Projects", Glyph::Folder, "projects"),
     stop("Work", "Worktrees", Glyph::Tree, "worktrees"),
@@ -377,6 +377,7 @@ pub const SETTINGS: [Stop; 18] = [
     stop("Agents", "Simulators and phones", Glyph::Phone, "phones"),
     stop("Agents", "Other apps", Glyph::Flow, "outside"),
     stop("System", "Guests", Glyph::Person, "guests"),
+    stop("System", "Phone notifications", Glyph::Phone, "push"),
     stop("System", "Machines", Glyph::Machine, "machines"),
     stop("System", "Storage", Glyph::Archive, "storage"),
     stop("System", "Diagnostics", Glyph::Check, "diagnostics"),

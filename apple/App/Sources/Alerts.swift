@@ -34,6 +34,7 @@ final class Alerts: NSObject, UNUserNotificationCenterDelegate {
     }
 
     static func tell(_ threads: [Thread], except shown: String?) {
+        guard UIApplication.shared.applicationState == .active || !Pushes.reached else { return remember(threads) }
         let known = UserDefaults.standard.dictionary(forKey: "statuses") as? [String: Int] ?? [:]
         let guests = UserDefaults.standard.dictionary(forKey: "guests") as? [String: Int] ?? [:]
         for thread in threads where thread.id != shown {
@@ -60,13 +61,14 @@ final class Alerts: NSObject, UNUserNotificationCenterDelegate {
     }
 
     nonisolated func userNotificationCenter(
-        _: UNUserNotificationCenter, willPresent _: UNNotification
+        _: UNUserNotificationCenter, willPresent given: UNNotification
     ) async -> UNNotificationPresentationOptions {
-        [.banner, .sound]
+        let pushed = given.request.trigger is UNPushNotificationTrigger
+        return pushed && given.request.content.userInfo["thread"] as? String != "test" ? [] : [.banner, .sound]
     }
 
     nonisolated func userNotificationCenter(_: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {
-        if let thread = response.notification.request.content.userInfo["thread"] as? String {
+        if let thread = response.notification.request.content.userInfo["thread"] as? String, thread != "test" {
             await MainActor.run { open(thread) }
         }
     }

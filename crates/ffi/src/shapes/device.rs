@@ -5,7 +5,16 @@ use shed_ui_core::{Device, DeviceCall};
 pub enum DeviceCall {
     PairingCode,
     List,
-    Revoke { device: String },
+    Revoke {
+        device: String,
+    },
+    Hear {
+        token: String,
+        topic: String,
+        sandbox: bool,
+        done: bool,
+        asks: bool,
+    },
 }
 
 #[uniffi::remote(Record)]

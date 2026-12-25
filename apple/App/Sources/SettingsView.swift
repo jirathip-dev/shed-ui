@@ -13,6 +13,7 @@ struct SettingsView: View {
     @AppStorage(Tone.blueKey) private var blue = false
     @AppStorage("calm") private var calm = false
     @AppStorage(Progressing.key) private var progress = false
+    @AppStorage(Pushes.key) private var pushed = false
     @State private var leaving = false
     @State private var path: [String] = []
 
@@ -47,7 +48,9 @@ struct SettingsView: View {
                 } header: {
                     Text("Notifications")
                 } footer: {
-                    Text("While the app is closed, iOS decides how often it may look, so these can come late.")
+                    Text(pushed ? "Your Mac tells this phone at once, also while the app is closed."
+                        : "While the app is closed, iOS decides how often it may look, so these can come late. Set up Phone notifications "
+                        + "above and your Mac tells this phone at once.")
                 }
                 Section {
                     Picker("Messages while the agent works", selection: $follow) {
@@ -88,8 +91,8 @@ struct SettingsView: View {
         .preferredColorScheme(look.scheme)
         .onChange(of: calls) { model.reread() }
         .onChange(of: progress) { Progressing.shared.follow(Glance.load()) }
-        .onChange(of: tellDone) { if tellDone { permit() } }
-        .onChange(of: tellAsks) { if tellAsks { permit() } }
+        .onChange(of: tellDone) { heed(tellDone) }
+        .onChange(of: tellAsks) { heed(tellAsks) }
         .confirmationDialog("Disconnect from your Mac?", isPresented: $leaving, titleVisibility: .visible) {
             Button("Disconnect", role: .destructive) {
                 dismiss()
@@ -103,9 +106,10 @@ struct SettingsView: View {
         thread(id)
     }
 
-    private func permit() {
+    private func heed(_ on: Bool) {
+        guard on else { return Pushes.follow() }
         Task {
-            guard await !Alerts.allow() else { return }
+            guard await !Alerts.allow() else { return Pushes.follow() }
             (tellDone, tellAsks) = (false, false)
             model.trouble = "Allow notifications for shed-ui in the Settings app first"
         }

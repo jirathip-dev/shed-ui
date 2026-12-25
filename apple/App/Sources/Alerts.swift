@@ -5,7 +5,7 @@ import UserNotifications
 
 final class Alerts: NSObject, UNUserNotificationCenterDelegate {
     static let shared = Alerts()
-    static let look = "dev.shed.ui.look"
+    static let look = "com.jirathip.shedui.look"
     var open: (String) -> Void = { _ in }
 
     static var done: Bool { UserDefaults.standard.bool(forKey: "tellDone") }

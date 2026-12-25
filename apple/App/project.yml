@@ -1,6 +1,6 @@
 name: ShedUI
 options:
-  bundleIdPrefix: dev.shed
+  bundleIdPrefix: com.jirathip
   deploymentTarget: { iOS: "26.0" }
   createIntermediateGroups: true
 packages:
@@ -22,18 +22,18 @@ targets:
     platform: iOS
     sources: [Sources, Shared, Assets.xcassets]
     dependencies: [{ package: ShedFFI }, { package: Voice }, { target: ShedUIShare }, { target: ShedUIWidgets }]
-    entitlements: { path: App.entitlements, properties: { <<: &group { com.apple.security.application-groups: [group.dev.shed.ui] }, aps-environment: development } }
+    entitlements: { path: App.entitlements, properties: { <<: &group { com.apple.security.application-groups: [group.com.jirathip.shedui] }, aps-environment: development } }
     info:
       path: Info.plist
       properties:
-        BGTaskSchedulerPermittedIdentifiers: [dev.shed.ui.look]
+        BGTaskSchedulerPermittedIdentifiers: [com.jirathip.shedui.look]
         UIBackgroundModes: [fetch, audio, remote-notification]
         NSSupportsLiveActivities: true
-        CFBundleURLTypes: [{ CFBundleURLName: dev.shed.ui, CFBundleURLSchemes: [shed-ui] }]
+        CFBundleURLTypes: [{ CFBundleURLName: com.jirathip.shedui, CFBundleURLSchemes: [shed-ui] }]
         NSAppTransportSecurity: { NSAllowsArbitraryLoadsInWebContent: true, NSAllowsLocalNetworking: true }
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: dev.shed.ui
+        PRODUCT_BUNDLE_IDENTIFIER: com.jirathip.shedui
         PRODUCT_NAME: shed-ui
         PRODUCT_MODULE_NAME: ShedUI
         GENERATE_INFOPLIST_FILE: YES
@@ -67,7 +67,7 @@ targets:
               NSExtensionActivationSupportsImageWithMaxCount: 10
               NSExtensionActivationSupportsMovieWithMaxCount: 2
               NSExtensionActivationSupportsFileWithMaxCount: 10
-    settings: { base: { PRODUCT_BUNDLE_IDENTIFIER: dev.shed.ui.share } }
+    settings: { base: { PRODUCT_BUNDLE_IDENTIFIER: com.jirathip.shedui.share } }
   ShedUIWidgets:
     type: app-extension
     platform: iOS
@@ -80,7 +80,7 @@ targets:
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         NSExtension: { NSExtensionPointIdentifier: com.apple.widgetkit-extension }
-    settings: { base: { PRODUCT_BUNDLE_IDENTIFIER: dev.shed.ui.widgets } }
+    settings: { base: { PRODUCT_BUNDLE_IDENTIFIER: com.jirathip.shedui.widgets } }
   ShedUITests:
     type: bundle.ui-testing
     platform: iOS
@@ -88,7 +88,7 @@ targets:
     dependencies: [{ target: ShedUI }]
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: dev.shed.ui.tests
+        PRODUCT_BUNDLE_IDENTIFIER: com.jirathip.shedui.tests
         GENERATE_INFOPLIST_FILE: YES
 schemes:
   ShedUI:

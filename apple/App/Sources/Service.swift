@@ -8,7 +8,7 @@ struct Service: Codable, Equatable {
 
     private static let query: [CFString: Any] = [
         kSecClass: kSecClassGenericPassword,
-        kSecAttrService: "dev.shed.ui",
+        kSecAttrService: "com.jirathip.shedui",
         kSecAttrAccount: "service",
     ]
 

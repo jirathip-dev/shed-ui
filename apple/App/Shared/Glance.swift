@@ -1,7 +1,7 @@
 import Foundation
 
 nonisolated enum Common {
-    static let group = "group.dev.shed.ui"
+    static let group = "group.com.jirathip.shedui"
     static var folder: URL? { FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: group) }
 }
 

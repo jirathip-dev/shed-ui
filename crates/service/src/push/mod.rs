@@ -300,7 +300,7 @@ mod tests {
             topic: topic.into(),
             ..Phone::default()
         };
-        assert!(phone(&"ab".repeat(32), "dev.shed.ui").check().is_ok());
+        assert!(phone(&"ab".repeat(32), "com.jirathip.shedui").check().is_ok());
         for (token, topic) in [("zz", "a.b"), (&*"ab".repeat(32), "a b"), (&*"../x".repeat(10), "a.b")] {
             assert!(phone(token, topic).check().is_err(), "{token} {topic}");
         }

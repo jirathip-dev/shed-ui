@@ -61,7 +61,7 @@ fn phone(rig: &Rig, name: &str) -> shed_ui_client::Session {
 fn hear(phone: &shed_ui_client::Session, end: &str, done: bool, asks: bool) -> bool {
     let call = DeviceCall::Hear {
         token: format!("{}{end}", "AB".repeat(31)),
-        topic: "dev.shed.ui".into(),
+        topic: "com.jirathip.shedui".into(),
         sandbox: false,
         done,
         asks,
@@ -91,7 +91,7 @@ fn a_phone_hears_of_a_finished_thread_without_its_title() {
     assert_eq!(all.len(), 3, "{all:?}");
     let (path, [bearer, topic, name], body) = &all[0];
     assert_eq!(*path, format!("/production/3/device/{}01", "ab".repeat(31)));
-    assert_eq!((topic.as_str(), name), ("dev.shed.ui", &id));
+    assert_eq!((topic.as_str(), name), ("com.jirathip.shedui", &id));
     let alert = json!({"title": "shed-ui", "body": "A thread finished"});
     assert_eq!((&body["aps"]["alert"], &body["thread"]), (&alert, &json!(id)));
     let parts: Vec<&str> = bearer.split('.').collect();

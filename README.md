@@ -10,9 +10,11 @@ watch the agent work, answer its requests, review the diff, then commit, push an
 shed-ui is an unofficial project. Its layout and feature set follow [T3 Code](https://github.com/pingdotgg/t3code),
 and it is not made or endorsed by T3 Tools. See [Credits](#credits).
 
+> **0.x:** everything may still change, and there are no ready-made downloads yet. It is developed on Apple silicon.
+
 ## Run it
 
-You need macOS 15 or newer, Rust, a running shed 0.3 and one agent, such as `shed agents add claude-acp`.
+You need macOS 15 or newer, Rust, a running shed 0.5 and one agent, such as `shed agents add claude-acp`.
 
 ```sh
 cargo build --release -p shed-ui-desktop -p shed-ui-service
@@ -46,13 +48,14 @@ a one-time code pairs each of them. To build the app: `scripts/build-apple-ffi.s
 
 Read [how it fits together](docs/architecture.md) and [what is still missing next to T3 Code](docs/parity.md).
 
-## Check a change
+## Contributing
 
 ```sh
 ./.gatekeeper/run check
 ```
 
-The rules are in [CONTRIBUTING.md](CONTRIBUTING.md).
+That checks a change. Issues are welcome; pull requests are by invitation, see [CONTRIBUTING.md](CONTRIBUTING.md). Report a
+vulnerability as [SECURITY.md](SECURITY.md) says.
 
 ## Credits
 

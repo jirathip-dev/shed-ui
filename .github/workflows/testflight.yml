@@ -17,6 +17,7 @@ concurrency:
 jobs:
   testflight:
     if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/staging'
+    environment: testflight
     runs-on: macos-latest
     timeout-minutes: 60
     steps:

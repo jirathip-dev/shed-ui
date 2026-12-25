@@ -1,6 +1,6 @@
 # TestFlight
 
-The workflow `testflight` on the private GitHub copy of this repository builds the iOS app, signs it with Apple's cloud signing and,
+The workflow `testflight` on the GitHub copy of this repository builds the iOS app, signs it with Apple's cloud signing and,
 when `upload` is on, sends it to TestFlight. It only starts by hand, from `main` or `staging`. `scripts/testflight.sh` holds the steps.
 
 ## Once, by the owner
@@ -12,5 +12,5 @@ when `upload` is on, sends it to TestFlight. It only starts by hand, from `main`
    `com.jirathip.shedui`, SKU `shed-ui-ios`, full access. Under TestFlight, add yourself to an internal group.
 5. Start the workflow with `upload`.
 
-The repository needs the secrets `ASC_KEY_ID`, `ASC_ISSUER_ID` and `ASC_KEY_P8`, an App Store Connect key with the Admin role.
+The environment `testflight` on GitHub only takes `main` and `staging`. The repository needs the secrets `ASC_KEY_ID`, `ASC_ISSUER_ID` and `ASC_KEY_P8`, an App Store Connect key with the Admin role.
 That key only builds and uploads. [Notifications](phone.md#notifications) use another one, for Apple's push service.

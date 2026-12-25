@@ -1,6 +1,7 @@
 # Contributing
 
-Work lands through pull requests against `staging` on the project's forge.
+Issues are welcome. Pull requests are by invitation: open an issue first, and a maintainer asks for one when it fits.
+Work lands on `staging` on the project's own forge; GitHub holds a copy.
 
 ## Run the gates
 

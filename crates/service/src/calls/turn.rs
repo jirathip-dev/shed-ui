@@ -280,7 +280,7 @@ impl Hub {
         let env = self.values_for(thread.project.as_deref())?;
         let env = self.with_account(env, Path::new(&thread.cwd));
         let labels = [("source", SOURCE), (THREAD, id)];
-        let run = RunParams {
+        let mut run = RunParams {
             name: Some(name.clone()),
             replace: true,
             labels: labels.map(|(k, v)| (k.to_owned(), v.to_owned())).into_iter().collect(),
@@ -294,6 +294,7 @@ impl Hub {
             tools,
             ..RunParams::default()
         };
+        self.without_skills(&mut run, record.thread.project.as_deref())?;
         let beside = record.thread.session.is_none().then(|| self.told_beside(id)).flatten();
         let (session, carry) = self.seated(record, &run)?;
         let carry = [carry, beside]

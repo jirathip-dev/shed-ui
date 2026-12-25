@@ -38,6 +38,7 @@ mod scribe;
 mod servers;
 mod settled;
 mod shared;
+mod skills;
 mod spent;
 mod terminals;
 mod tidings;

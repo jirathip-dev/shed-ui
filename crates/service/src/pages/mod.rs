@@ -29,6 +29,7 @@ mod scratch;
 mod scripts;
 mod several;
 mod sites;
+mod skills;
 mod speech;
 mod stacks;
 mod system;
@@ -192,6 +193,7 @@ impl Hub {
             "account" => self.account_page(rest),
             "secrets" => self.secrets_page(),
             "tools" => Ok(self.tools_page()),
+            "skills" => Ok(self.skills_page()),
             "tracker" => self.tracker_page(rest),
             "outside" => Ok(self.outside_page()),
             "guests" => Ok(self.guests_page()),
@@ -242,6 +244,7 @@ impl Hub {
             "site" => self.site_act(verb, &args),
             "secret" => self.secret_act(verb, &args),
             "tool" => self.tool_act(verb, &args),
+            "skill" => self.skill_act(verb, &args),
             "tracker" => self.tracker_act(verb, &args),
             "outside" => self.outside_act(verb, &args),
             "guest" => self.guest_act(verb, &args),

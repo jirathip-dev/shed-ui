@@ -23,7 +23,10 @@ Choose **Open a simulator or phone** in the command palette, or **Simulators and
 - The gear opens its settings: light or dark, text size, contrast, motion, VoiceOver and other accessibility settings, network, location, permissions of an app, links, starting and stopping an app, and a test notification.
 - Close takes it away from the thread. It goes on running until you turn it off.
 
-The picture is a still that changes a few times a second at most. It is not a video.
+You see it as live video while somebody looks. Still pictures, a few times a second at most, take its place:
+
+- on a simulator without the helpers, and while it is turned on its side;
+- on Android without `ffmpeg` on the computer the device is at (`brew install ffmpeg`).
 
 With Xcode 27, writing on a simulator goes through `agent-device` when its Device Hub window is not in front. The first time that takes about two minutes, since it builds a helper.
 

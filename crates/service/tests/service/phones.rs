@@ -2,6 +2,7 @@ use crate::own::Agent;
 use crate::rig::{Rig, rig, rows, until};
 use serde_json::json;
 use shed_ui_core::{Glass, GlassCall, Page, Reply, ThreadCall, Touch};
+use std::process::Command;
 
 const XCRUN: &str = r#"
 here="$(dirname "$0")"
@@ -119,6 +120,95 @@ fn a_person_opens_a_simulator_beside_a_thread_and_uses_it() {
     }
     until("no name", || named().is_none().then_some(()));
     assert_eq!(rows(&rig.page("phones"))[2].actions[0].name, "Turn off");
+}
+
+const ENDED: &str = r#"
+n=0
+while kill -0 "$(cat "$0/film")" 2>/dev/null; do
+  n=$((n + 1))
+  [ $n -lt 80 ] || exit 1
+  sleep 0.1
+done
+"#;
+
+fn ended(rig: &Rig) -> bool {
+    let wait = Command::new("sh").args(["-c", ENDED]).arg(rig.dir.path()).status();
+    wait.unwrap().success()
+}
+
+fn seen(rig: &Rig, glass: &Glass, wanted: impl Fn(&[u8]) -> bool) {
+    let mut mark = String::new();
+    for _ in 0..20 {
+        let look = rig.session.glass(&glass.id, &mark);
+        if let Some(sight) = rig.runtime.block_on(look).unwrap() {
+            if wanted(&sight.bytes) {
+                return;
+            }
+            mark = sight.mark;
+        }
+    }
+    panic!("the picture did not come");
+}
+
+const FRAME: &[u8] = b"\xff\xd8\xffone\xff\xd9";
+
+#[test]
+fn a_simulator_is_seen_as_a_video_until_it_is_turned_or_closed() {
+    let (rig, thread) = ready();
+    let address = r#"[ "$2" = --detach ] && echo '{"streamUrl":"http://127.0.0.1:1/A1/stream.mjpeg"}'"#;
+    rig.program("node", &format!("{address}\n{NODE}"));
+    rig.program(
+        "curl",
+        r#"
+here="$(dirname "$0")"
+case "$*" in
+*/A1/config) cat "$here/way"; exit ;;
+esac
+echo $$ >"$here/film"
+printf -- '--frame\r\n\r\n\377\330\377one\377\331\r\n--frame\r\n'
+exec tail -f /dev/null
+"#,
+    );
+    let way = rig.dir.path().join("way");
+    std::fs::write(&way, r#"{"width":1,"orientation":"portrait"}"#).unwrap();
+    rig.act("phone.show", &[("host", ""), ("id", "A1"), ("thread", &thread)])
+        .unwrap();
+    let glass = glasses(&rig, &thread).remove(0);
+    seen(&rig, &glass, |b| b == FRAME);
+    std::fs::write(&way, r#"{"width":1,"orientation":"landscape_left"}"#).unwrap();
+    touch(
+        &rig,
+        &glass.id,
+        Touch::Press {
+            key: "turn left".into(),
+        },
+    );
+    seen(&rig, &glass, |b| b == b"a picture");
+    assert!(ended(&rig));
+    std::fs::write(&way, r#"{"width":1,"orientation":"portrait"}"#).unwrap();
+    touch(&rig, &glass.id, Touch::Press { key: "upright".into() });
+    seen(&rig, &glass, |b| b == FRAME);
+    rig.call(GlassCall::Close { id: glass.id });
+    assert!(ended(&rig));
+}
+
+#[test]
+fn an_android_phone_is_seen_as_a_video_where_there_is_ffmpeg() {
+    let (rig, thread) = ready();
+    rig.program("adb", ADB);
+    rig.program(
+        "ffmpeg",
+        "echo $$ >\"$(dirname \"$0\")/film\"\nprintf '\\377\\330\\377one\\377\\331'\nexec tail -f /dev/null",
+    );
+    rig.act("phone.show", &[("host", ""), ("id", "R5"), ("thread", &thread)])
+        .unwrap();
+    let glass = glasses(&rig, &thread).remove(0);
+    seen(&rig, &glass, |b| b == FRAME);
+    seen(&rig, &glass, |b| b.starts_with(b"\x89PNG"));
+    touch(&rig, &glass.id, Touch::Tap { x: 5_000, y: 5_000 });
+    assert!(used(&rig).contains("input tap 128 256"));
+    rig.call(GlassCall::Close { id: glass.id });
+    assert!(ended(&rig));
 }
 
 #[test]

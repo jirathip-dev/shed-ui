@@ -16,6 +16,11 @@ pub const fn buttons(make: Make) -> &'static [&'static str] {
     }
 }
 
+/// Whether a button turns the picture.
+pub fn turns(key: &str) -> bool {
+    matches!(key, "turn left" | "turn right" | "upright")
+}
+
 fn share(part: u32) -> f64 {
     f64::from(part.min(PARTS)) / f64::from(PARTS)
 }

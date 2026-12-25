@@ -57,8 +57,9 @@ Every row works on macOS and iOS alike unless it says otherwise.
 | Away from the computer | What you read last stays on the phone; messages, new threads, settling and snoozing wait there and go out once, when the computer is back. Text, links, pictures and files shared from other apps, to a thread or as a new one, picked up when shed-ui is next open. Widgets for the Home and Lock Screen with what the agents do and how much of each subscription is used, a live activity, and reading aloud that goes on while the phone is locked. Without Apple's push service, widgets and the live activity move only when the app looks, and say when they last heard (iOS) |
 | Widgets agents make | Ask any agent for a widget: text, facts, gauges, a checklist, counters and buttons that open a page, message the thread or run a scheduled task. It shows as a card in the thread with both apps, and goes on the Home Screen with the iPhone app, where ticking and counting work without opening it. A scheduled task can keep it up to date; the phone sees that when the app looks |
 | Written for you | A small model names a thread with a long first message and its worktree's branch, and writes the commit message and pull request text when you ask. When you turn them on, it also suggests your next message (⇥ takes it) and corrects what you dictated. It cannot change anything |
-| Simulators and phones | [Beside a thread](devices.md): iPhone simulators, Android emulators and Android phones of this computer or one over SSH, with touch, writing, buttons and settings on both apps, and tools for agents |
+| Simulators and phones | [Beside a thread](devices.md): iPhone simulators, Android emulators and Android phones of this computer or one over SSH, as live video, with touch, writing, buttons and settings on both apps, and tools for agents |
 | Automation | Scheduled tasks, in a project or without one, in a new thread each time or in one thread that goes on or starts over; a run with nothing to say settles its thread without a notification; a call from [another program](hooks.md) starts one, with conditions, signatures and events gathered into one run, and a linked computer that stays on can hold the calls while this one is off; workflows, which the service runs with both apps closed, made of prompts or [written as code](workflows.md) in TypeScript with steps, agents, questions and waits that go on after a restart |
+| Skills | Hide a skill from Claude and Codex, everywhere or in one project, or bring it back in one. OpenCode follows in T3 Code and not here yet |
 | Usage | Tokens and cost by day, agent and account. By model too, with a chart, from the logs Claude and Codex keep, once you allow that. You set what a model costs; there is no built-in price list |
 | Window pictures | A picture of any window on the Mac for the prompt, chosen from a list, or of the window in front with a shortcut that works in every app when you turn that on. With what the app tells screen readers as a file beside it, if you like (macOS) |
 | Settings | Projects, pinned, put in order or archived, with their environment values and a folder that can change, worktrees, storage, agents, MCP servers for every agent or one project, accounts, secrets, machines, devices, source control, diagnostics, licences |
@@ -67,11 +68,7 @@ Every row works on macOS and iOS alike unless it says otherwise.
 
 ## Missing
 
-Found by comparing T3 Code's user guide with this code in December 2026, area by area.
-
-| Area | What |
-|---|---|
-| Devices | Video instead of stills |
+Nothing this repository can add alone, by T3 Code's user guide compared with this code in December 2026, area by area.
 
 Left out on purpose:
 
@@ -84,8 +81,7 @@ Blocked by something outside this repository:
 
 | What | Why |
 |---|---|
-| Steering Codex | shed holds a second prompt until the turn ends and has no call for Codex's own steering. The message waits in the queue; "Send now" on it interrupts the turn |
-| Hiding skills | shed has no way to hide a skill |
-| The output of an agent's commands | shed's events carry the command and its exit code, not its output |
-| Files in the answer to an agent's question | Agents ask over ACP with a fixed set of answers. Send the files with the next message |
+| Steering Codex | Codex's adapter can do it, and shed does not ask it to yet (shed#944). The message waits in the queue; "Send now" on it interrupts the turn |
+| The output of an agent's commands | shed's events carry the command and its exit code, not its output (shed#942) |
+| Questions an agent asks a person | shed does not tell agents that somebody can answer, so Claude leaves its question tool out (shed#943). An agent writes its question as a message, and you answer with the next one |
 | Push notifications on iOS | They need an Apple push key. The app looks from time to time in the background, when iOS lets it |

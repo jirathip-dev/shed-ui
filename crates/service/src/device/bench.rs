@@ -1,7 +1,7 @@
 use std::io::{Read as _, Write as _};
 use std::os::unix::process::CommandExt as _;
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{RecvTimeoutError, channel};
 use std::time::Duration;
 
@@ -47,6 +47,12 @@ fn last(said: &[u8]) -> String {
     line.trim().chars().take(400).collect()
 }
 
+fn kill(group: u32) {
+    let all = format!("-{group}");
+    let mut kill = Command::new("kill");
+    kill.args(["-9", "--", &all]).stderr(Stdio::null()).status().ok();
+}
+
 impl Bench {
     fn head(&self) -> String {
         if !self.host.is_empty() {
@@ -62,8 +68,8 @@ impl Bench {
         )
     }
 
-    /// Run a script there, with the programs for devices at hand. What it prints.
-    pub fn run(&self, script: &str, limit: Duration) -> Result<Vec<u8>, Error> {
+    /// Start a script there, with the programs for devices at hand, in a group of its own.
+    pub fn begin(&self, script: &str, trouble: bool) -> Result<Child, Error> {
         let whole = format!("main() {{\n{}\n{script}\n}}\nmain </dev/null\n", self.head());
         let mut command = if self.host.is_empty() {
             let mut shell = Command::new("/bin/sh");
@@ -73,15 +79,28 @@ impl Bench {
             crate::far::shell(&self.ssh, &self.host)?
         };
         command.process_group(0);
-        command
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
+        command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(if trouble {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        });
         let mut child = command.spawn()?;
-        let group = child.id();
         if let Some(mut input) = child.stdin.take() {
             input.write_all(whole.as_bytes()).ok();
         }
+        Ok(child)
+    }
+
+    /// End a script and all it started.
+    pub fn end(child: &mut Child) {
+        kill(child.id());
+        child.wait().ok();
+    }
+
+    /// Run a script there. What it prints.
+    pub fn run(&self, script: &str, limit: Duration) -> Result<Vec<u8>, Error> {
+        let mut child = self.begin(script, true)?;
+        let group = child.id();
         let (told, heard) = channel();
         std::thread::spawn(move || {
             let mut said = child.stderr.take();
@@ -106,8 +125,7 @@ impl Bench {
                 fail(why.unwrap_or_else(|| "The device did not answer".into()))
             }
             Err(RecvTimeoutError::Timeout | RecvTimeoutError::Disconnected) => {
-                let all = format!("-{group}");
-                Command::new("kill").args(["-9", "--", &all]).status().ok();
+                kill(group);
                 fail("The device took too long")
             }
         }

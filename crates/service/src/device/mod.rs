@@ -1,10 +1,11 @@
 mod bench;
 mod dials;
+mod film;
 mod list;
 mod touch;
 
 use std::collections::BTreeMap;
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -12,6 +13,7 @@ use shed_ui_core::{Glass, Touch};
 
 use bench::{Bench, word};
 pub use dials::{Dial, Looks, RIGHTS, Turn, dials};
+pub use film::{Film, Films, Next};
 pub use list::{Device, Make, Stock};
 
 use crate::hub::Hub;
@@ -92,8 +94,8 @@ pub struct Opened {
 }
 
 /// The size of the last picture of each device.
-#[derive(Default)]
-pub struct Sizes(Mutex<BTreeMap<String, (u32, u32)>>);
+#[derive(Clone, Default)]
+pub struct Sizes(Arc<Mutex<BTreeMap<String, (u32, u32)>>>);
 
 impl Sizes {
     fn keep(&self, slot: &str, png: &[u8]) {
@@ -113,6 +115,22 @@ impl Sizes {
 /// Where a device is, for a person.
 pub fn place(host: &str) -> &str {
     if host.is_empty() { "this computer" } else { host }
+}
+
+fn still(bench: &Bench, one: &Opened, sizes: &Sizes) -> Result<Vec<u8>, Error> {
+    let id = word(&one.id);
+    let ask = match one.make {
+        Make::Apple => format!("xcrun simctl io {id} screenshot --type=jpeg -"),
+        Make::Android => format!("adb -s {id} exec-out screencap -p"),
+    };
+    let bytes = bench.run(&ask, QUICK)?;
+    if bytes.is_empty() {
+        return fail("The device gave no picture");
+    }
+    if one.make == Make::Android {
+        sizes.keep(&one.slot, &bytes);
+    }
+    Ok(bytes)
 }
 
 fn boot(device: &Device) -> String {
@@ -307,6 +325,9 @@ impl Hub {
             .filter(gone)
             .map(|o| o.thread)
             .collect();
+        for other in self.devices_beside().iter().filter(|o| gone(o)) {
+            self.films.stop(&other.slot);
+        }
         self.with_opened(|all| all.retain(|o| !gone(o)))?;
         let end = format!("agent_device close --session {} >/dev/null 2>&1; exit 0", session(slot));
         let bench = self.bench(&one.host);
@@ -352,19 +373,7 @@ impl Hub {
 
     pub fn device_picture(&self, slot: &str) -> Result<Vec<u8>, Error> {
         let one = self.device_beside(slot)?;
-        let id = word(&one.id);
-        let ask = match one.make {
-            Make::Apple => format!("xcrun simctl io {id} screenshot --type=jpeg -"),
-            Make::Android => format!("adb -s {id} exec-out screencap -p"),
-        };
-        let bytes = self.bench(&one.host).run(&ask, QUICK)?;
-        if bytes.is_empty() {
-            return fail("The device gave no picture");
-        }
-        if one.make == Make::Android {
-            self.sizes.keep(slot, &bytes);
-        }
-        Ok(bytes)
+        still(&self.bench(&one.host), &one, &self.sizes)
     }
 
     pub fn touch_device(&self, slot: &str, how: &Touch) -> Result<(), Error> {
@@ -373,7 +382,11 @@ impl Hub {
             self.device_picture(slot)?;
         }
         let script = touch::script(one.make, &one.id, how, self.sizes.of(slot).unwrap_or((1, 1)))?;
-        self.bench(&one.host).run(&script, WORKS).map(drop)
+        self.bench(&one.host).run(&script, WORKS)?;
+        if one.make == Make::Apple && matches!(how, Touch::Press { key } if touch::turns(key)) {
+            self.films.stop(slot);
+        }
+        Ok(())
     }
 
     /// Have the helper for agents do something with a device.

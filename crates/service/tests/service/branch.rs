@@ -151,7 +151,10 @@ fn another_agent_takes_over_a_thread_and_hears_what_was_said() {
         panic!()
     };
     assert_eq!((thread.agent.as_str(), thread.session), ("codex-acp", None));
-    assert!(texts(&rig.detail(&id)).iter().any(|t| t.starts_with("Now with")));
+    until("the note", || {
+        let all = texts(&rig.detail(&id));
+        all.iter().any(|t| t.starts_with("Now with")).then_some(())
+    });
     rig.call(ThreadCall::Send {
         thread: id.clone(),
         text: "Go on".into(),

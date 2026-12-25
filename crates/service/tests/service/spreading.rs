@@ -60,6 +60,9 @@ fn begun(rig: &Rig, id: &str) -> Thread {
 #[test]
 fn a_new_thread_starts_on_the_chosen_computer_from_the_same_commit() {
     let (here, there) = (rig(), rig());
+    there
+        .shed
+        .answer(Method::Upload, json!({"handle": "0-notes.txt", "size": 9}));
     let (project, copy) = both(&here, &there);
     let far = link(&here, &there, "full");
     assert_eq!(here.hub.snapshot().fleet.computers[0].id, far);

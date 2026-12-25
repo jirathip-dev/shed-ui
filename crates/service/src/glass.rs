@@ -6,6 +6,7 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse as _, Response};
 use shed_ui_core::{Glass, Touch};
 
+use crate::device::{Film, Next};
 use crate::hub::Hub;
 use crate::{Error, fail};
 
@@ -40,6 +41,13 @@ impl Hub {
         }
     }
 
+    fn film(&self, id: &str) -> Result<Option<Arc<Film>>, Error> {
+        Ok(match kind(id)? {
+            Kind::Page(_) => None,
+            Kind::Device(slot) => self.device_film(slot),
+        })
+    }
+
     /// Do on a live picture what a person does.
     pub fn touch_glass(&self, id: &str, how: &Touch) -> Result<(), Error> {
         match kind(id)? {
@@ -61,6 +69,11 @@ impl Hub {
     fn next_glimpse(&self, id: &str, last: &str) -> Result<Option<(String, Vec<u8>)>, Error> {
         let until = Instant::now() + STAYS;
         loop {
+            match self.film(id)?.map(|film| film.next(last, until)) {
+                Some(Next::New(mark, bytes)) => return Ok(Some((mark, bytes))),
+                Some(Next::Same) => return Ok(None),
+                Some(Next::Nothing) | None => {}
+            }
             let bytes = self.glimpse(id)?;
             let mark = crate::auth::hash_bytes(&bytes);
             if mark != last {

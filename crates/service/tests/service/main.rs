@@ -47,6 +47,7 @@ mod shared;
 mod shelf;
 mod signin;
 mod sites;
+mod skills;
 mod speech;
 mod spreading;
 mod ssh;

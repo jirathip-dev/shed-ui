@@ -37,6 +37,8 @@ pub struct Live {
     pub modes: Vec<Named>,
     pub mode: Option<String>,
     pub commands: Vec<Named>,
+    /// The skills its agent does without.
+    pub hidden: BTreeSet<String>,
     pub shells: Vec<String>,
     /// The user stopped the turn, so nothing held goes out when it ends.
     pub halted: bool,
@@ -77,6 +79,7 @@ pub struct Hub {
     pub(crate) gate: crate::outside::Gate,
     pub(crate) chrome: crate::chrome::Desk,
     pub(crate) sizes: crate::device::Sizes,
+    pub(crate) films: crate::device::Films,
 }
 
 impl Hub {
@@ -93,7 +96,7 @@ impl Hub {
             .collect();
         let mut projects = db.projects()?;
         folders::line_up(&mut projects);
-        let world = World {
+        let mut world = World {
             projects,
             defaults: db.get("defaults")?.unwrap_or_default(),
             seq: db.get("seq")?.unwrap_or(0),
@@ -104,6 +107,7 @@ impl Hub {
             screens: BTreeMap::new(),
             watchers: BTreeMap::new(),
         };
+        world.hide_skills();
         let (events, _) = broadcast::channel(4_096);
         Ok(Arc::new(Self {
             health: crate::health::Health::new(&config.data),
@@ -125,6 +129,7 @@ impl Hub {
             gate: crate::outside::Gate::default(),
             chrome: crate::chrome::Desk::default(),
             sizes: crate::device::Sizes::default(),
+            films: crate::device::Films::default(),
         }))
     }
 
@@ -361,8 +366,13 @@ impl Live {
             thread: id.to_owned(),
             modes: self.modes.clone(),
             mode: self.mode.clone(),
-            commands: self.commands.clone(),
+            commands: self.offered(),
         }
+    }
+
+    fn offered(&self) -> Vec<Named> {
+        let hidden = |c: &Named| c.id.strip_prefix('$').is_some_and(|n| self.hidden.contains(n));
+        self.commands.iter().filter(|c| !hidden(c)).cloned().collect()
     }
 
     fn adopt(&mut self, s: &AcpSession) {
@@ -454,7 +464,7 @@ impl World {
             approval: live.waiting(),
             modes: live.modes.clone(),
             mode: live.mode.clone(),
-            commands: live.commands.clone(),
+            commands: live.offered(),
             terminals: live.shells.clone(),
             queued: live.record.queued(),
             at: 0,

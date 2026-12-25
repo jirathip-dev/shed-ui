@@ -353,7 +353,7 @@ pub const MAIN: [Stop; 5] = [
 ];
 
 /// The settings the service holds, in menu order.
-pub const SETTINGS: [Stop; 17] = [
+pub const SETTINGS: [Stop; 18] = [
     stop("Work", "Threads", Glyph::Chat, "threads"),
     stop("Work", "Projects", Glyph::Folder, "projects"),
     stop("Work", "Worktrees", Glyph::Tree, "worktrees"),
@@ -361,6 +361,7 @@ pub const SETTINGS: [Stop; 17] = [
     stop("Agents", "Agents", Glyph::Agent, "agents"),
     stop("Agents", "Accounts", Glyph::Person, "accounts"),
     stop("Agents", "MCP servers", Glyph::Terminal, "tools"),
+    stop("Agents", "Skills", Glyph::Agent, "skills"),
     stop("Agents", "Secrets", Glyph::Key, "secrets"),
     stop("Agents", "Widgets", Glyph::Phone, "widgets"),
     stop("Agents", "Agents' browser", Glyph::Machine, "chrome"),

@@ -97,7 +97,7 @@ impl Hub {
         Ok(PathBuf::from(&world.thread(id)?.cwd))
     }
 
-    fn terminal(&self, id: &str) -> Result<String, Error> {
+    pub fn terminal(&self, id: &str) -> Result<String, Error> {
         Ok(self.world().live(id)?.record.terminal.clone())
     }
 

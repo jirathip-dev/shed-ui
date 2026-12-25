@@ -436,6 +436,9 @@ impl Chat {
                         .child(code_words(format!("detail-{id}-{at}"), "sh", &tool.detail, cx)),
                 )
             })
+            .when(!tool.output.is_empty(), |s| {
+                s.child(output_block(&format!("output-{id}-{at}"), tool, cx))
+            })
             .when_some(tool.edit.as_ref(), |s, edit| {
                 let lines = diff::replaced(&edit.before, &edit.after);
                 s.child(edit_block(&format!("edit-{id}-{at}"), &short(&edit.path), &lines, cx))
@@ -496,6 +499,24 @@ impl Chat {
             .children(rows)
             .into_any_element()
     }
+}
+
+fn output_block(id: &str, tool: &Tool, cx: &App) -> impl IntoElement + use<> {
+    let t = Theme::of(cx);
+    div()
+        .id(SharedString::from(id.to_owned()))
+        .max_h(px(220.))
+        .overflow_y_scroll()
+        .px(px(10.))
+        .py(px(7.))
+        .rounded(px(8.))
+        .border_1()
+        .border_color(t.border)
+        .font_family(MONO)
+        .text_size(px(11.5))
+        .text_color(t.muted)
+        .children(shed_ui_core::timeline::left_out(tool).map(|w| div().pb(px(4.)).text_color(t.faint).child(w)))
+        .child(plain(format!("{id}-text"), tool.output.clone()))
 }
 
 fn edit_block(id: &str, path: &str, lines: &[diff::Line], cx: &App) -> impl IntoElement + use<> {

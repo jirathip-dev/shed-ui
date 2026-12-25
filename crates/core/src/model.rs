@@ -243,6 +243,12 @@ pub struct Tool {
     pub edit: Option<Edit>,
     pub exit: Option<i32>,
     pub parent: Option<String>,
+    /// The end of what a command printed.
+    #[serde(default)]
+    pub output: String,
+    /// The bytes left out before `output`.
+    #[serde(default)]
+    pub cut: u64,
 }
 
 /// The text a tool call replaced.

@@ -6,8 +6,9 @@ use shed_ui_core::{Action, Block, Glyph, Input, Outcome, Page, Row, Tone, fmt};
 use shed_ui_forge::text as at;
 
 use super::{Args, done, empty, go, joined, line, section, sure, text, unknown};
+use crate::config::host;
 use crate::far::{Computer, Weight, repository};
-use crate::hub::{Hub, host};
+use crate::hub::Hub;
 use crate::outside::Level;
 use crate::own::CARD;
 use crate::{Error, fail, now};

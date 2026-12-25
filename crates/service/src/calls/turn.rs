@@ -289,6 +289,8 @@ impl Hub {
             model: thread.model,
             effort: thread.effort.filter(|e| e != "default"),
             policy: Some(policy(thread.access)),
+            questions: true,
+            no_default_mcp: true,
             resume: thread.session,
             env,
             tools,
@@ -312,7 +314,7 @@ impl Hub {
             whole.text = format!("{carry}\n\n{}", whole.text);
         }
         self.world().fold(id)?.sent = Some(whole.text.clone());
-        self.hand_over(name, &whole)
+        self.hand_over(name, &whole, false)
     }
 
     pub(super) fn keep_mode(&self, id: &str, name: &str, session: &AcpSession) -> Result<(), Error> {

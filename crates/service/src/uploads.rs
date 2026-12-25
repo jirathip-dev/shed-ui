@@ -6,6 +6,7 @@ use shed_client::proto::{Input, Reported, SendParams, UploadParams, frame};
 use shed_ui_core::fmt::upload_name;
 
 use crate::db::Held;
+use crate::fold::STEER;
 use crate::hub::Hub;
 use crate::{Error, fail};
 
@@ -62,10 +63,9 @@ impl Hub {
         }
     }
 
-    /// Give the agent a prompt with its attachments.
-    pub fn hand_over(&self, terminal: &str, prompt: &Held) -> Result<(), Error> {
+    pub fn hand_over(&self, terminal: &str, prompt: &Held, steer: bool) -> Result<(), Error> {
         let shed = self.shed();
-        if prompt.files.is_empty() {
+        if prompt.files.is_empty() && !steer {
             return Ok(shed.prompt(terminal, &prompt.text)?);
         }
         let mut attachments = Vec::new();
@@ -85,17 +85,19 @@ impl Hub {
             }
             attachments.extend(handle);
         }
-        shed.state(
-            terminal,
-            &Reported {
+        if !steer {
+            let working = Reported {
                 state: "working".into(),
                 ..Reported::default()
-            },
-        )?;
+            };
+            shed.state(terminal, &working)?;
+        }
         Ok(shed.send(&SendParams {
             name: terminal.to_owned(),
             text: frame(&Input::Prompt(prompt.text.clone())),
             attachments,
+            steer,
+            id: steer.then(|| STEER.to_owned()),
             ..SendParams::default()
         })?)
     }

@@ -124,7 +124,7 @@ impl Hub {
             ..LsParams::default()
         })?;
         let mut world = self.world();
-        let mut dead = Vec::new();
+        let (mut dead, mut open) = (Vec::new(), Vec::new());
         for (id, live) in &mut world.threads {
             let same = |t: &&shed_client::proto::TerminalInfo| t.labels.get(THREAD) == Some(id) && t.exit.is_none();
             live.shells = running
@@ -133,12 +133,18 @@ impl Hub {
                 .filter(|t| t.labels.contains_key(SHELL))
                 .map(|t| t.name.clone())
                 .collect();
-            let alive = running.iter().filter(same).any(|t| t.name == live.record.terminal);
-            if !alive && live.record.thread.status.busy() {
+            let own = running.iter().filter(same).find(|t| t.name == live.record.terminal);
+            if let Some(session) = own.and_then(|t| t.session.as_ref()) {
+                open.push((id.clone(), session.questions.clone()));
+            }
+            if own.is_none() && live.record.thread.status.busy() {
                 dead.push((id.clone(), live.record.seq));
             }
         }
         drop(world);
+        for (id, questions) in open {
+            self.line_up_questions(&id, &questions)?;
+        }
         for (id, seq) in dead {
             self.take(&id, seq + 1, &EventKind::Killed, false);
         }

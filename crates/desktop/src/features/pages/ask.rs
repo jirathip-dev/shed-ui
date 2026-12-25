@@ -1,6 +1,6 @@
 use gpui::prelude::*;
 use gpui::{AnyElement, App, Context, Div, Entity, Focusable as _, FontWeight, Subscription, Window, div, px};
-use shed_ui_core::page::{Arg, Input, InputKind};
+use shed_ui_core::page::{Arg, Input, InputKind, toggled};
 use shed_ui_core::{Action, Tone};
 use shed_ui_kit::{Field, FieldEvent, Icon, Kind, Theme, button, icon, item, segment, switch};
 
@@ -24,6 +24,7 @@ pub struct Ask {
 enum Fill {
     Text(Entity<Field>),
     Choice(String),
+    Many(String),
     Switch(bool),
 }
 
@@ -51,6 +52,7 @@ impl Ask {
                     fills.push(match input.kind {
                         InputKind::Switch => Fill::Switch(input.value == "true"),
                         InputKind::Choice => Fill::Choice(input.value.clone()),
+                        InputKind::Many => Fill::Many(input.value.clone()),
                         InputKind::Line | InputKind::Text | InputKind::Secret => {
                             let field = cx.new(|cx| {
                                 let field = Field::new(input.hint.clone(), cx);
@@ -104,7 +106,7 @@ impl Ask {
             key: input.key.clone(),
             value: match fill {
                 Fill::Text(field) => field.read(cx).text().to_owned(),
-                Fill::Choice(id) => id.clone(),
+                Fill::Choice(id) | Fill::Many(id) => id.clone(),
                 Fill::Switch(on) => on.to_string(),
             },
         });
@@ -158,6 +160,25 @@ impl Ask {
             .into_any_element()
     }
 
+    fn many_view(at: usize, input: &Input, now: &str, cx: &Context<Self>) -> Div {
+        let t = Theme::of(cx);
+        let options = input.options.iter().enumerate().map(|(i, o)| {
+            let on = now.split(',').any(|v| v == o.id);
+            let next = toggled(now, &o.id);
+            item(("option", at * 100 + i), None, o.name.clone(), on, cx)
+                .when(on, |s| s.child(icon(Icon::Check, 13., t.primary)))
+                .on_click(cx.listener(move |this, _, _, cx| this.set_fill(at, Fill::Many(next.clone()), cx)))
+        });
+        div()
+            .flex()
+            .flex_col()
+            .p(px(4.))
+            .rounded(px(8.))
+            .border_1()
+            .border_color(t.input)
+            .children(options)
+    }
+
     fn fill_view(&self, at: usize, input: &Input, fill: &Fill, cx: &Context<Self>) -> Div {
         let t = Theme::of(cx);
         let hint = Some(input.hint.clone()).filter(|h| !h.is_empty());
@@ -193,12 +214,16 @@ impl Ask {
                         boxed(field, cx)
                     })
             }
-            Fill::Choice(now) => div()
+            Fill::Choice(now) | Fill::Many(now) => div()
                 .flex()
                 .flex_col()
                 .gap(px(5.))
                 .child(label)
-                .child(Self::choice_view(at, input, now, cx))
+                .child(if input.kind == InputKind::Many {
+                    Self::many_view(at, input, now, cx).into_any_element()
+                } else {
+                    Self::choice_view(at, input, now, cx)
+                })
                 .children(hint.map(|h| div().text_size(px(12.)).text_color(t.muted).child(h))),
         }
     }

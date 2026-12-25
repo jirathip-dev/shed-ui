@@ -75,6 +75,13 @@ fn wanted(args: &Args) -> Option<Vec<String>> {
     Some(names.map(str::to_owned).collect()).filter(|n: &Vec<String>| !n.is_empty())
 }
 
+fn alone() -> CheckParams {
+    CheckParams {
+        no_default_mcp: true,
+        ..CheckParams::default()
+    }
+}
+
 impl Hub {
     /// The servers that agents get.
     pub fn servers(&self) -> Vec<Kept> {
@@ -91,6 +98,7 @@ impl Hub {
         let check = CheckParams {
             agent: thread.agent.clone(),
             tools: tools.clone(),
+            ..alone()
         };
         let missing = match self.shed().tools_check(&check) {
             Ok(reply) => reply.missing,
@@ -119,7 +127,14 @@ impl Hub {
             keys: Some(KEYS.to_owned()),
             ..Tools::default()
         };
-        let reply = self.shed().tools_check(&CheckParams { agent, tools }).ok()?;
+        let reply = self
+            .shed()
+            .tools_check(&CheckParams {
+                agent,
+                tools,
+                ..alone()
+            })
+            .ok()?;
         reply.missing.first().map(|m| reason(&m.why, kept))
     }
 

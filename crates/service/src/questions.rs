@@ -1,0 +1,254 @@
+use serde_json::{Map, Number, Value};
+use shed_client::Calls as _;
+use shed_client::proto::{AnswerAction, AnswerParams, Question, QuestionField};
+use shed_ui_core::{Action, Approval, Arg, Event, Input, InputKind, Status};
+
+use crate::hub::{Hub, Live};
+use crate::own::{Ask, FILL, choice};
+use crate::{Error, fail, moment};
+
+const PICK: &str = "pick:";
+const NONE: &str = "none";
+
+fn key(field: &QuestionField) -> String {
+    format!("field {}", field.id)
+}
+
+fn picks(field: &QuestionField) -> bool {
+    matches!(field.kind.as_str(), "choice" | "choices")
+}
+
+fn name(field: &QuestionField) -> &str {
+    field.title.as_deref().unwrap_or(&field.id)
+}
+
+fn single(q: &Question) -> Option<&QuestionField> {
+    let mut others = q.fields.iter().filter(|f| f.kind != "choice");
+    let mut choices = q.fields.iter().filter(|f| f.kind == "choice");
+    let one = choices.next().filter(|_| choices.next().is_none())?;
+    others.all(|f| f.kind == "text" && !f.required).then_some(one)
+}
+
+fn means(field: &QuestionField) -> Vec<String> {
+    let said = field
+        .options
+        .iter()
+        .filter_map(|o| Some((o, o.description.as_deref()?)));
+    said.map(|(o, d)| format!("{}: {d}", o.title)).collect()
+}
+
+fn card(q: &Question) -> Approval {
+    let mut lines: Vec<String> = q.title.iter().chain(&q.description).cloned().collect();
+    let mut options = vec![choice("decline", "Do not answer", "reject_once")];
+    if let Some(field) = single(q) {
+        lines.extend(means(field));
+        let all = field.options.iter().enumerate();
+        options.extend(all.map(|(i, o)| choice(&format!("{PICK}{i}"), &o.title, "allow_always")));
+        if q.fields.len() > 1 {
+            options.push(choice(FILL, "Write an answer", "allow_once"));
+        }
+    } else {
+        let asked = q.fields.iter().filter(|f| picks(f) || q.fields.len() == 1);
+        lines.extend(asked.map(|f| f.description.clone().unwrap_or_else(|| name(f).to_owned())));
+        options.push(choice(FILL, "Answer", "allow_once"));
+    }
+    Approval {
+        id: q.id.clone(),
+        tool: q.message.trim().to_owned(),
+        detail: lines.join("\n"),
+        options,
+    }
+}
+
+fn index(field: &QuestionField, value: &Value) -> Option<String> {
+    let at = field.options.iter().position(|o| value == o.value.as_str())?;
+    Some(at.to_string())
+}
+
+fn input(field: &QuestionField, alone: bool) -> Input {
+    let kind = match field.kind.as_str() {
+        "boolean" => InputKind::Switch,
+        "choice" => InputKind::Choice,
+        "choices" => InputKind::Many,
+        _ if field.format.as_deref() == Some("password") => InputKind::Secret,
+        "text" if alone => InputKind::Text,
+        _ => InputKind::Line,
+    };
+    let about = field.description.clone().unwrap_or_default();
+    let (label, hint) = if picks(field) {
+        let label = if about.is_empty() { name(field) } else { &about };
+        (label.to_owned(), means(field).join("\n"))
+    } else {
+        (name(field).to_owned(), about)
+    };
+    let mut input = Input::new(key(field), label, kind).hint(hint);
+    let named = |(i, o): (usize, &shed_client::proto::QuestionOption)| shed_ui_core::Named {
+        id: i.to_string(),
+        name: o.title.clone(),
+    };
+    input.options = field.options.iter().enumerate().map(named).collect();
+    let first = field.default.as_ref();
+    input.value = match (kind, first) {
+        (InputKind::Choice, _) => first.and_then(|v| index(field, v)).unwrap_or_else(|| NONE.into()),
+        (InputKind::Many, Some(Value::Array(all))) => {
+            let on: Vec<String> = all.iter().filter_map(|v| index(field, v)).collect();
+            on.join(",")
+        }
+        (InputKind::Many, _) | (_, None) => String::new(),
+        (_, Some(Value::String(text))) => text.clone(),
+        (_, Some(other)) => other.to_string(),
+    };
+    if kind == InputKind::Choice && !field.required {
+        input.options.push(shed_ui_core::Named {
+            id: NONE.into(),
+            name: "No answer".into(),
+        });
+    }
+    input
+}
+
+fn form(thread: &str, q: &Question) -> Action {
+    let form = Action::new("Answer", "ask.fill")
+        .arg("thread", thread)
+        .arg("ask", &q.id);
+    let inputs = q.fields.iter().map(|f| input(f, q.fields.len() == 1));
+    inputs.fold(form, Action::input)
+}
+
+fn value(field: &QuestionField, given: &str) -> Result<Option<Value>, Error> {
+    let option = |i: &str| Some(Value::from(field.options.get(i.parse::<usize>().ok()?)?.value.clone()));
+    let kept = given.trim();
+    let wrong = |what: &str| Error(format!("“{}” takes {what}", name(field)));
+    Ok(match field.kind.as_str() {
+        "choice" => option(kept),
+        "choices" => {
+            let on: Vec<Value> = kept.split(',').filter_map(option).collect();
+            (!on.is_empty()).then_some(Value::Array(on))
+        }
+        "boolean" => Some(Value::Bool(kept == "true")),
+        _ if kept.is_empty() => None,
+        "integer" => Some(kept.parse::<i64>().map_err(|_| wrong("a whole number"))?.into()),
+        "number" => {
+            let read = kept.parse::<Number>().map_err(|_| wrong("a number"))?;
+            Some(Value::Number(read))
+        }
+        _ if field.schema.is_some() => {
+            Some(serde_json::from_str(kept).unwrap_or_else(|_| Value::String(given.to_owned())))
+        }
+        _ => Some(Value::String(given.to_owned())),
+    })
+}
+
+fn content(q: &Question, args: &[Arg]) -> Result<Map<String, Value>, Error> {
+    let mut out = Map::new();
+    for field in &q.fields {
+        let key = key(field);
+        let given = args.iter().rfind(|a| a.key == key).map_or("", |a| a.value.as_str());
+        match value(field, given)? {
+            Some(value) => {
+                out.insert(field.id.clone(), value);
+            }
+            None if field.required => return fail(format!("Answer “{}” first", name(field))),
+            None => {}
+        }
+    }
+    Ok(out)
+}
+
+fn asks_of(live: &Live) -> Vec<String> {
+    let own = live.asks.iter().filter_map(Ask::question);
+    own.map(|q| q.id.clone()).collect()
+}
+
+impl Live {
+    fn add_question(&mut self, thread: &str, q: &Question) -> bool {
+        if asks_of(self).contains(&q.id) {
+            return false;
+        }
+        self.asks.push(Ask::of_agent(q.clone(), card(q), form(thread, q)));
+        true
+    }
+
+    /// Show a form of the agent.
+    pub fn put_question(&mut self, id: &str, q: &Question, emit: &mut dyn FnMut(Event)) {
+        if !self.add_question(id, q) {
+            return;
+        }
+        let thread = &mut self.record.thread;
+        (thread.status, thread.snoozed) = (Status::Approval, None);
+        thread.rise(moment());
+        emit(self.asked(id));
+    }
+
+    /// Take away a form that is answered or taken back.
+    pub fn drop_question(&mut self, id: &str, question: &str, emit: &mut dyn FnMut(Event)) {
+        self.asks.retain(|a| a.question().is_none_or(|q| q.id != question));
+        if self.record.thread.status == Status::Approval && !self.blocked() {
+            self.record.thread.status = Status::Working;
+        }
+        emit(self.asked(id));
+    }
+}
+
+impl Hub {
+    /// Show exactly the forms that shed says are open.
+    pub fn line_up_questions(&self, thread: &str, open: &[Question]) -> Result<(), Error> {
+        self.change_asks(thread, |live| {
+            let still = |a: &Ask| a.question().is_none_or(|q| open.iter().any(|o| o.id == q.id));
+            live.asks.retain(still);
+            for q in open {
+                live.add_question(thread, q);
+            }
+        })
+    }
+
+    fn question(&self, thread: &str, ask: &str) -> Result<Option<Question>, Error> {
+        let mut world = self.world();
+        let mut open = world.live(thread)?.asks.iter().filter_map(Ask::question);
+        Ok(open.find(|q| q.id == ask).cloned())
+    }
+
+    fn settle_question(&self, thread: &str, q: &Question, with: Option<Map<String, Value>>) -> Result<(), Error> {
+        let action = if with.is_some() {
+            AnswerAction::Accept
+        } else {
+            AnswerAction::Decline
+        };
+        self.shed().answer(&AnswerParams {
+            name: self.terminal(thread)?,
+            request: Some(q.id.clone()),
+            action,
+            content: with.unwrap_or_default(),
+        })?;
+        self.change_asks(thread, |live| {
+            live.asks.retain(|a| a.question().is_none_or(|o| o.id != q.id));
+        })
+    }
+
+    /// Answer a form of the agent with a button of its card; false when the card is another one.
+    pub fn answer_question(&self, thread: &str, ask: &str, choice: &str) -> Result<bool, Error> {
+        let Some(q) = self.question(thread, ask)? else {
+            return Ok(false);
+        };
+        let picked = match choice.strip_prefix(PICK).zip(single(&q)) {
+            Some((at, field)) => {
+                let Some(value) = value(field, at)? else {
+                    return fail("The agent does not offer that");
+                };
+                Some(Map::from_iter([(field.id.clone(), value)]))
+            }
+            None => None,
+        };
+        self.settle_question(thread, &q, picked)?;
+        Ok(true)
+    }
+
+    /// Send a filled in form to the agent; false when it is not one of the agent's.
+    pub fn fill_question(&self, thread: &str, ask: &str, args: &[Arg]) -> Result<bool, Error> {
+        let Some(q) = self.question(thread, ask)? else {
+            return Ok(false);
+        };
+        self.settle_question(thread, &q, Some(content(&q, args)?))?;
+        Ok(true)
+    }
+}

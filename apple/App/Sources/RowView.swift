@@ -188,6 +188,12 @@ struct ToolView: View {
             if tool.kind == "execute", !tool.detail.isEmpty, tool.detail != tool.title {
                 CodeView(name: "sh", code: tool.detail)
             }
+            if !tool.output.isEmpty {
+                VStack(alignment: .leading, spacing: 4) {
+                    if let cut = toolLeftOut(tool: tool) { Text(cut).font(.caption).foregroundStyle(Tone.faint) }
+                    CodeView(name: "", code: tool.output)
+                }
+            }
             if let edit = tool.edit {
                 let path = edit.path.replacing("\(cwd)/", with: "")
                 DiffLines(path: path, lines: Array(editLines(before: edit.before, after: edit.after).prefix(400)))

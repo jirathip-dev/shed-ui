@@ -102,6 +102,12 @@ pub fn failed(tool: &Tool) -> bool {
     tool.status == "failed" || tool.exit.is_some_and(|c| c != 0)
 }
 
+/// What is said above the output of a command when its beginning is not there.
+#[must_use]
+pub fn left_out(tool: &Tool) -> Option<String> {
+    (tool.cut > 0).then(|| format!("The first {} are not shown", crate::fmt::size(tool.cut)))
+}
+
 /// What a group of tool calls did, such as `Read 2 files, ran 1 command`.
 #[must_use]
 pub fn summary(tools: &[Tool]) -> String {

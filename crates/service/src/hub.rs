@@ -11,7 +11,7 @@ use shed_ui_core::{
 use tokio::sync::broadcast;
 
 use crate::auth::{LOCAL, Pairing, hash, local_token};
-use crate::config::Config;
+use crate::config::{Config, host};
 use crate::db::{DATABASE, Db, Held, Record};
 use crate::fold::{Change, Fold};
 use crate::own::{Ask, Asked};
@@ -238,18 +238,6 @@ impl Hub {
     }
 }
 
-pub fn host() -> String {
-    let out = std::process::Command::new("/usr/sbin/scutil")
-        .args(["--get", "ComputerName"])
-        .output();
-    let name = out
-        .ok()
-        .filter(|o| o.status.success())
-        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned());
-    name.filter(|n| !n.is_empty())
-        .unwrap_or_else(|| "This computer".to_owned())
-}
-
 impl Live {
     fn again(mut record: Record) -> Self {
         let thread = &mut record.thread;
@@ -306,7 +294,11 @@ impl Live {
                 self.mode = Some(mode);
                 emit(self.offers(id));
             }
-            Change::Usage(usage) => (thread.used, thread.window) = (usage.used, usage.size),
+            Change::Question(q) => self.put_question(id, &q, emit),
+            Change::Answered(question) => self.drop_question(id, &question, emit),
+            Change::Usage(usage) => {
+                (thread.used, thread.window) = (usage.used.unwrap_or(thread.used), usage.size.unwrap_or(thread.window));
+            }
         }
         next
     }
@@ -349,7 +341,7 @@ impl Live {
         }
     }
 
-    fn asked(&self, id: &str) -> Event {
+    pub fn asked(&self, id: &str) -> Event {
         Event::Approval {
             thread: id.to_owned(),
             approval: self.waiting(),

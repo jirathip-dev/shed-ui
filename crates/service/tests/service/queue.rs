@@ -50,6 +50,55 @@ fn a_prompt_joins_the_turn_of_an_agent_that_takes_it() {
 }
 
 #[test]
+fn a_message_for_the_running_turn_is_shown_once_whatever_becomes_of_it() {
+    let rig = rig();
+    let id = working(&rig);
+    rig.shed.with(|w| {
+        let session = w.terminal(&format!("ui-{id}")).unwrap().session.as_mut().unwrap();
+        session.capabilities.steer = Some(true);
+    });
+    rig.shed.answer(Method::Send, json!({}));
+    let told = |prompt: &str, outcome: &str, mark: &str| {
+        let event =
+            json!({"event": "steer", "prompt": prompt, "id": mark, "outcome": outcome, "reason": "it went away"});
+        rig.emit(&id, event);
+    };
+    send(&rig, &id, "Use the new form", true);
+    let seen = rig.shed.seen();
+    let (_, sent) = seen.iter().rfind(|(m, _)| *m == Method::Send).unwrap();
+    assert_eq!((&sent["steer"], &sent["id"]), (&json!(true), &json!("shed-ui")));
+    told("Use the new form", "joined", "shed-ui");
+    rig.emit(&id, json!({"event": "text", "text": "Right"}));
+    told("From a shell", "joined", "cli-1");
+    send(&rig, &id, "Lost", true);
+    told("Lost", "failed", "shed-ui");
+    send(&rig, &id, "One more", true);
+    rig.emit(&id, json!({"event": "reply", "text": "", "stop_reason": "end_turn"}));
+    told("One more", "new_turn", "shed-ui");
+    rig.emit(&id, json!({"event": "turn", "prompt": "One more", "agent": []}));
+    rig.emit(&id, json!({"event": "text", "text": "Sure"}));
+    let all = until("the last answer", || {
+        let all = texts(&rig.detail(&id));
+        all.contains(&"Sure".into()).then_some(all)
+    });
+    assert_eq!(
+        all,
+        [
+            "Fix the login page",
+            "Looking",
+            "Use the new form",
+            "Right",
+            "From a shell",
+            "Lost",
+            "The agent did not get your message \u{201c}Lost\u{201d}: it went away",
+            "One more",
+            "Sure"
+        ]
+    );
+    assert_eq!(rig.detail(&id).thread.status, Status::Working);
+}
+
+#[test]
 fn another_agent_keeps_working_until_the_prompt_is_hurried() {
     let rig = rig();
     let id = working(&rig);

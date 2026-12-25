@@ -22,3 +22,15 @@ pub struct Config {
     /// This program, to stand between agents and their MCP servers.
     pub relay: Option<PathBuf>,
 }
+
+pub fn host() -> String {
+    let out = std::process::Command::new("/usr/sbin/scutil")
+        .args(["--get", "ComputerName"])
+        .output();
+    let name = out
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned());
+    name.filter(|n| !n.is_empty())
+        .unwrap_or_else(|| "This computer".to_owned())
+}

@@ -12,7 +12,8 @@ use serde_json::{Value, json};
 
 use super::{LIFE, Level};
 use crate::auth::{Pairing, hash, hex, new_token, sealed};
-use crate::hub::{Hub, host};
+use crate::config::host;
+use crate::hub::Hub;
 use crate::oauth::{page, plain, proof_of};
 use crate::{Error, fail, now};
 

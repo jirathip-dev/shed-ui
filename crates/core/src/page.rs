@@ -236,6 +236,7 @@ pub enum InputKind {
     Secret,
     Switch,
     Choice,
+    Many,
 }
 
 /// A field that is asked for only while another has one of these values.
@@ -256,6 +257,14 @@ pub struct Input {
     pub kind: InputKind,
     pub options: Vec<Named>,
     pub only: Vec<Only>,
+}
+
+/// The value of a [`InputKind::Many`] field after a tap on the option `id`.
+#[must_use]
+pub fn toggled(value: &str, id: &str) -> String {
+    let on = value.split(',').any(|v| v == id);
+    let left = value.split(',').filter(|v| !v.is_empty() && *v != id);
+    left.chain((!on).then_some(id)).collect::<Vec<_>>().join(",")
 }
 
 impl Input {
@@ -376,7 +385,15 @@ pub const SETTINGS: [Stop; 18] = [
 
 #[cfg(test)]
 mod tests {
-    use super::{Action, Arg, Block, Glyph, Input, InputKind, Row, Tone};
+    use super::{Action, Arg, Block, Glyph, Input, InputKind, Row, Tone, toggled};
+
+    #[test]
+    fn a_tap_adds_an_option_or_takes_it_away() {
+        assert_eq!(toggled("", "1"), "1");
+        assert_eq!(toggled("0,2", "1"), "0,2,1");
+        assert_eq!(toggled("0,2", "0"), "2");
+        assert_eq!(toggled("2", "2"), "");
+    }
 
     #[test]
     fn a_field_is_asked_for_while_the_others_fit() {

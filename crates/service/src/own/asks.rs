@@ -1,22 +1,29 @@
 use std::sync::mpsc::{Receiver, Sender, channel};
 
+use shed_client::proto::Question;
 use shed_ui_core::{Action, Approval, Arg, Choice, Event, Outcome, Reply, Status};
 
 use crate::guests::Letter;
 use crate::hub::{Hub, Live};
 use crate::{Error, fail};
 
-const FILL: &str = "fill";
+pub const FILL: &str = "fill";
 
 /// A form that a tool put in front of the person. Dropping it declines.
 pub struct Ask {
     card: Approval,
     form: Option<Action>,
     about: Option<String>,
-    give: Sender<Vec<Arg>>,
+    to: To,
 }
 
-fn choice(id: &str, name: &str, kind: &str) -> Choice {
+enum To {
+    Tool(Sender<Vec<Arg>>),
+    Agent(Box<Question>),
+    Nobody,
+}
+
+pub fn choice(id: &str, name: &str, kind: &str) -> Choice {
     Choice {
         id: id.into(),
         name: name.into(),
@@ -28,6 +35,24 @@ impl Ask {
     /// Whether the agent waits for the answer.
     pub const fn blocks(&self) -> bool {
         self.about.is_none()
+    }
+
+    /// A form of the agent itself.
+    pub fn of_agent(question: Question, card: Approval, form: Action) -> Self {
+        Self {
+            card,
+            form: Some(form),
+            about: None,
+            to: To::Agent(Box::new(question)),
+        }
+    }
+
+    /// The agent's form that this card is about.
+    pub const fn question(&self) -> Option<&Question> {
+        match &self.to {
+            To::Agent(question) => Some(question),
+            _ => None,
+        }
     }
 }
 
@@ -46,7 +71,7 @@ impl Live {
 }
 
 impl Hub {
-    fn change_asks<T>(&self, id: &str, change: impl FnOnce(&mut Live) -> T) -> Result<T, Error> {
+    pub fn change_asks<T>(&self, id: &str, change: impl FnOnce(&mut Live) -> T) -> Result<T, Error> {
         let mut world = self.world();
         let live = world.live(id)?;
         let before = live.waiting();
@@ -107,7 +132,7 @@ impl Hub {
             },
             form: None,
             about: Some(letter.id.clone()),
-            give: channel().0,
+            to: To::Nobody,
         };
         self.change_asks(thread, |live| live.asks.push(ask))
     }
@@ -146,7 +171,7 @@ impl Hub {
                 form.arg("thread", thread).arg("ask", id)
             }),
             about,
-            give,
+            to: To::Tool(give),
         };
         self.change_asks(thread, |live| live.asks.push(ask))?;
         Ok(take)
@@ -160,6 +185,9 @@ impl Hub {
             found.map(|a| (a.form.clone(), a.card.tool.clone()))
         };
         let Some((form, title)) = form else { return Ok(None) };
+        if choice != FILL && self.answer_question(thread, ask, choice)? {
+            return Ok(Some(Reply::Done));
+        }
         if choice == FILL && form.is_none() {
             return self.fill_ask(thread, ask, Vec::new()).map(|()| Some(Reply::Done));
         }
@@ -176,12 +204,15 @@ impl Hub {
     }
 
     pub fn fill_ask(&self, thread: &str, ask: &str, args: Vec<Arg>) -> Result<(), Error> {
+        if self.fill_question(thread, ask, &args)? {
+            return Ok(());
+        }
         let taken = self.change_asks(thread, |live| {
             let at = live.asks.iter().position(|a| a.card.id == ask)?;
             Some(live.asks.remove(at))
         })?;
-        match taken {
-            Some(taken) if taken.give.send(args).is_ok() => Ok(()),
+        match taken.map(|t| t.to) {
+            Some(To::Tool(give)) if give.send(args).is_ok() => Ok(()),
             _ => fail("The agent does not wait for this any more"),
         }
     }

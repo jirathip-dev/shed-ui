@@ -95,6 +95,7 @@ pub enum InputKind {
     Secret,
     Switch,
     Choice,
+    Many,
 }
 
 #[uniffi::remote(Record)]

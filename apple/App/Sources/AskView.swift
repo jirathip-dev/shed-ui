@@ -29,7 +29,7 @@ struct AskView: View {
                     Section { field(input) } header: {
                         if input.kind != .switch, input.kind != .choice { Text(input.label).textCase(nil) }
                     } footer: {
-                        if input.kind == .switch || input.kind == .choice { Text(input.hint) }
+                        if [.switch, .choice, .many].contains(input.kind) { Text(input.hint) }
                     }
                 }
                 if let confirm = asked.action.confirm { Section { Text(confirm).foregroundStyle(Tone.muted) } }
@@ -66,6 +66,20 @@ struct AskView: View {
             SecureField(input.hint, text: value(input.key)).textContentType(.password).accessibilityLabel(input.label)
         case .switch:
             Toggle(input.label, isOn: Binding { filled[input.key] == "true" } set: { filled[input.key] = $0 ? "true" : "false" })
+        case .many:
+            ForEach(input.options, id: \.id) { option in
+                let on = (filled[input.key] ?? "").split(separator: ",").contains(Substring(option.id))
+                Button {
+                    filled[input.key] = toggled(value: filled[input.key] ?? "", id: option.id)
+                } label: {
+                    HStack {
+                        Text(option.name).foregroundStyle(Tone.fg)
+                        Spacer()
+                        if on { Image(systemName: "checkmark").foregroundStyle(Tone.primary) }
+                    }
+                }
+                .accessibilityAddTraits(on ? .isSelected : [])
+            }
         case .choice:
             Picker(input.label, selection: value(input.key)) {
                 ForEach(input.options, id: \.id) { Text($0.name).tag($0.id) }

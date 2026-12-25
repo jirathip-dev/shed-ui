@@ -110,6 +110,8 @@ pub struct Tool {
     pub edit: Option<Edit>,
     pub exit: Option<i32>,
     pub parent: Option<String>,
+    pub output: String,
+    pub cut: u64,
 }
 
 #[uniffi::remote(Record)]

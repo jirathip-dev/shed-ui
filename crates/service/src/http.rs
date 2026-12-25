@@ -17,8 +17,9 @@ use shed_ui_core::{Command, Event, Reply, Snapshot};
 use tokio::sync::broadcast::error::RecvError;
 
 use crate::Error;
+use crate::config::host;
 use crate::health::Level;
-use crate::hub::{Hub, host};
+use crate::hub::Hub;
 use crate::uploads::LIMIT;
 
 #[derive(Clone)]

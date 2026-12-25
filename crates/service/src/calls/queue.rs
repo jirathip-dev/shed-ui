@@ -69,16 +69,14 @@ impl Hub {
         };
         let agent = self.world().thread(id)?.agent.clone();
         let session = self.shed().get(&name)?.session;
-        let steers = session.is_some_and(|s| {
-            let stated = s.capabilities.steer;
-            stated.unwrap_or_else(|| STEERED.contains(&agent.as_str()))
-        });
+        let stated = session.map(|s| s.capabilities.steer);
+        let steers = stated.is_some_and(|s| s.unwrap_or_else(|| STEERED.contains(&agent.as_str())));
         if !steers || prompt.text.starts_with('/') {
             return Ok(false);
         }
         let whole = self.brief(prompt)?;
         self.join(id, prompt, &whole.text)?;
-        self.hand_over(&name, &whole)?;
+        self.hand_over(&name, &whole, stated == Some(Some(true)))?;
         Ok(true)
     }
 

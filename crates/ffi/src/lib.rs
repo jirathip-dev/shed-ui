@@ -1,5 +1,6 @@
 uniffi::setup_scaffolding!();
 
+mod forms;
 mod glass;
 mod leaf;
 mod shapes;
@@ -30,7 +31,7 @@ use shed_ui_core::tex::{self, Math};
 use shed_ui_core::timeline::{self, Noise, Row};
 use shed_ui_core::{
     Approval, Board, Cell, Choice, Command, Device, Entry, Git, Glass, Hit, Named, Offer, Outcome, Port, Project,
-    Reply, Snapshot, Thread, Tool, fmt as text, sketch, web,
+    Reply, Snapshot, Thread, fmt as text, sketch, web,
 };
 
 pub use leaf::{FileRuns, LineRun, action_on_file, action_on_line};
@@ -388,13 +389,6 @@ pub fn chart_table(chart: Graph) -> String {
 
 #[uniffi::export]
 #[must_use]
-#[expect(clippy::needless_pass_by_value, reason = "Swift hands over what it passes")]
-pub fn tool_ended(tool: Tool) -> bool {
-    timeline::ended(&tool)
-}
-
-#[uniffi::export]
-#[must_use]
 pub fn ago(now: u64, then: u64) -> String {
     text::ago(now, then)
 }
@@ -451,13 +445,6 @@ pub fn upload_name(upload: &str) -> String {
 #[must_use]
 pub fn is_picture(name: &str) -> bool {
     text::is_picture(name)
-}
-
-/// Whether a form asks for this field, seen from what is filled in so far.
-#[uniffi::export]
-#[must_use]
-pub fn is_asked(input: &shed_ui_core::Input, filled: &[shed_ui_core::Arg]) -> bool {
-    input.asked(filled)
 }
 
 /// Whether a file with this name holds text that can be read and changed.

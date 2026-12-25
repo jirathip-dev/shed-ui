@@ -32,6 +32,7 @@ impl Hub {
             labels: labels.map(|(k, v)| (k.to_owned(), v.to_owned())).into_iter().collect(),
             cwd: dir.to_owned(),
             acp: Some(by.agent.clone()),
+            no_default_mcp: true,
             model: by.model.clone(),
             effort: by.effort.clone().filter(|e| e != "default"),
             policy: Some(Policy::Deny),
@@ -68,7 +69,7 @@ impl Hub {
             text: question.to_owned(),
             ..Held::default()
         };
-        self.hand_over(name, &question)?;
+        self.hand_over(name, &question, false)?;
         let until = Instant::now() + LIMIT;
         for item in events {
             if let Streamed::Item(event) = item {

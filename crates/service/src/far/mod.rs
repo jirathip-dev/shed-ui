@@ -21,7 +21,8 @@ pub use send::{Trip, Went};
 pub use ssh::{shell, warm};
 pub use tools::{ABOUT, CARRIED, carried};
 
-use crate::hub::{Hub, host};
+use crate::config::host;
+use crate::hub::Hub;
 use crate::outside::{Ask, Back, Door, Level, Me};
 use crate::{Error, fail};
 

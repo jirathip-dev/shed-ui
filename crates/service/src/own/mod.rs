@@ -21,7 +21,7 @@ use std::sync::Arc;
 use serde_json::{Value, json};
 use shed_client::proto::tools::{Ref, Server, Source};
 
-pub use asks::Ask;
+pub use asks::{Ask, FILL, choice};
 pub use browser::Asked;
 pub use computers::{CARD, MOVE};
 pub use mcp::{answer, lacking, serve, talk};
@@ -226,6 +226,7 @@ impl Hub {
                 headers: BTreeMap::from([("Authorization".to_owned(), pass)]),
             },
             tools: None,
+            keys: None,
         })
     }
 }

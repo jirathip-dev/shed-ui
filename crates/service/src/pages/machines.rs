@@ -4,7 +4,8 @@ use shed_client::proto::{MachineInfo, MemLevel, Proc, Sample, StatsParams};
 use shed_ui_core::{Action, Block, Glyph, Outcome, Page, Row, Tone, fmt};
 
 use super::{Args, go, line, section, sure, unknown};
-use crate::hub::{Hub, host};
+use crate::config::host;
+use crate::hub::Hub;
 use crate::{Error, fail, now};
 
 const fn state(at: State) -> (&'static str, Tone) {

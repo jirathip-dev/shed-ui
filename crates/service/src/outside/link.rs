@@ -8,7 +8,8 @@ use serde::{Deserialize, Serialize};
 
 use super::Level;
 use crate::auth::hash;
-use crate::hub::{Hub, host};
+use crate::config::host;
+use crate::hub::Hub;
 use crate::{Error, fail, now};
 
 /// The way back, for a link that goes both ways.

@@ -15,7 +15,7 @@ Every row works on macOS and iOS alike unless it says otherwise.
 | Conversation | Streaming Markdown, tables, formulas, code colours, pictures from the project, folded work, tool calls with edits, subagents, plans; less of it when you want: only failed tool calls, none, or only prompts and final replies |
 | Prompt | `@` files, threads, projects and models, `#` pull requests, `/` commands at the start, `/` or `$` for skills and commands anywhere, long pastes as files, attached files, folders (macOS), pictures and photos (iOS), stop, model, effort, access and mode, also before the first message; another agent can take over an idle thread and hears what was said; a pasted key is noticed and can go to a private file |
 | Typing | Markdown takes its look while you type and shows its signs where the cursor is; lists, quotes and code go on by themselves, ⇥ moves them, and signs go around selected words; you choose whether ↩ or ⌘↩ sends (macOS; T3's phone app has none of these) |
-| While the agent works | A message joins the running turn or waits for the next one; waiting messages can be sent now, edited, removed, and resumed after a stop |
+| While the agent works | A message joins the running turn, with Claude and Codex, or waits for the next one; the thread says when the agent did not get it; waiting messages can be sent now, edited, removed, and resumed after a stop |
 | Agents together | An agent hands work to another agent or model, in its folder or a worktree, and hears the answer; it can start, read, message, stop, rename and settle threads and schedule tasks, never with more rights than it has |
 | Beside a thread | Side chats that know the conversation, forks from any reply, a new session in the same thread, a reply quoted in the prompt (macOS: any selected text) |
 | Prompts kept | Earlier prompts with the up arrow and prompts put aside with ⌘S (macOS) |
@@ -23,6 +23,8 @@ Every row works on macOS and iOS alike unless it says otherwise.
 | Selecting | One selection over many paragraphs, messages, lines of code or of the terminal, copied with its lists and tables; quoted, asked about beside, or read aloud from there (macOS) |
 | Reading | Messages read aloud with pause and speed, the word being read marked and kept in view, going on from the word you press (iOS: the paragraph), find in the thread (macOS) |
 | Approvals | The agent's own choices; "Ask first" holds for every agent mode; an agent can ask for a key in a private form and gets a file that lasts a day |
+| Questions | An agent asks with choices, several choices, numbers or free text. The choices of a single question are buttons; several questions are one form. A question waits through a restart of the service. Your answers go to the agent only, not into the thread |
+| Commands | What a command printed, up to its last 8 KB, without the colours, beside its exit code. Guests do not see it |
 | Going back | What one message changed, the files as they were before it, and the conversation too |
 | Changes | Worktree per thread, base branch, unified diff, one commit after another, side by side (macOS), changes of white space left out, files that start closed (macOS), blue and orange instead of green and red, finding a word (macOS), notes on lines collected in the prompt (several lines at once on macOS), commit, push, pull; the default branch of a project can be pulled by itself |
 | Pull requests | List, conversation, files, checks and commits; open, edit, ask for reviewers, review, comment, merge, start a thread from one. When commits are pushed while you have one open, it says so and neither merges nor reviews until you loaded them. An agent reads them, and opens, changes or merges one only when you ask, and only at the commit it read. On GitHub also: take a merged one back, let the workflows of a fork run, leave agents out of merge commits. Azure DevOps and Anvil take no reviewers from here |
@@ -81,7 +83,4 @@ Blocked by something outside this repository:
 
 | What | Why |
 |---|---|
-| Steering Codex | Codex's adapter can do it, and shed does not ask it to yet (shed#944). The message waits in the queue; "Send now" on it interrupts the turn |
-| The output of an agent's commands | shed's events carry the command and its exit code, not its output (shed#942) |
-| Questions an agent asks a person | shed does not tell agents that somebody can answer, so Claude leaves its question tool out (shed#943). An agent writes its question as a message, and you answer with the next one |
 | Push notifications on iOS | They need an Apple push key. The app looks from time to time in the background, when iOS lets it |

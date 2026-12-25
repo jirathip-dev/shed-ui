@@ -185,6 +185,7 @@ pub fn read(json: &str, project: Option<&str>) -> Result<Vec<(Kept, Values)>, Er
                 name,
                 source,
                 tools: None,
+                keys: None,
             },
             on: true,
             project: project.map(str::to_owned),

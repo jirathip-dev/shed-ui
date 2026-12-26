@@ -120,12 +120,22 @@ fn a_phone_that_is_gone_or_cut_off_hears_nothing_more() {
         rig.act("push.test", &[]).unwrap().text.as_deref(),
         Some("No phone took it")
     );
-    assert_eq!(
-        rig.act("push.test", &[]).unwrap().text.as_deref(),
-        Some("No phone took it")
-    );
+    let told = rig.act("push.test", &[]).unwrap().text.unwrap();
+    assert!(told.starts_with("No phone yet"), "{told}");
     assert_eq!(letters.lock().unwrap().len(), 1);
     assert!(!hear(&gone, "03", false, false));
+}
+
+#[test]
+fn a_test_without_a_phone_says_what_to_do() {
+    let rig = rig();
+    let (address, letters) = apple(&rig);
+    assert!(set(&rig, &address, &made()));
+    let first = rows(&rig.page("push"))[0].clone();
+    assert!(first.actions.iter().any(|a| a.act == "push.test"), "{first:?}");
+    let told = rig.act("push.test", &[]).unwrap().text.unwrap();
+    assert!(told.contains("on the phone open Settings"), "{told}");
+    assert!(letters.lock().unwrap().is_empty());
 }
 
 #[test]

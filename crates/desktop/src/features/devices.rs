@@ -133,9 +133,9 @@ impl Devices {
         let rows: Vec<Div> = self.list.iter().map(|d| Self::device_row(d, &*cx)).collect();
         let none = rows.is_empty();
         let about = format!(
-            "To use your phone, run `tailscale serve --bg {}` on this computer once, then enter this computer's \
-             https:// Tailscale address and a pairing code in the app.",
-            service::port()
+            "To use your phone, run `tailscale serve --bg --https={port} http://127.0.0.1:{port}` on this computer once, \
+             then enter the https:// address it prints and a pairing code in the app.",
+            port = service::port()
         );
         div()
             .child(div().pb(px(12.)).text_color(t.muted).child(plain("pair-about", about)))

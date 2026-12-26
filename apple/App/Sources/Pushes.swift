@@ -3,6 +3,7 @@ import UIKit
 
 final class Pushes: NSObject, UIApplicationDelegate {
     static let key = "pushed"
+    static let wrong = "pushTrouble"
     static var look: () async -> Void = {}
     static var ask: (Command) async -> Answer? = { _ in nil }
     private static var token: String?
@@ -15,6 +16,7 @@ final class Pushes: NSObject, UIApplicationDelegate {
         } else if reached {
             UIApplication.shared.unregisterForRemoteNotifications()
             token = nil
+            UserDefaults.standard.removeObject(forKey: wrong)
             Task { await say() }
         }
     }
@@ -23,6 +25,7 @@ final class Pushes: NSObject, UIApplicationDelegate {
         UIApplication.shared.unregisterForRemoteNotifications()
         token = nil
         UserDefaults.standard.set(false, forKey: key)
+        UserDefaults.standard.removeObject(forKey: wrong)
     }
 
     private static func say() async {
@@ -45,12 +48,14 @@ final class Pushes: NSObject, UIApplicationDelegate {
     }()
 
     func application(_: UIApplication, didRegisterForRemoteNotificationsWithDeviceToken given: Data) {
+        UserDefaults.standard.removeObject(forKey: Self.wrong)
         Self.token = given.map { String(format: "%02x", $0) }.joined()
         Task { await Self.say() }
     }
 
-    func application(_: UIApplication, didFailToRegisterForRemoteNotificationsWithError _: any Error) {
+    func application(_: UIApplication, didFailToRegisterForRemoteNotificationsWithError error: any Error) {
         UserDefaults.standard.set(false, forKey: Self.key)
+        UserDefaults.standard.set(error.localizedDescription, forKey: Self.wrong)
     }
 
     func application(

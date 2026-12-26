@@ -40,6 +40,9 @@ site on the internet, such as GitHub, does not. Tailscale Funnel can open the ho
 tailscale funnel --bg --https=8443 --set-path=/hook http://127.0.0.1:7795/hook
 ```
 
+First look at `tailscale serve status`. When port 8443 already serves something, use another one that Funnel allows, 443 or
+10000: Funnel opens a port as a whole, so everything on it would be on the internet.
+
 Do that only with signed calls, and never for the whole service.
 
 ## While this computer is off

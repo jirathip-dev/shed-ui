@@ -23,7 +23,7 @@ struct PairView: View {
                     .listRowBackground(Color.clear)
                 }
                 Section {
-                    TextField("https://your-mac.your-tailnet.ts.net", text: $address)
+                    TextField("https://your-mac.your-tailnet.ts.net:7795", text: $address)
                         .keyboardType(.URL)
                         .textContentType(.URL)
                         .accessibilityLabel("Address")

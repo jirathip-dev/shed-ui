@@ -8,6 +8,7 @@ use crate::{Error, fail};
 
 pub const PLACE: &str = "push";
 const ABOUT: &str = "Tell your phone at once when a thread needs you, also while the app is closed.";
+const NONE: &str = "No phone yet. In the app on the phone open Settings, turn on a notification and allow it when iOS asks. Then try again";
 
 fn form(now: Option<&Sender>) -> Action {
     let shown = now.cloned().unwrap_or_default();
@@ -72,12 +73,8 @@ impl Hub {
                     Some(why) => row.about(why).tag("Not working", Tone::Bad),
                     None => row.about(format!("Key {}", s.id)).tag("On", Tone::Good),
                 };
-                let row = if phones.is_empty() {
-                    row
-                } else {
-                    row.act(Action::new("Send a test", "push.test"))
-                };
-                row.act(form(now.as_ref()))
+                row.act(Action::new("Send a test", "push.test"))
+                    .act(form(now.as_ref()))
                     .act(sure("Remove", "push.forget", "Forget the key and send no more?"))
             }
         };
@@ -87,9 +84,7 @@ impl Hub {
             blocks.push(Row::new(Glyph::Phone, name).about(phone.hears()).into());
         }
         if phones.is_empty() {
-            blocks.push(empty(
-                "No phone yet. Turn notifications on in the settings of the app on the phone",
-            ));
+            blocks.push(empty(NONE));
         }
         Ok(Page {
             title: "Phone notifications".into(),
@@ -106,6 +101,7 @@ impl Hub {
                 self.set_sender(None)?;
                 return Ok(done("Removed"));
             }
+            "test" if self.push_phones()?.is_empty() => return Ok(done(NONE)),
             "test" => {
                 return Ok(done(match self.push_test()? {
                     0 => "No phone took it".to_owned(),

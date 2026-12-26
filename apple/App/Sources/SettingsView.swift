@@ -14,6 +14,7 @@ struct SettingsView: View {
     @AppStorage("calm") private var calm = false
     @AppStorage(Progressing.key) private var progress = false
     @AppStorage(Pushes.key) private var pushed = false
+    @AppStorage(Pushes.wrong) private var refused = ""
     @State private var leaving = false
     @State private var path: [String] = []
 
@@ -45,6 +46,9 @@ struct SettingsView: View {
                     Toggle("When a thread finishes", isOn: $tellDone)
                     Toggle("When a thread needs an answer", isOn: $tellAsks)
                     Toggle("Progress on the Lock Screen", isOn: $progress)
+                    if !refused.isEmpty, tellDone || tellAsks {
+                        Text("iOS did not turn on notifications from your Mac: \(refused)").font(.footnote).foregroundStyle(Tone.bad)
+                    }
                 } header: {
                     Text("Notifications")
                 } footer: {

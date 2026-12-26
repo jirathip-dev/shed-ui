@@ -9,7 +9,7 @@ use shed_ui_core::{Access, Outcome, Project, ProjectCall, Reply, Thread, ThreadC
 use shed_ui_service::Reading;
 use std::path::Path;
 
-fn asked(project: &Project, on: &str) -> StartThread {
+pub fn asked(project: &Project, on: &str) -> StartThread {
     StartThread {
         project: Some(project.id.clone()),
         text: "Fix the login page".into(),

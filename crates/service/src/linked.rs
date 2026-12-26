@@ -104,9 +104,12 @@ impl Hub {
     pub fn look_at_linked(&self) {
         let world = self.world();
         let threads = world.threads.values().map(|l| &l.record.thread);
-        let recent = threads.filter(|t| !t.settled && !t.archived && now().saturating_sub(t.updated) < RECENT);
-        let all: Vec<(String, Linked)> = recent
-            .flat_map(|t| t.linked.iter().map(|l| (t.id.clone(), l.clone())))
+        let old = |t: &Thread| now().saturating_sub(t.updated) >= RECENT;
+        let all: Vec<(String, Linked)> = threads
+            .filter(|t| !t.settled && !t.archived)
+            .flat_map(|t| t.linked.iter().map(move |l| (t, l)))
+            .filter(|(t, l)| !old(t) || (l.kind == Tie::Pull && l.open()))
+            .map(|(t, l)| (t.id.clone(), l.clone()))
             .filter(|(_, l)| l.state.as_deref() != Some("merged"))
             .collect();
         drop(world);

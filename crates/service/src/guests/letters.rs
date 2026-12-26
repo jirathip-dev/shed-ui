@@ -5,6 +5,7 @@ use serde_json::json;
 use shed_ui_core::{Outcome, Reply, fmt};
 
 use crate::auth::new_id;
+use crate::db::Held;
 use crate::hub::Hub;
 use crate::{Error, fail, now};
 
@@ -166,7 +167,8 @@ impl Hub {
             "send" => {
                 let letter = self.take_letter(thread, id)?;
                 let files = letter.files.iter().map(|f| f.upload.clone()).collect();
-                if let Err(why) = self.send_call(thread, letter.text.clone(), files, false) {
+                let prompt = Held::new(letter.text.clone(), files);
+                if let Err(why) = self.send_call(thread, prompt, false) {
                     self.give_back(thread, letter)?;
                     return Err(why);
                 }

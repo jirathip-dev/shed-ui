@@ -65,6 +65,7 @@ pub enum Move<'a> {
         how: &'a str,
         text: &'a str,
         notes: &'a [Note],
+        head: Option<&'a str>,
     },
     Merge(Merge<'a>),
     Edit(Words<'a>),

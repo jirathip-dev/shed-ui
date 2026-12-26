@@ -153,17 +153,27 @@ impl Hub {
 
     /// Go on with a run that was paused, with the file as it is now.
     pub fn resume_flow(self: &Arc<Self>, id: &str) -> Result<(), Error> {
-        let code = self.copied(&self.script(&self.flow(id)?.name)?)?;
+        let flow = self.flow(id)?;
+        let code = self.copied(&self.script(&flow.name)?)?;
+        if flow.state != State::Paused {
+            return fail("That run is not paused");
+        }
+        let kept = self.still_works(&flow)?;
         self.with_flow(id, |f| {
             if f.state != State::Paused {
                 return fail("That run is not paused");
             }
             for mark in &mut f.marks {
+                if let Some(thread) = kept.get(&mark.name).filter(|_| !mark.done) {
+                    (mark.works, mark.error, mark.at, mark.due) = (Some(thread.clone()), None, now(), None);
+                    continue;
+                }
                 if mark.kind == Kind::Pool && !mark.left {
                     mark.done = false;
                 }
                 if !mark.done && mark.error.take().is_some() {
                     (mark.works, mark.value, mark.due, mark.at) = (None, Value::Null, None, now());
+                    mark.round += 1;
                     mark.tries = if mark.kind == Kind::Invoke { mark.tries + 1 } else { 0 };
                 }
             }
@@ -183,17 +193,18 @@ impl Hub {
             }
             f.state = State::Cancelled;
             why.clone_into(&mut f.why);
+            for mark in f.marks.iter_mut().filter(|m| m.kind == Kind::Agent && !m.done) {
+                mark.stops = true;
+            }
             Ok(f.clone())
         })?;
         if let Some(leash) = held(&self.runs.live).get(id) {
             leash.end();
         }
-        for mark in flow.marks.iter().filter(|m| !m.done) {
-            match (mark.kind, &mark.works) {
-                (Kind::Agent, Some(thread)) => drop(self.stop(thread)),
-                (Kind::Invoke, Some(run)) => drop(self.cancel_flow(run, why)),
-                _ => {}
-            }
+        self.stop_agents(&flow);
+        let runs = flow.marks.iter().filter(|m| m.kind == Kind::Invoke && !m.done);
+        for run in runs.filter_map(|m| m.works.as_ref()) {
+            self.cancel_flow(run, why).ok();
         }
         self.wake(id);
         Ok(())
@@ -290,7 +301,7 @@ impl Hub {
             return;
         }
         for one in self.flows() {
-            if one.state == State::Running || (one.cleans && !one.state.live()) {
+            if one.state == State::Running || ((one.cleans || one.stops) && !one.state.live()) {
                 self.wake(&one.id);
             }
         }

@@ -139,7 +139,7 @@ fn a_worktree_branch_follows_the_written_title() {
     let Reply::Thread { thread } = rig.call(ThreadCall::Start(start)) else {
         panic!()
     };
-    let end = &thread.id[..4];
+    let end = &thread.id[..8];
     assert_eq!(thread.branch, Some(format!("work/the-lamp-in-the-hall-{end}")));
     until("both agents", || (rig.prompts().len() == 2).then_some(()));
     let (name, _) = asked(&rig, "blinks");

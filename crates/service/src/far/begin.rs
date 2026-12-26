@@ -21,6 +21,11 @@ const PATIENCE: Duration = Duration::from_secs(5);
 struct Goal {
     computer: Computer,
     project: Option<String>,
+    repeats: bool,
+}
+
+fn repeats(told: &Value) -> bool {
+    told.get("repeats") == Some(&Value::Bool(true))
 }
 
 struct Needs {
@@ -121,6 +126,7 @@ impl Hub {
             let goal = Goal {
                 computer,
                 project: Some(project?),
+                repeats: repeats(&told),
             };
             Some((Some(goal), room, weight))
         });
@@ -157,15 +163,29 @@ impl Hub {
                 "{name} does not have this project. Add it on its page, under Settings, Machines"
             ));
         }
-        Ok(Goal { computer, project })
+        let repeats = repeats(&told);
+        Ok(Goal {
+            computer,
+            project,
+            repeats,
+        })
     }
 
-    fn send_out(&self, start: &StartThread, goal: &Goal) -> Result<String, Error> {
+    fn send_out(&self, start: &StartThread, goal: &Goal, once: Option<&str>) -> Result<String, Error> {
         let needs = self.needs(start)?;
         let computer = &goal.computer;
         let mut new = Vec::new();
         for (index, picked) in needs.picked.iter().enumerate() {
             let same = picked.agent == start.agent;
+            let once = once.map(|once| format!("{once} and {index}"));
+            if let Some(name) = &once
+                && self.tried(name, goal.repeats)?
+            {
+                return fail(format!(
+                    "{} cannot say whether this started there already. Look there, and start it again if it did not",
+                    computer.name
+                ));
+            }
             let files: Result<Vec<String>, Error> = start.files.iter().map(|f| self.lend(computer, f)).collect();
             let given = json!({
                 "project": goal.project.as_deref().unwrap_or_default(), "prompt": start.text,
@@ -174,6 +194,7 @@ impl Hub {
                 "mode": start.mode.as_deref().filter(|_| same).unwrap_or_default(),
                 "worktree": needs.base.is_some(),
                 "base": needs.base.as_deref().unwrap_or_default(), "repos": start.repos,
+                "once": once,
                 "access": if start.access == Access::Full { "full" } else { "ask" },
             });
             match computer.call(needs.most, "thread_start", &given) {
@@ -189,8 +210,18 @@ impl Hub {
         computer.hand(fmt::upload_name(upload), self.read_upload(upload)?)
     }
 
+    /// The same start with the computer in it that it is meant for, so that it goes to no other one when it is repeated.
+    pub fn pinned(&self, start: StartThread) -> Result<StartThread, Error> {
+        let on = match start.on.as_deref() {
+            None => None,
+            Some(ANY) => self.roomiest(&start)?.map(|goal| goal.computer.id),
+            Some(wanted) => Some(self.computer(wanted)?.id),
+        };
+        Ok(StartThread { on, ..start })
+    }
+
     /// Start a thread on the computer it is meant for; none when that is this one.
-    pub fn start_far(self: &Arc<Self>, start: &StartThread) -> Result<Option<Reply>, Error> {
+    pub fn start_far(self: &Arc<Self>, start: &StartThread, once: Option<&str>) -> Result<Option<Reply>, Error> {
         let goal = match start.on.as_deref() {
             None => None,
             Some(ANY) => self.roomiest(start)?,
@@ -200,7 +231,7 @@ impl Hub {
         if start.text.trim().is_empty() && start.files.is_empty() {
             return fail("Write a message first");
         }
-        let thread = self.send_out(start, &goal)?;
+        let thread = self.send_out(start, &goal, once)?;
         let outcome = Outcome {
             text: Some(format!("Started on {}", goal.computer.name)),
             place: Some(format!("far/{}/{thread}", goal.computer.id)),

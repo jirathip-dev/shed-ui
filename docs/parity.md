@@ -8,11 +8,11 @@ Every row works on macOS and iOS alike unless it says otherwise.
 |---|---|
 | Threads | Start, rename, pin, settle, mark as unread, snooze until any time or for good, archive, delete, search, filter or group by project, unread and live status, rules that tidy up, also the worktrees of settled threads, which come back with the next message. The computer stays awake while an agent works |
 | Finding | Threads by title, and messages by their words or by a phrase in quotes; a result opens the thread at that message |
-| Earlier conversations | What you said to Claude and Codex outside this app in the last 30 days becomes settled threads, folder by folder or all at once |
+| Earlier conversations | What you said to Claude and Codex outside this app in the last 30 days becomes settled threads, folder by folder or all at once: up to 100 for a folder each time, with the first message and the last 199 |
 | Where a thread works | In a project, in a worktree, or in a folder of its own that can become a project later; an idle thread moves to another project and keeps its conversation; one prompt goes to several models, each in its own worktree; ⌘↩ starts a thread and stays for the next one, or sends and goes to the next thread (macOS) |
 | Several repositories | A project can be a folder of repositories, found one or two steps in, with others added from elsewhere and any left out. A worktree holds the ones you choose, and more can join later. Each has its own branch, changes, commit and pull request. The project can lay out its worktrees with its own command |
 | Order | Groups of threads that share a goal, across projects, which new threads and forks join and agents can arrange, with an emoji in the name as their icon; an order of your own, by dragging on macOS and from the menu on iOS; several threads at once with ⌘ and ⇧, and ⌘Z or Undo for what moved a thread (macOS); files dropped on a thread (macOS) |
-| Conversation | Streaming Markdown, tables, formulas, code colours, pictures from the project, folded work, tool calls with edits, subagents, plans; less of it when you want: only failed tool calls, none, or only prompts and final replies |
+| Conversation | Streaming Markdown, tables, formulas, code colours, pictures from the project, folded work, tool calls with edits, subagents, plans; less of it when you want: only failed tool calls (and the ones that still run), none, or only prompts and final replies |
 | Prompt | `@` files, threads, projects and models, `#` pull requests, `/` commands at the start, `/` or `$` for skills and commands anywhere, long pastes as files, attached files, folders (macOS), pictures and photos (iOS), stop, model, effort, access and mode, also before the first message; another agent can take over an idle thread and hears what was said; a pasted key is noticed and can go to a private file |
 | Typing | Markdown takes its look while you type and shows its signs where the cursor is; lists, quotes and code go on by themselves, ⇥ moves them, and signs go around selected words; you choose whether ↩ or ⌘↩ sends (macOS; T3's phone app has none of these) |
 | While the agent works | A message joins the running turn, with Claude and Codex, or waits for the next one; the thread says when the agent did not get it; waiting messages can be sent now, edited, removed, and resumed after a stop |
@@ -53,7 +53,7 @@ Every row works on macOS and iOS alike unless it says otherwise.
 | Voice | Dictation into the prompt, notes on lines, comments and any other form (macOS), written down on the device, by a speech service with your key, or sent as a recording to a model that listens. Hold the shortcut while you speak or press it twice. Your order of microphones, names to spell right, a test, corrections, and reading aloud |
 | Keys | A model behind your own API key can write titles, commit messages, suggestions and corrections in place of an agent: Anthropic, OpenAI, OpenRouter or your own server. A key, a token, a project's value or what an agent asks for can stay in 1Password: write where it is, and it is read when needed. MCP servers and shed's own secrets cannot, since shed reads those itself |
 | Other apps | Claude Code or Codex in a terminal, or any app that speaks MCP with OAuth, can read, start, message, wait for, stop and settle threads. A page asks you for a code from the settings and what the app may do: read, work that asks first, or full access, for 30 days or until you remove it. The same from a script with `shed-ui thread …`. They can also [follow what happens](news.md): threads that stop or need you, guests, watched pull requests and workflows, by asking, on an open line, or with signed web hooks |
-| Several computers | [Link another computer](computers.md) with shed-ui, with a code from there and a level of access. Or give an SSH address: shed-ui [sets itself up there](computers.md#over-ssh) and keeps the connection. Agents start, read, message and stop threads there and hand it work, never with more than the link or their own thread allows. You follow its threads live, start new ones and answer in them. An agent can ask you for a link with a card. A thread can [continue there](computers.md#continue-a-thread-there) with its conversation and all its work, by hand or when its agent asks. A new thread can [start there](computers.md#start-a-thread-there), by your choice or where there is room |
+| Several computers | [Link another computer](computers.md) with shed-ui, with a code from there and a level of access. Or give an SSH address: shed-ui [sets itself up there](computers.md#over-ssh) and keeps the connection. Agents start, read, message and stop threads there and hand it work, never with more than the link or their own thread allows. You follow its threads live, start new ones and answer in them. An agent can ask you for a link with a card. A thread can [continue there](computers.md#continue-a-thread-there) with the latest 8 MB of its conversation, up to 20 MB of attached files and its work in git, by hand or when its agent asks. A new thread can [start there](computers.md#start-a-thread-there), by your choice or where there is room |
 | Guests | [A link](guests.md) lets one person read one thread live in a browser, for a day. What they write waits until you send it to the agent or dismiss it. They reach your computer over an address you name, since there is no relay in between |
 | First steps | On a computer where nothing was done yet, a page leads from installing and signing in to an agent, over your folders and earlier conversations, to pairing a phone. It is in the command palette later |
 | Phone notifications | Through Apple, or a server that holds the key for several apps, when a thread finishes, fails, reaches a limit or needs an answer, and when a guest wrote. They leave out the title of the thread unless you allow it. Without a key the app looks from time to time, when iOS lets it (iOS) |
@@ -66,12 +66,26 @@ Every row works on macOS and iOS alike unless it says otherwise.
 | Usage | Tokens and cost by day, agent and account. By model too, with a chart, from the logs Claude and Codex keep, once you allow that. You set what a model costs; there is no built-in price list |
 | Window pictures | A picture of any window on the Mac for the prompt, chosen from a list, or of the window in front with a shortcut that works in every app when you turn that on. With what the app tells screen readers as a file beside it, if you like (macOS) |
 | Settings | Projects, pinned, put in order or archived, with their environment values and a folder that can change, worktrees, storage, agents, MCP servers for every agent or one project, accounts, secrets, machines, devices, source control, diagnostics, licences |
-| Diagnostics | Free memory, disk and load with the last two hours as a chart, the programs shed and the service started, with a way to end one, and the service's log. A computer short of memory or disk, or overloaded, says so below the thread list; hide that until it is over, for an hour or a day |
+| Diagnostics | Free memory, disk and load, with memory and load as a chart of the last two hours since the service started, the programs shed and the service started, with a way to end one, and the service's log. A computer short of memory or disk, or overloaded, says so below the thread list; hide that until it is over, for an hour or a day |
 | Apps | Command palette, back and forward, the last thread, the last threads first in the palette, choosing the model, effort, access and branch by typing, going from prompt to prompt, and custom shortcuts (macOS); links to files, pull requests and issues open in the app, pairing, notifications, one light and one dark theme |
 
 ## Missing
 
-Nothing this repository can add alone, by T3 Code's user guide compared with this code in December 2026, area by area.
+T3 Code's user guide was compared with this code in December 2026, area by area, and again by a reviewer who did not
+build shed-ui. The second look found these. Whether to add one is the owner's choice.
+
+| What T3 Code has | Here |
+|---|---|
+| A link that opens a new thread with a prompt, a repository and a model | No such link |
+| Files and pictures with the answer to a question | An answer holds text and choices only |
+| Being the Mac's default browser | Only pages opened from the app |
+| "Load anyway" for a file above the size limit | The limit is fixed |
+| Several addresses for the same computer, tried in order | One address for each connection |
+| Pull requests read and changed through another linked computer | Through this computer's own accounts only |
+| Defaults and locks that an administrator sets for a machine | None |
+| Access levels between asking and full access that mean the same for every agent | "Ask first" and "Full access", with the agent's own modes beside them |
+| A guided thread to report a problem with the app | Diagnostics, without a guide |
+| One button that updates the app, the computers and the agents together | Each by itself |
 
 Left out on purpose:
 
@@ -79,3 +93,5 @@ Left out on purpose:
 |---|---|
 | Devices leased from a Simlock pool or from Expo's cloud | The owner does not need them |
 | A device drawn in 3D | It only changes how the device looks |
+| Themes of your own, with CSS or from VS Code | One light and one dark theme is a rule of this app |
+| Another web page in place of the app | The app is native and has no web page to replace |

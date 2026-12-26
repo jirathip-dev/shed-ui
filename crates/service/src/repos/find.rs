@@ -25,6 +25,11 @@ pub struct Found {
     pub kind: Kind,
 }
 
+/// Whether a repository is there.
+pub fn holds(dir: &Path) -> bool {
+    dir.join(".git").exists() || git::is_repo(dir)
+}
+
 fn kind_of(dir: &Path) -> Option<Kind> {
     let dot = dir.join(".git");
     if dot.is_dir() {
@@ -52,7 +57,7 @@ fn folders(dir: &Path) -> Vec<(String, PathBuf)> {
 /// The repositories in a folder: its own, those right inside, and those one step further in.
 pub fn discover(root: &Path) -> Vec<Found> {
     let mut out = Vec::new();
-    if git::is_repo(root) {
+    if holds(root) {
         out.push(Found {
             name: None,
             path: root.to_owned(),
@@ -90,7 +95,7 @@ pub fn of_project(project: &Project) -> Vec<Found> {
         let taken = |name: &String| out.iter().any(|f| f.name.as_ref() == Some(name));
         let more = (2..).map(|n| format!("{base}-{n}"));
         let name = std::iter::once(base.clone()).chain(more).find(|n| !taken(n));
-        if git::is_repo(&path) {
+        if holds(&path) {
             out.push(Found {
                 name,
                 path,

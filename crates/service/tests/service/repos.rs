@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 use std::process::Command as Shell;
 
-use crate::rig::{Rig, rig, until};
+use crate::rig::{Rig, plain, rig, until};
 use shed_ui_core::place::within;
 use shed_ui_core::{Body, Git, GitCall, Project, ProjectCall, Reply, Thread, ThreadCall};
 
@@ -110,6 +110,102 @@ fn a_turn_covers_every_repository_and_goes_back_in_all_of_them() {
     }
 }
 
+fn asks(rig: &Rig, id: &str) -> Vec<u64> {
+    let said = |i: &&shed_ui_core::Item| matches!(i.body, Body::User { .. });
+    rig.detail(id).items.iter().filter(said).map(|i| i.id).collect()
+}
+
+fn again(rig: &Rig, id: &str, text: &str) {
+    rig.call(ThreadCall::Send {
+        thread: id.to_owned(),
+        text: text.into(),
+        files: Vec::new(),
+        now: false,
+    });
+    until("the next prompt", || {
+        rig.prompts().into_iter().find(|p| p.contains(text))
+    });
+    rig.finish(id, text, "done");
+}
+
+#[test]
+fn a_repository_that_came_later_stays_as_it_is_when_the_others_go_back() {
+    let rig = rig();
+    let (project, at) = shop(&rig);
+    let id = rig.start(&project, false).id;
+    until("the prompt", || rig.prompts().first().cloned());
+    rig.finish(&id, "Fix the login page", "done");
+    repo(&at.join("new"));
+    let write = |text: &str| {
+        for name in ["api", "apps/web", "new"] {
+            std::fs::write(at.join(name).join("a.txt"), text).unwrap();
+        }
+    };
+    let read = |name: &str| std::fs::read_to_string(at.join(name).join("a.txt")).unwrap();
+    write("two\n");
+    again(&rig, &id, "Now the menu");
+    write("three\n");
+    let item = asks(&rig, &id)[0];
+    let thread = || id.clone();
+    rig.call(GitCall::Rewind {
+        thread: thread(),
+        item,
+        forget: true,
+    });
+    assert_eq!(
+        (read("api"), read("apps/web"), read("new")),
+        ("one\n".into(), "one\n".into(), "three\n".into())
+    );
+    let said = crate::rig::texts(&rig.detail(&id));
+    assert_eq!(
+        said,
+        ["new: left as it is, since no copy of its files from then was kept"]
+    );
+}
+
+#[test]
+fn nothing_goes_back_when_one_repository_cannot() {
+    let rig = rig();
+    let (project, at) = shop(&rig);
+    let id = rig.start(&project, false).id;
+    until("the prompt", || rig.prompts().first().cloned());
+    rig.finish(&id, "Fix the login page", "done");
+    std::fs::write(at.join("api/a.txt"), "two\n").unwrap();
+    again(&rig, &id, "Now the menu");
+    std::fs::write(at.join("api/a.txt"), "three\n").unwrap();
+    let item = asks(&rig, &id)[1];
+    let sh = |script: &str| {
+        let done = Shell::new("sh")
+            .args(["-c", script])
+            .current_dir(at.join("apps/web"))
+            .status();
+        assert!(done.unwrap().success());
+    };
+    let back = || {
+        let call = GitCall::Rewind {
+            thread: id.clone(),
+            item,
+            forget: true,
+        };
+        rig.session.call(call).unwrap_err().to_string()
+    };
+    let same = || {
+        assert_eq!(std::fs::read_to_string(at.join("api/a.txt")).unwrap(), "three\n");
+        assert_eq!(asks(&rig, &id).len(), 2);
+    };
+    let copy = format!("refs/shed-ui/{id}/{item}");
+    sh(&format!("git update-ref {copy} $(git hash-object -w a.txt)"));
+    assert_ne!(back(), "");
+    same();
+    sh(&format!("git update-ref -d {copy}"));
+    let no = back();
+    assert!(
+        no.contains("apps/web has no copy of its files for that message"),
+        "{no}"
+    );
+    same();
+}
+
 #[test]
 fn a_repository_from_elsewhere_and_a_nested_one_follow_the_project_into_a_worktree() {
     let rig = rig();
@@ -179,4 +275,74 @@ fn a_new_worktree_has_only_the_files_the_project_wants() {
     until("the files", || {
         Path::new(&second.cwd).join("big.bin").exists().then_some(())
     });
+}
+
+#[test]
+fn nothing_goes_back_while_a_repository_of_the_project_cannot_be_reached() {
+    let rig = rig();
+    let project = rig.project(true);
+    let other = rig.dir.path().canonicalize().unwrap().join("other");
+    repo(&other);
+    let folder = [("id", project.id.as_str()), ("path", other.to_str().unwrap())];
+    rig.act("project.folder", &folder).unwrap();
+    let id = rig.start(&project, false).id;
+    let sent = until("the prompt", || rig.prompts().first().cloned());
+    rig.finish(&id, &plain(&sent), "done");
+    let files = [Path::new(&project.path).join("a.txt"), other.join("a.txt")];
+    for file in &files {
+        std::fs::write(file, "two\n").unwrap();
+    }
+    let read = || files.clone().map(|f| std::fs::read_to_string(f).unwrap());
+    let back = || {
+        rig.session.call(GitCall::Rewind {
+            thread: id.clone(),
+            item: asks(&rig, &id)[0],
+            forget: true,
+        })
+    };
+    let away = other.with_file_name("away");
+    std::fs::rename(&other, &away).unwrap();
+    let no = back().unwrap_err().to_string();
+    assert!(no.contains("cannot be reached"), "{no}");
+    std::fs::create_dir(&other).unwrap();
+    let no = back().unwrap_err().to_string();
+    assert!(
+        no.contains("cannot be reached"),
+        "an empty folder where a disk was: {no}"
+    );
+    std::fs::remove_dir(&other).unwrap();
+    std::fs::rename(&away, &other).unwrap();
+    assert_eq!((read(), asks(&rig, &id).len()), (["two\n", "two\n"].map(Into::into), 1));
+    back().unwrap();
+    assert_eq!(read(), ["one\n", "one\n"]);
+}
+
+#[test]
+fn a_second_pull_request_of_a_thread_is_followed_too() {
+    let rig = rig();
+    let (project, at) = shop(&rig);
+    for name in ["api", "apps/web"] {
+        let share = "git init -q --bare \"$1\" && git remote add origin https://github.com/o/r.git \
+                     && git config \"url.$1.pushInsteadOf\" https://github.com/o/r.git";
+        let bare = rig.dir.path().join(format!("{}.git", name.replace('/', "-")));
+        let made = Shell::new("sh")
+            .args(["-c", share, "sh"])
+            .arg(bare)
+            .current_dir(at.join(name))
+            .status();
+        assert!(made.unwrap().success());
+    }
+    rig.gh("[ \"$1 $2\" = 'pr create' ] && echo \"https://github.com/o/$(basename \"$PWD\")/pull/1\"");
+    let id = started(&rig, &project).id;
+    for name in ["api", "apps/web"] {
+        rig.call(GitCall::PullRequest {
+            thread: within(&id, Some(name)),
+            title: "Fix login".into(),
+            body: String::new(),
+        });
+    }
+    let thread = rig.hub.world().thread(&id).unwrap().clone();
+    assert_eq!(thread.pull_request.as_deref(), Some("https://github.com/o/api/pull/1"));
+    let linked: Vec<(&str, bool)> = thread.linked.iter().map(|l| (l.link.as_str(), l.open())).collect();
+    assert_eq!(linked, [("https://github.com/o/web/pull/1", true)]);
 }

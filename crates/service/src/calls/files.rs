@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use shed_ui_core::place::parted;
 use shed_ui_core::{Body, FilesCall, Reply};
 
-use crate::hub::Hub;
+use crate::hub::{Hub, Live};
 use crate::{Error, fail, files};
 
 fn names(text: &str, path: &str) -> bool {
@@ -26,7 +26,16 @@ impl Hub {
                 path,
                 was,
                 text,
-            } => files::save(&self.folder(&thread)?, &path, &was, &text).map(|()| Reply::Done),
+            } => {
+                let folder = self.folder(&thread)?;
+                if self.prepares(&folder) {
+                    return fail("The folder of this thread is still being prepared");
+                }
+                if self.world().live(parted(&thread).0).is_ok_and(|l| l.record.unmade) {
+                    return fail("The worktree of this thread was not made");
+                }
+                files::save(&folder, &path, &was, &text).map(|()| Reply::Done)
+            }
             FilesCall::Find { thread, query } => Ok(Reply::Names {
                 names: files::find(self.files_of(&thread)?, &query),
             }),
@@ -38,6 +47,16 @@ impl Hub {
                 },
             }),
         }
+    }
+
+    fn prepares(&self, folder: &Path) -> bool {
+        let world = self.world();
+        let made = |l: &Live| {
+            let works = l.record.thread.status.busy() || l.launching.try_lock().is_err();
+            l.record.landing.is_some() || (l.record.unready && works)
+        };
+        let mut threads = world.threads.values();
+        threads.any(|l| Path::new(&l.record.thread.cwd) == folder && made(l))
     }
 
     /// The bytes of a file in a thread's folder.

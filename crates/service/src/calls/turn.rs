@@ -8,10 +8,11 @@ use shed_ui_core::place::parted;
 use shed_ui_core::shared::FILE;
 use shed_ui_core::{Access, Body, Project, Reply, Status, Thread, fmt};
 
+use super::launch::Begun;
 use crate::bridge::THREAD;
 use crate::db::{Held, Record};
-use crate::hub::{Hub, Live, SOURCE, Seat};
-use crate::repos::of_project;
+use crate::hub::{Hub, Live, SOURCE, Seat, World};
+use crate::repos::{beside, of_project};
 use crate::{Error, fail, now};
 use shed_ui_forge::git;
 
@@ -31,6 +32,9 @@ pub(super) fn asking<'a>(access: Access, picked: Option<&'a String>, modes: &'a 
     }
 }
 
+const FAILED: &str = "The project's preparation failed. It runs again before the next message goes out. \
+                      You can change or remove it under Settings, Projects";
+
 fn begun(start: &StartThread) -> Result<Thread, Error> {
     Ok(Thread {
         id: crate::auth::new_id()?,
@@ -48,6 +52,18 @@ fn begun(start: &StartThread) -> Result<Thread, Error> {
     })
 }
 
+fn fresh(thread: Thread, repo: Option<String>, mode: Option<String>) -> Record {
+    Record {
+        terminal: format!("ui-{}", thread.id),
+        mode,
+        unready: repo.is_some(),
+        unmade: repo.is_some(),
+        repo,
+        thread,
+        ..Record::default()
+    }
+}
+
 impl Hub {
     pub fn seat(&self, thread: &mut Thread, project: Option<&Project>, seat: &Seat) -> Result<Option<String>, Error> {
         if let Seat::Beside(other) = seat {
@@ -57,6 +73,9 @@ impl Hub {
                 .get(other)
                 .ok_or_else(|| Error("That thread is gone".into()))?
                 .record;
+            if record.unmade {
+                return fail("The worktree of that thread is not there, so nothing can work beside it");
+            }
             (thread.cwd, thread.branch, thread.worktree) =
                 (record.thread.cwd.clone(), record.thread.branch.clone(), false);
             return Ok(None);
@@ -79,10 +98,17 @@ impl Hub {
         let name = format!(
             "{}-{}",
             fmt::slug(&thread.title),
-            thread.id.get(..4).unwrap_or(&thread.id)
+            thread.id.get(..8).unwrap_or(&thread.id)
         );
         let trees = self.trees_folder().join(fmt::slug(&project.name));
-        thread.cwd = trees.join(&name).display().to_string();
+        let at = trees.join(&name);
+        if [&at, &beside(&at)].iter().any(|p| p.symlink_metadata().is_ok()) {
+            return fail(format!(
+                "There is something at {} already, and it was left alone",
+                at.display()
+            ));
+        }
+        thread.cwd = at.display().to_string();
         thread.branch = Some(format!("{}{name}", self.writer().prefix()));
         if let Seat::Pull { branch, link, .. } = seat {
             (thread.branch, thread.pull_request) = (Some(branch.clone()), Some(link.clone()));
@@ -101,11 +127,21 @@ impl Hub {
             let project = self.world().project(&project)?.clone();
             self.give_worktree(thread, &project, start.base.as_deref(), start.repos.as_deref())?;
         }
-        self.prepared(thread)
+        self.world().keep(&thread.id, |r| r.unmade = false)?;
+        self.ready(&thread.id)
     }
 
-    /// Do what a project does in a new worktree.
-    pub fn prepared(&self, thread: &Thread) -> Result<(), Error> {
+    /// Do what a project does in a new worktree, until that worked once.
+    pub fn ready(&self, id: &str) -> Result<(), Error> {
+        let record = self.world().live(id)?.record.clone();
+        if !record.unready {
+            return Ok(());
+        }
+        self.prepared(&record.thread)?;
+        self.world().keep(id, |r| r.unready = false)
+    }
+
+    fn prepared(&self, thread: &Thread) -> Result<(), Error> {
         let (project, at) = (thread.project.clone().unwrap_or_default(), Path::new(&thread.cwd));
         let known = self.world().project(&project)?.clone();
         if known.setup.trim().is_empty() && !known.trusts() && known.shared.is_some_and(|s| !s.setup.is_empty()) {
@@ -123,7 +159,7 @@ impl Hub {
             return Ok(());
         }
         let done = self.run_for(Some(&project), at, &setup, &[]);
-        done.map_err(|e| Error(format!("The project's preparation failed:\n{}", e.0)))
+        done.map_err(|e| Error(format!("{FAILED}:\n{}", e.0)))
     }
 
     fn project_for(&self, start: &StartThread, seat: &Seat) -> Result<Option<Project>, Error> {
@@ -149,119 +185,114 @@ impl Hub {
         seat: Seat,
         change: impl FnOnce(&mut Record),
     ) -> Result<Reply, Error> {
+        self.launch_when(start, seat, false, change, |_| Ok(()))
+    }
+
+    /// The same, when `may` still allows it at the moment the thread is there.
+    pub fn launch_when(
+        self: &Arc<Self>,
+        start: StartThread,
+        seat: Seat,
+        alone: bool,
+        change: impl FnOnce(&mut Record),
+        may: impl FnOnce(&World) -> Result<(), Error>,
+    ) -> Result<Reply, Error> {
         if start.text.trim().is_empty() && start.files.is_empty() {
             return fail("Write a message first");
         }
+        super::shelf::named(start.group.as_deref())?;
         let project = self.project_for(&start, &seat)?;
         let mut thread = begun(&start)?;
         let repo = self.seat(&mut thread, project.as_ref(), &seat)?;
         let id = thread.id.clone();
-        let mut record = Record {
-            terminal: format!("ui-{id}"),
-            repo: repo.clone(),
-            mode: start.mode.clone(),
-            thread,
-            ..Record::default()
-        };
+        let mut record = fresh(thread, repo.clone(), start.mode.clone());
         change(&mut record);
         let mut world = self.world();
-        world.db.save(&record, &[])?;
+        may(&world)?;
+        let shares = |l: &Live| l.record.thread.worktree && l.record.thread.cwd == record.thread.cwd;
+        if record.thread.worktree && world.threads.values().any(shares) {
+            return fail("Another thread took that folder just now. Try again");
+        }
         let live = Live {
             record,
             ..Live::default()
         };
         world.threads.insert(id.clone(), live);
-        let thread = world.edit(&id, &|e| self.emit(e), |_| {})?;
-        drop(world);
-        if start.group.is_some() {
-            self.group_up(std::slice::from_ref(&id), start.group.as_deref())?;
-        }
         let first = Held {
             text: start.text.clone(),
             files: start.files.clone(),
+            once: world.live(&id)?.record.took.first().cloned(),
+            alone,
+            ..Held::default()
         };
-        self.begin(&id, &first)?;
+        let begun = match world.begin(&id, &first, None, &|e| self.emit(e)) {
+            Ok(begun) => begun,
+            Err(e) => {
+                world.threads.remove(&id);
+                return Err(e);
+            }
+        };
+        let thread = world.thread(&id)?.clone();
+        drop(world);
+        let group = start.group.clone();
         if !matches!(seat, Seat::Pull { .. }) {
             self.name_later(&id, &thread.title, &first.text);
         }
-        let (hub, made) = (Arc::clone(self), thread.clone());
-        std::thread::spawn(move || {
-            let ready = repo.map_or(Ok(()), |repo| hub.prepare(&made, &repo, &seat, &start));
-            if let Err(e) = ready.and_then(|()| hub.deliver(&id, &first)) {
-                hub.failed(&id, &e);
-            }
+        let made = thread.clone();
+        self.set_off(&id, begun, first, move |hub| {
+            repo.map_or(Ok(()), |repo| hub.prepare(&made, &repo, &seat, &start))
         });
+        if group.is_some() {
+            self.group_up(std::slice::from_ref(&id), group.as_deref())?;
+        }
         Ok(Reply::Thread {
             thread: Box::new(thread),
         })
     }
 
-    fn begin(&self, id: &str, prompt: &Held) -> Result<(), Error> {
-        let mut world = self.world();
-        if let Some(moved) = &world.thread(id)?.moved {
-            return fail(format!("This thread goes on on {}", moved.name));
-        }
-        let emit = |e| self.emit(e);
-        let said = Body::User {
-            text: prompt.text.clone(),
-            files: prompt.files.clone(),
-        };
-        let item = world.say(id, &emit, said)?;
-        let fold = world.fold(id)?;
-        fold.said = Some(item);
-        (fold.sent, fold.turn_at) = (Some(prompt.text.clone()), Some(now()));
-        world.live(id)?.halted = false;
-        world.edit(id, &emit, |r| {
-            r.thread.status = Status::Starting;
-            (r.thread.updated, r.thread.working_since) = (now(), Some(now()));
-            (r.thread.settled, r.thread.unread, r.thread.error) = (false, false, None);
-            (r.thread.snoozed, r.thread.archived, r.thread.next) = (None, false, None);
-            (r.thread.limit, r.resumed, r.quiet) = (None, 0, false);
-            r.going = None;
-        })?;
-        Ok(())
-    }
-
-    /// Send a prompt, or hold it until the running turn ends.
-    pub fn send(self: &Arc<Self>, id: &str, text: &str, files: Vec<String>) -> Result<(), Error> {
-        if text.trim().is_empty() && files.is_empty() {
-            return fail("Write a message first");
-        }
-        let prompt = Held {
-            text: text.to_owned(),
-            files,
-        };
-        let world = self.world();
-        if world.thread(id)?.status.busy() {
-            drop(world);
-            return self.hold(id, prompt);
-        }
-        drop(world);
-        self.begin(id, &prompt)?;
-        let (hub, id) = (Arc::clone(self), id.to_owned());
-        std::thread::spawn(move || {
-            if let Err(e) = hub.deliver(&id, &prompt) {
-                hub.failed(&id, &e);
-            }
-        });
-        Ok(())
-    }
-
     fn mark(&self, id: &str) {
         let said = self.world().fold(id).ok().and_then(|f| f.said);
-        if let Some(item) = said {
-            self.each_mark(id, |m, _| m.keep(item)).ok();
-        }
+        let Some(item) = said else { return };
+        let keep = |m: &crate::marks::Marks<'_>, name: Option<&str>| {
+            let done = m.keep(item);
+            if let Err(e) = &done {
+                let what = format!(
+                    "No copy of the files in {} was kept: {}",
+                    name.unwrap_or("a project"),
+                    e.0
+                );
+                self.health.journal.write(crate::health::Level::Bad, &what);
+            }
+            done
+        };
+        let _still = crate::files::still();
+        self.each_mark(id, keep).ok();
     }
 
-    fn deliver(self: &Arc<Self>, id: &str, prompt: &Held) -> Result<(), Error> {
+    fn stands(&self, id: &str) -> Result<(), Error> {
         let folder = self.folder(id)?;
-        if !folder.is_dir() && !self.bring_back(id) {
-            let at = folder.display();
-            return fail(format!(
-                "The folder {at} is gone. Bring it back, or move the thread to a project or a new folder from its menu"
-            ));
+        if self.world().live(id)?.record.unmade {
+            let there = folder.symlink_metadata().is_ok();
+            if there || !self.bring_back(id) {
+                return fail("The worktree of this thread was not made. Send this message in a new thread");
+            }
+            self.world().keep(id, |r| r.unmade = false)?;
         }
+        if folder.is_dir() || self.bring_back(id) {
+            return Ok(());
+        }
+        let at = folder.display();
+        fail(format!(
+            "The folder {at} is gone. Bring it back, or move the thread to a project or a new folder from its menu"
+        ))
+    }
+
+    pub(super) fn deliver(self: &Arc<Self>, id: &str, begun: Begun, prompt: &Held) -> Result<(), Error> {
+        let (turn, item) = (begun.turn, begun.item);
+        self.may_begin(id, turn)?;
+        self.stands(id)?;
+        self.ready(id)?;
+        self.current(id, turn)?;
         self.mark(id);
         let shed = self.shed();
         let late = self.is_late(id);
@@ -269,7 +300,8 @@ impl Hub {
             if let Some(session) = shed.get(&name)?.session {
                 self.keep_mode(id, &name, &session)?;
             }
-            return self.give(id, &name, prompt, None);
+            self.current(id, turn)?;
+            return self.give(id, &name, (prompt, item), None);
         }
         let record = self.world().live(id)?.record.clone();
         let (thread, name) = (record.thread.clone(), record.terminal.clone());
@@ -298,23 +330,37 @@ impl Hub {
         };
         self.without_skills(&mut run, record.thread.project.as_deref())?;
         let beside = record.thread.session.is_none().then(|| self.told_beside(id)).flatten();
+        self.current(id, turn)?;
         let (session, carry) = self.seated(record, &run)?;
         let carry = [carry, beside]
             .into_iter()
             .flatten()
             .reduce(|a, b| format!("{b}\n\n{a}"));
         self.keep_mode(id, &name, &session)?;
-        self.give(id, &name, prompt, carry)?;
+        if let Err(stopped) = self.current(id, turn) {
+            shed.close(&name).ok();
+            return Err(stopped);
+        }
+        self.give(id, &name, (prompt, item), carry)?;
         self.edit(id, |r| (r.carry, r.tip) = (None, None)).map(drop)
     }
 
-    fn give(&self, id: &str, name: &str, prompt: &Held, carry: Option<String>) -> Result<(), Error> {
+    fn give(&self, id: &str, name: &str, (prompt, item): (&Held, u64), carry: Option<String>) -> Result<(), Error> {
         let mut whole = self.brief(prompt)?;
         for carry in [self.views_said(id), carry].into_iter().flatten() {
             whole.text = format!("{carry}\n\n{}", whole.text);
         }
-        self.world().fold(id)?.sent = Some(whole.text.clone());
-        self.hand_over(name, &whole, false)
+        {
+            let mut world = self.world();
+            world.fold(id)?.sent = Some(whole.text.clone());
+            world.keep(id, |r| {
+                if let Some(out) = r.out.as_mut().filter(|o| o.item == item) {
+                    out.text = Some(whole.text.clone());
+                }
+            })?;
+        }
+        self.hand_over(name, &whole, None)?;
+        self.arrived(id, item)
     }
 
     pub(super) fn keep_mode(&self, id: &str, name: &str, session: &AcpSession) -> Result<(), Error> {

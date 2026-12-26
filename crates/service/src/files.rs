@@ -1,6 +1,7 @@
-use std::io::Read as _;
+use std::io::{Read as _, Write as _};
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use shed_ui_core::{Entry, pack};
 
@@ -8,6 +9,13 @@ use crate::{Error, fail};
 
 const READ_LIMIT: u64 = 1 << 20;
 const RAW_LIMIT: u64 = 100 << 20;
+
+static SAVING: Mutex<()> = Mutex::new(());
+
+/// Hold off every edit from the apps until this is dropped.
+pub fn still() -> MutexGuard<'static, ()> {
+    SAVING.lock().unwrap_or_else(PoisonError::into_inner)
+}
 
 fn inside(root: &Path, path: &str) -> Result<PathBuf, Error> {
     let given = Path::new(path);
@@ -114,16 +122,30 @@ pub fn raw(root: &Path, path: &str) -> Result<Vec<u8>, Error> {
 
 /// Replace a text file, unless it changed since it was read.
 pub fn save(root: &Path, path: &str, was: &str, text: &str) -> Result<(), Error> {
-    if read(root, path)? != was {
-        return fail("This file changed on disk since you opened it");
-    }
     let at = inside(root, path)?;
-    let mode = std::fs::metadata(&at)?.permissions();
-    let name = at.file_name().unwrap_or_default().to_string_lossy();
-    let part = at.with_file_name(format!(".{name}.shed-ui"));
-    std::fs::write(&part, text)?;
-    std::fs::set_permissions(&part, mode)?;
-    Ok(std::fs::rename(part, at)?)
+    let part = at.with_file_name(format!(".shed-ui-{}", crate::auth::new_id()?));
+    let _one = still();
+    let stale = || fail("This file changed on disk since you opened it");
+    if read(root, path)? != was {
+        return stale();
+    }
+    let file = std::fs::OpenOptions::new().write(true).create_new(true).open(&part)?;
+    let done = fill(file, &part, &at, text).and_then(|()| {
+        if read(root, path)? != was {
+            return stale();
+        }
+        Ok(std::fs::rename(&part, &at)?)
+    });
+    if done.is_err() {
+        std::fs::remove_file(&part).ok();
+    }
+    done
+}
+
+fn fill(mut file: std::fs::File, part: &Path, at: &Path, text: &str) -> Result<(), Error> {
+    file.write_all(text.as_bytes())?;
+    file.sync_all()?;
+    Ok(std::fs::set_permissions(part, std::fs::metadata(at)?.permissions())?)
 }
 
 /// The files whose path holds every letter group of `query`, names that start with it first.
@@ -168,6 +190,29 @@ mod tests {
             assert!(read(&root, bad).is_err(), "{bad}");
         }
         assert_eq!(list(&root, "").unwrap()[0].name, "src");
+    }
+
+    #[test]
+    fn of_two_saves_of_the_same_text_one_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let at = |name: &str| dir.path().join(name);
+        std::fs::write(at("a.txt"), "A").unwrap();
+        std::fs::write(at(".a.txt.shed-ui"), "mine").unwrap();
+        let ready = std::sync::Barrier::new(8);
+        let saved: Vec<String> = std::thread::scope(|scope| {
+            let one = |n: usize| {
+                let (text, ready, root) = (format!("text {n}"), &ready, dir.path());
+                scope.spawn(move || {
+                    ready.wait();
+                    save(root, "a.txt", "A", &text).is_ok().then_some(text)
+                })
+            };
+            let all: Vec<_> = (0..8).map(one).collect();
+            all.into_iter().filter_map(|t| t.join().unwrap()).collect()
+        });
+        assert_eq!(saved, [std::fs::read_to_string(at("a.txt")).unwrap()]);
+        assert_eq!(std::fs::read_to_string(at(".a.txt.shed-ui")).unwrap(), "mine");
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 2);
     }
 
     #[test]

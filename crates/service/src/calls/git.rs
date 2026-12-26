@@ -1,6 +1,8 @@
+use std::sync::{Arc, PoisonError};
+
 use shed_client::Calls as _;
 use shed_ui_core::place::parted;
-use shed_ui_core::{Body, Event, GitCall, Reply};
+use shed_ui_core::{Body, Event, GitCall, Linked, Reply, Tie};
 
 use super::branch::told;
 use crate::hub::Hub;
@@ -46,6 +48,7 @@ impl Hub {
             GitCall::Draft { thread } => self.draft(&thread),
             GitCall::Commit { thread, message } => {
                 let (all, at) = (self.checkouts(&thread)?, self.checkout(&thread)?);
+                let _still = crate::files::still();
                 git::commit(&at.path, &message, &inner(&all, &at))?;
                 self.git(&thread)
             }
@@ -74,9 +77,31 @@ impl Hub {
     pub fn open_pull(&self, thread: &str, title: &str, body: &str) -> Result<String, Error> {
         let at = self.checkout(thread)?;
         let link = self.propose(&at.path, title, body)?;
+        let pull = |link: &String, title: &str| Linked {
+            link: link.clone(),
+            place: self.place_of(link),
+            kind: Tie::Pull,
+            title: title.to_owned(),
+            state: Some("open".into()),
+        };
+        let was = self.world().thread(parted(thread).0)?.pull_request.clone();
+        let own = at.kind == Kind::Own || was.is_none();
+        let other = if own {
+            was.filter(|w| *w != link)
+        } else {
+            Some(link.clone())
+        };
+        let other = other.map(|other| pull(&other, if own { "Pull request" } else { title }));
         self.edit(parted(thread).0, |r| {
-            if at.kind == Kind::Own || r.thread.pull_request.is_none() {
+            if let Some(other) = other
+                && !r.thread.linked.iter().any(|l| l.link == other.link)
+                && (!own || r.thread.pull_state.as_deref() == Some("open"))
+            {
+                r.thread.linked.push(other);
+            }
+            if own {
                 r.thread.pull_request = Some(link.clone());
+                r.thread.pull_state = Some("open".into());
             }
             r.pulls.insert(at.name.unwrap_or_default(), link.clone());
         })?;
@@ -90,20 +115,43 @@ impl Hub {
     }
 
     fn rewind(&self, id: &str, item: u64, forget: bool) -> Result<Reply, Error> {
+        self.at_rest(id)?;
+        let launching = Arc::clone(&self.world().live(id)?.launching);
+        let _alone = launching.lock().unwrap_or_else(PoisonError::into_inner);
+        self.at_rest(id)?;
+        if let Some(folder) = self.out_of_reach(id)? {
+            return fail(format!(
+                "{folder} cannot be reached, so nothing went back. Bring it back, or take it out of the project"
+            ));
+        }
+        let rest = || if forget { self.forget(id, item) } else { Ok(()) };
+        let left = if forget && self.checkouts(id)?.is_empty() {
+            rest()?;
+            Vec::new()
+        } else {
+            self.go_back(id, item, rest)?
+        };
+        let mut notes = Vec::new();
+        if !forget {
+            notes.push("The files went back to before a message. The agent still remembers what it did since.".into());
+        }
+        if !left.is_empty() {
+            let left = left.join(", ");
+            notes.push(format!(
+                "{left}: left as it is, since no copy of its files from then was kept"
+            ));
+        }
+        for text in notes {
+            self.world().say(id, &|e| self.emit(e), Body::Note { text })?;
+        }
+        self.git(id)
+    }
+
+    fn at_rest(&self, id: &str) -> Result<(), Error> {
         if self.world().thread(id)?.status.busy() {
             return fail("Stop the agent first");
         }
-        if !forget || !self.checkouts(id)?.is_empty() {
-            self.each_mark(id, |m, _| m.rewind(item))?;
-        }
-        if forget {
-            self.forget(id, item)?;
-            return self.git(id);
-        }
-        let text = "The files went back to before a message. The agent still remembers what it did since.";
-        self.world()
-            .say(id, &|e| self.emit(e), Body::Note { text: text.into() })?;
-        self.git(id)
+        Ok(())
     }
 
     fn forget(&self, id: &str, item: u64) -> Result<(), Error> {
@@ -111,17 +159,21 @@ impl Hub {
             self.shed().close(&name)?;
         }
         let mut world = self.world();
-        let fold = world.fold(id)?;
-        fold.items.retain(|i| i.id < item);
-        let left = std::mem::take(&mut fold.items);
+        if world.thread(id)?.status.busy() {
+            return fail("A message started the agent again, so nothing went back");
+        }
+        let mut left = world.fold(id)?.items.clone();
+        left.retain(|i| i.id < item);
         let carry = told(&left);
-        world.db.cut(id, item)?;
-        let old = world.live(id)?.record.thread.session.take();
+        world.catch_up()?;
+        let mut record = world.live(id)?.record.clone();
+        let old = record.thread.session.take();
+        (record.approval, record.carry, record.transcript, record.tip) = (None, carry, None, None);
+        (record.thread.used, record.thread.window) = (0, 0);
         world.hide(old)?;
+        world.db.cut(&record, item, u64::MAX)?;
         let live = world.live(id)?;
-        (live.fold, live.record.approval) = (None, None);
-        (live.record.carry, live.record.transcript, live.record.tip) = (carry, None, None);
-        world.edit(id, &|e| self.emit(e), |r| (r.thread.used, r.thread.window) = (0, 0))?;
+        (live.fold, live.record) = (None, record);
         self.emit(Event::Resync);
         Ok(())
     }

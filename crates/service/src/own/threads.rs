@@ -328,7 +328,7 @@ impl Hub {
     pub fn working(&self, id: &str) -> Result<bool, Error> {
         let mut world = self.world();
         let live = world.live(id)?;
-        let waits = !live.halted && !live.record.held.is_empty();
+        let waits = live.record.due && !live.record.held.is_empty();
         Ok(live.record.thread.status.busy() || waits)
     }
 

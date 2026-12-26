@@ -4,6 +4,20 @@ use shed_ui_core::{Block, FilesCall, ProjectCall, Reply, Status, TerminalCall};
 use std::path::Path;
 
 #[test]
+fn a_file_of_a_project_is_saved_before_it_has_a_thread() {
+    let rig = rig();
+    let project = rig.project(true);
+    rig.call(FilesCall::Save {
+        thread: project.id,
+        path: "a.txt".into(),
+        was: "one\n".into(),
+        text: "two\n".into(),
+    });
+    let saved = std::fs::read_to_string(Path::new(&project.path).join("a.txt"));
+    assert_eq!(saved.unwrap(), "two\n");
+}
+
+#[test]
 fn a_project_prepares_its_worktrees_offers_scripts_and_a_file_is_only_saved_over_what_was_read() {
     let rig = rig();
     let project = rig.project(true);

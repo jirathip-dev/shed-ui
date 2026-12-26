@@ -65,6 +65,8 @@ Choose Continue on another computer from a thread's menu or the command palette,
 
 The thread here is only for reading afterwards, with a button that opens it there. More, Go on here takes that back, without what was done there. A long conversation arrives with its latest messages.
 
+When the connection breaks during a move, shed-ui asks the other computer once a minute whether the thread arrived, and the thread here stays for reading only until then. If it did not arrive, it goes on here and says so. An older shed-ui there cannot answer that: look there yourself, and choose Go on here if the thread did not arrive. Going on here while nobody knows can leave you with both.
+
 Over a link without full access the thread arrives as one that asks first. Its agent cannot use your other threads there, make tasks or workflows, or use the links of that computer. Its menu has Make it a normal thread, under Continue on another computer.
 
 ## Web hooks while this computer is off

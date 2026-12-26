@@ -84,6 +84,8 @@ Only inside a step or `onEnd`: `w.store.get(key)` and `w.store.set(key, value)` 
 
 `w.agent` takes `brief` and, if you like, `project` (a name, id or folder; none gives a new folder), `title`, `agent`, `model`, `access` (`"ask"` or `"full"`), `worktree`, `base`, `timeout`, and `thread` to go on in a thread from before. With `returns`, a JSON schema, the agent has to hand in a fitting result, which is `value`. It is reminded three times when it does not. With `quiet: "20 minutes"` a reminder waits until the thread was idle that long, for work it handed on.
 
+When that thread is busy, the brief waits in its queue. “Send now” puts it first there. It never joins the running turn: it starts a turn of its own when that one ends, so the step gets its own answer.
+
 `w.ask` takes `title`, `detail` in Markdown, `choices` (texts, or `{ value, description, requireReason }`; none for any text), `links` (`{ label, url }`) and `timeout`.
 
 Several steps can run beside each other with `Promise.all`.

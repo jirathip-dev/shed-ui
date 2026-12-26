@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use crate::rig::{Rig, rig, texts, until};
+use crate::rig::{Rig, allow, plain, rig, texts, until};
 use shed_client::proto::Method;
 use shed_ui_core::call::{Picked, StartThread};
 use shed_ui_core::{ProjectCall, Reply, Status, Thread, ThreadCall};
@@ -37,6 +37,13 @@ fn relocate(rig: &Rig, id: &str, project: Option<&String>) -> Result<Reply, shed
 fn runs(rig: &Rig) -> Vec<serde_json::Value> {
     let seen = rig.shed.seen().into_iter().filter(|(m, _)| *m == Method::Run);
     seen.map(|(_, p)| p).collect()
+}
+
+fn told(rig: &Rig, id: &str) -> Vec<String> {
+    let name = format!("ui-{id}");
+    let seen = rig.shed.seen().into_iter();
+    let own = seen.filter(|(m, p)| *m == Method::Send && p["name"] == name.as_str());
+    own.map(|(_, p)| plain(p["text"].as_str().unwrap())).collect()
 }
 
 #[test]
@@ -143,6 +150,49 @@ fn one_prompt_starts_a_worktree_for_each_model() {
     assert_eq!(models, [None, Some("m1"), Some("m2")]);
     let places: std::collections::BTreeSet<&String> = threads.iter().map(|t| &t.cwd).collect();
     assert!(places.len() == 3 && threads.iter().all(|t| t.worktree));
+}
+
+#[test]
+fn a_repeated_start_with_several_models_makes_only_what_is_missing() {
+    let rig = rig();
+    let project = rig.project(true);
+    let picked = |model: &str| Picked {
+        agent: "claude-acp".into(),
+        model: Some(model.into()),
+    };
+    let several = || -> shed_ui_core::Command {
+        ThreadCall::Start(StartThread {
+            also: vec![picked("m1"), picked("m2")],
+            ..start(Some(project.id.clone()))
+        })
+        .into()
+    };
+    let disk = rig.refuse("INSERT ON threads WHEN (SELECT count(*) FROM threads WHERE id != NEW.id) = 1");
+    assert!(rig.hub.call_once(several(), "phone", "1").is_err());
+    allow(&disk);
+    let first = rig.hub.snapshot().threads;
+    assert_eq!(first.len(), 1);
+    rig.hub.call_once(several(), "phone", "1").unwrap();
+    rig.hub.world().db.remove("heard once").unwrap();
+    rig.hub.call_once(several(), "phone", "1").unwrap();
+    let again = rig.hub.snapshot().threads;
+    let models: std::collections::BTreeSet<Option<&str>> = again.iter().map(|t| t.model.as_deref()).collect();
+    assert_eq!((again.len(), models.len()), (3, 3));
+    assert!(again.iter().any(|t| t.id == first[0].id));
+    until("a prompt for each", || {
+        let all = rig.hub.snapshot().threads;
+        let broke = all.iter().find_map(|t| t.error.as_ref());
+        assert_eq!(broke, None);
+        (rig.prompts().len() == 3).then_some(())
+    });
+    for thread in &again {
+        rig.call(ThreadCall::Open {
+            thread: thread.id.clone(),
+        });
+        rig.finish(&thread.id, "Compare two libraries", "Done");
+        assert_eq!(told(&rig, &thread.id), ["Compare two libraries"]);
+    }
+    assert_eq!(rig.prompts().len(), 3);
 }
 
 #[test]

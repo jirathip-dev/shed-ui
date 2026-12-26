@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use shed_ui_core::{Action, Block, Glyph, Outcome, Page, Row, Tone};
+use shed_ui_core::{Action, Block, Glyph, Moved, Outcome, Page, Row, Tone};
 
 use super::{Args, Doors, done, empty, go, link_form, section, sure, unknown};
 use crate::far::{Computer, Trip, Went};
@@ -13,6 +13,26 @@ pub(super) const ENTRY: Doors = Doors {
     shows: &[("move", |hub, rest| hub.going_page(rest))],
     acts: &[("move", Hub::going_act)],
 };
+
+fn away(id: &str, moved: &Moved) -> Row {
+    let (title, about, back) = if moved.place.starts_with("computer/") {
+        (
+            format!("On its way to {}", moved.name),
+            "That computer did not say that the thread arrived. Look there before you go on here",
+            "Go on here now? The thread may have arrived there, and then both go on.",
+        )
+    } else {
+        (
+            format!("Goes on on {}", moved.name),
+            "The thread here is only for reading now",
+            "Go on here again? What was done on the other computer does not come back.",
+        )
+    };
+    Row::new(Glyph::Machine, title)
+        .about(about)
+        .to(moved.place.clone())
+        .act(sure("Go on here", "move.back", back).arg("thread", id))
+}
 
 impl Hub {
     /// The computers a thread can move to.
@@ -40,12 +60,7 @@ impl Hub {
             blocks.push(row.into());
         }
         if let Some(moved) = &thread.moved {
-            let back = "Go on here again? What was done on the other computer does not come back.";
-            let row = Row::new(Glyph::Machine, format!("Goes on on {}", moved.name))
-                .about("The thread here is only for reading now")
-                .to(moved.place.clone())
-                .act(sure("Go on here", "move.back", back).arg("thread", id));
-            blocks.push(row.into());
+            blocks.push(away(id, moved).into());
         } else {
             let row = |c: &Computer| {
                 let row = Row::new(Glyph::Machine, &c.name).about(&c.url);
@@ -111,7 +126,13 @@ impl Hub {
                 Ok(done("It stays here"))
             }
             "back" => {
-                self.edit(id, |r| (r.thread.moved, r.thread.settled) = (None, false))?;
+                self.edit(id, |r| {
+                    (r.thread.moved, r.thread.settled) = (None, false);
+                    let next = r.way.take().and_then(|w| w.next);
+                    r.stay_with(next);
+                })?;
+                let waits = self.world().live(id)?.waits(id);
+                self.emit(waits);
                 Ok(Outcome {
                     thread: Some(id.to_owned()),
                     ..Outcome::default()
@@ -134,6 +155,7 @@ impl Hub {
                     ..go(moved.place)
                 });
             }
+            Went::Unsure(why) => return Ok(done(why)),
             Went::Missing(address) => address,
         };
         if computer.level < Level::Full {

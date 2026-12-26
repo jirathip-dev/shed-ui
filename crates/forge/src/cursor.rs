@@ -243,7 +243,7 @@ impl Forge for Cursor {
         let edit = |ask: Value| self.put(Method::PATCH, number, "", &ask);
         match step {
             Move::Comment(said) => self.put(Method::POST, number, "/comments", &json!({"body": said})),
-            Move::Review { how, text, notes } => self.review(number, (how, text), notes),
+            Move::Review { how, text, notes, .. } => self.review(number, (how, text), notes),
             Move::Merge(merge) => self.merge(number, merge),
             Move::Edit(words) => edit(words.under("title", "body")),
             Move::Ready => edit(json!({"draft": false})),

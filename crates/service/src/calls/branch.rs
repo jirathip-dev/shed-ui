@@ -190,7 +190,12 @@ impl Hub {
         })
     }
 
-    pub(super) fn aside(self: &Arc<Self>, parent: &str, start: StartThread) -> Result<Reply, Error> {
+    pub(super) fn aside(
+        self: &Arc<Self>,
+        parent: &str,
+        start: StartThread,
+        once: Option<String>,
+    ) -> Result<Reply, Error> {
         let mut world = self.world();
         let of = world.thread(parent)?.clone();
         let items = &world.fold(parent)?.items;
@@ -210,6 +215,7 @@ impl Hub {
         };
         self.launch_with(start, Seat::Beside(parent.to_owned()), |record| {
             (record.thread.parent, record.carry, record.tip) = (Some(parent.to_owned()), carry, tip);
+            record.took.extend(once);
         })
     }
 
@@ -217,7 +223,7 @@ impl Hub {
         self.rest(id)?;
         let mut world = self.world();
         let emit = |e| self.emit(e);
-        let old = world.live(id)?.record.thread.session.take();
+        let old = world.live(id)?.record.thread.session.clone();
         world.hide(old)?;
         world.say(
             id,
@@ -227,7 +233,7 @@ impl Hub {
             },
         )?;
         let thread = world.edit(id, &emit, |r| {
-            (r.carry, r.tip) = (None, None);
+            (r.carry, r.tip, r.thread.session) = (None, None, None);
             (r.thread.used, r.thread.window) = (0, 0);
         })?;
         Ok(Reply::Thread {
@@ -246,13 +252,13 @@ impl Hub {
         let mut world = self.world();
         let emit = |e| self.emit(e);
         let carry = told(&world.fold(id)?.items);
-        let old = world.live(id)?.record.thread.session.take();
+        let old = world.live(id)?.record.thread.session.clone();
         world.hide(old)?;
         world.live(id)?.forget_offers();
         let text = format!("Now with {}", fmt::agent_name(&agent));
         world.say(id, &emit, Body::Note { text })?;
         let thread = world.edit(id, &emit, |r| {
-            (r.carry, r.tip, r.mode) = (carry, None, None);
+            (r.carry, r.tip, r.mode, r.thread.session) = (carry, None, None, None);
             (r.thread.agent, r.thread.model, r.thread.effort) = (agent, model, None);
             (r.thread.used, r.thread.window) = (0, 0);
             (r.thread.limit, r.thread.error) = (None, None);

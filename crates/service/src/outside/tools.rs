@@ -226,6 +226,7 @@ fn list(hub: &Arc<Hub>, _: &Outsider, given: &Value) -> Result<Said, Error> {
         && let Some(data) = data.as_object_mut()
     {
         data.insert("room".into(), json!(hub.room()));
+        data.insert("repeats".into(), json!(true));
     }
     Ok(Said { text: out, data })
 }
@@ -264,7 +265,24 @@ fn detailed(start: &mut StartThread, who: &Outsider, given: &Value) -> Result<()
     Ok(())
 }
 
+fn begun(thread: &Thread) -> Said {
+    short(&format!("Started as thread {}", thread.id), thread)
+}
+
 fn start(hub: &Arc<Hub>, who: &Outsider, given: &Value) -> Result<Said, Error> {
+    let once = Some(text(given, "once")).filter(|once| !once.is_empty());
+    let Some((from, once)) = who.computer.as_ref().zip(once) else {
+        return start_as(hub, who, given, None);
+    };
+    let name = format!("start {from} {}", once.chars().take(200).collect::<String>());
+    let _alone = hub.doing.alone(&name);
+    if let Some(thread) = hub.started(&name)? {
+        return Ok(begun(&thread));
+    }
+    start_as(hub, who, given, Some(name))
+}
+
+fn start_as(hub: &Arc<Hub>, who: &Outsider, given: &Value, name: Option<String>) -> Result<Said, Error> {
     let (named, part) = parted(text(given, "project"));
     let wanted = match named {
         "" => None,
@@ -303,9 +321,10 @@ fn start(hub: &Arc<Hub>, who: &Outsider, given: &Value) -> Result<Said, Error> {
             record.thread.title = title;
         }
         record.by = by;
+        record.took.extend(name);
     };
     match hub.launch_with(start, Seat::New, named)? {
-        Reply::Thread { thread } => Ok(short(&format!("Started as thread {}", thread.id), &thread)),
+        Reply::Thread { thread } => Ok(begun(&thread)),
         _ => fail("The thread did not start"),
     }
 }

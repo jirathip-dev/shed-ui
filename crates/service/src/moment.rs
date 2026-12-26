@@ -5,14 +5,16 @@ use shed_ui_core::FOREVER;
 use crate::Error;
 
 const DAYS: [(&str, Weekday); 7] = [
-    ("mon", Weekday::Monday),
-    ("tue", Weekday::Tuesday),
-    ("wed", Weekday::Wednesday),
-    ("thu", Weekday::Thursday),
-    ("fri", Weekday::Friday),
-    ("sat", Weekday::Saturday),
-    ("sun", Weekday::Sunday),
+    ("monday", Weekday::Monday),
+    ("tuesday", Weekday::Tuesday),
+    ("wednesday", Weekday::Wednesday),
+    ("thursday", Weekday::Thursday),
+    ("friday", Weekday::Friday),
+    ("saturday", Weekday::Saturday),
+    ("sunday", Weekday::Sunday),
 ];
+
+const SHORT: [(&str, &str); 3] = [("tues", "tuesday"), ("thur", "thursday"), ("thurs", "thursday")];
 
 fn length(said: &str) -> Option<Span> {
     let said = said.strip_prefix("in ").unwrap_or(said).trim();
@@ -51,7 +53,7 @@ fn day(said: &str, today: Date) -> Option<Date> {
     }
     let named = DAYS
         .iter()
-        .find(|(short, _)| said.starts_with(short) && said.ends_with(|c: char| c.is_alphabetic()));
+        .find(|(whole, _)| *whole == said || whole.get(..3) == Some(said) || SHORT.contains(&(said, *whole)));
     match named {
         Some((_, weekday)) => today.nth_weekday(1, *weekday).ok(),
         None => said.parse().ok(),
@@ -101,6 +103,7 @@ mod tests {
             ("2 weeks", "2030-01-16T10:00:00[UTC]"),
             ("Tomorrow 9:30", "2030-01-03T09:30:00[UTC]"),
             ("tomorrow at 9pm", "2030-01-03T21:00:00[UTC]"),
+            ("Thurs 9:00", "2030-01-03T09:00:00[UTC]"),
             ("friday", "2030-01-04T09:00:00[UTC]"),
             ("Wednesday 12 am", "2030-01-09T00:00:00[UTC]"),
             ("9:00", "2030-01-03T09:00:00[UTC]"),
@@ -128,6 +131,10 @@ mod tests {
             "13pm",
             "25:00",
             "friday noonish",
+            "money",
+            "sundayish",
+            "mo",
+            "monda",
         ] {
             assert!(read(said, &now).is_err(), "{said}");
         }

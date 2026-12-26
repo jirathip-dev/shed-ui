@@ -27,7 +27,7 @@ impl World {
             }
         }
         let record = self.live(&board.thread)?.record.clone();
-        self.db.save(&record, &changed)?;
+        self.store(&board.thread, record, &changed)?;
         for item in changed {
             emit(Event::Item {
                 thread: board.thread.clone(),

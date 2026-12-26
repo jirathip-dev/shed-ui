@@ -1,3 +1,4 @@
+mod after;
 mod arrive;
 mod begin;
 mod held;
@@ -15,7 +16,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use shed_ui_core::Event;
 
-pub use arrive::{bring, given, take_file};
+pub use after::{Way, brought};
+pub use arrive::{LARGEST, bring, given, take_file};
 pub use room::{Weight, fleet};
 pub use send::{Trip, Went};
 pub use ssh::{shell, warm};

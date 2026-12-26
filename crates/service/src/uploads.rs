@@ -6,7 +6,7 @@ use shed_client::proto::{Input, Reported, SendParams, UploadParams, frame};
 use shed_ui_core::fmt::upload_name;
 
 use crate::db::Held;
-use crate::fold::STEER;
+use crate::fold::steer_name;
 use crate::hub::Hub;
 use crate::{Error, fail};
 
@@ -63,9 +63,9 @@ impl Hub {
         }
     }
 
-    pub fn hand_over(&self, terminal: &str, prompt: &Held, steer: bool) -> Result<(), Error> {
+    pub fn hand_over(&self, terminal: &str, prompt: &Held, steer: Option<u64>) -> Result<(), Error> {
         let shed = self.shed();
-        if prompt.files.is_empty() && !steer {
+        if prompt.files.is_empty() && steer.is_none() {
             return Ok(shed.prompt(terminal, &prompt.text)?);
         }
         let mut attachments = Vec::new();
@@ -85,7 +85,7 @@ impl Hub {
             }
             attachments.extend(handle);
         }
-        if !steer {
+        if steer.is_none() {
             let working = Reported {
                 state: "working".into(),
                 ..Reported::default()
@@ -96,8 +96,8 @@ impl Hub {
             name: terminal.to_owned(),
             text: frame(&Input::Prompt(prompt.text.clone())),
             attachments,
-            steer,
-            id: steer.then(|| STEER.to_owned()),
+            steer: steer.is_some(),
+            id: steer.map(steer_name),
             ..SendParams::default()
         })?)
     }

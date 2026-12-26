@@ -73,6 +73,12 @@ pub struct Mark {
     pub works: Option<String>,
     /// It gave its place in a pool back.
     pub left: bool,
+    /// How often a person had it start again.
+    #[serde(default)]
+    pub round: usize,
+    /// The run is over and its agent has still to be stopped.
+    #[serde(default)]
+    pub stops: bool,
 }
 
 impl Mark {
@@ -89,11 +95,18 @@ impl Mark {
             tries: 0,
             works: None,
             left: false,
+            round: 0,
+            stops: false,
         }
     }
 
     pub fn finish(&mut self, value: Value) {
         (self.done, self.value, self.error, self.due) = (true, value, None, None);
+    }
+
+    /// Whether something else than the code of its run brings it on.
+    pub fn waits(&self) -> bool {
+        !self.done && (self.kind != Kind::Step || self.due.is_some())
     }
 
     /// What it asks for under `key`, as text.
@@ -125,6 +138,8 @@ pub struct Flow {
     pub log: Vec<String>,
     /// Something is new since its code last ran.
     pub fresh: bool,
+    /// Its code runs, or did when the service stopped.
+    pub runs: bool,
     /// Its cleanup has still to run.
     pub cleans: bool,
 }
@@ -162,6 +177,7 @@ pub struct Brief {
     pub tags: Vec<String>,
     pub subject: Option<String>,
     pub cleans: bool,
+    pub stops: bool,
 }
 
 impl Brief {
@@ -178,6 +194,7 @@ impl Brief {
             tags: flow.tags.clone(),
             subject: flow.subject.clone(),
             cleans: flow.cleans,
+            stops: flow.marks.iter().any(|m| m.stops),
         }
     }
 }
@@ -254,8 +271,9 @@ impl Hub {
         all.insert(0, Brief::of(flow));
         let mut over = 0;
         let (stay, old): (Vec<Brief>, Vec<Brief>) = all.into_iter().partition(|b| {
-            over += usize::from(!b.state.live() && !b.cleans);
-            b.state.live() || b.cleans || over <= KEPT
+            let stays = b.state.live() || b.cleans || b.stops;
+            over += usize::from(!stays);
+            stays || over <= KEPT
         });
         for gone in old {
             world.db.remove(&place(&gone.id))?;

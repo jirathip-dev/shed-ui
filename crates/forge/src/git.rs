@@ -132,6 +132,32 @@ pub fn changed(dir: &Path) -> usize {
     out.split('\0').filter(|l| !l.is_empty() && !l.ends_with('/')).count()
 }
 
+/// How much only this folder has, also inside submodules, the checkouts in `known` left out.
+pub fn unkept(dir: &Path, known: &[PathBuf]) -> Result<usize, Error> {
+    let status = [
+        "status",
+        "--porcelain",
+        "-z",
+        "--no-renames",
+        "--untracked-files=all",
+        "--ignore-submodules=none",
+    ];
+    let count = |at: &Path| -> Result<usize, Error> {
+        let out = git(at, &status)?;
+        let elsewhere = |l: &str| l.ends_with('/') && l.get(3..).is_some_and(|p| known.contains(&at.join(p)));
+        Ok(out.split('\0').filter(|l| !l.is_empty() && !elsewhere(l)).count())
+    };
+    let mut files = count(dir)?;
+    if dir.join(".gitmodules").exists() {
+        for module in git(dir, &["submodule", "--quiet", "foreach", "--recursive", "pwd"])?.lines() {
+            let module = Path::new(module);
+            let only = git(module, &["rev-list", "-n1", "--all", "HEAD", "--not", "--remotes"])?;
+            files += count(module)? + usize::from(!only.trim().is_empty());
+        }
+    }
+    Ok(files)
+}
+
 /// Whether a folder is on a commit that no remote has.
 #[must_use]
 pub fn ahead(dir: &Path) -> bool {

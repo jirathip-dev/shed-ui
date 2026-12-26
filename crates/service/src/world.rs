@@ -1,0 +1,317 @@
+use std::collections::BTreeMap;
+use std::path::Path;
+
+use shed_client::proto::{EventKind, SteerOutcome};
+use shed_ui_core::{Body, Detail, Event, Item, Named, Project, Thread};
+
+use crate::db::Record;
+use crate::fold::{Change, Fold};
+use crate::hub::{Live, World};
+use crate::{Error, fail, now};
+
+impl World {
+    pub fn live(&mut self, id: &str) -> Result<&mut Live, Error> {
+        self.threads
+            .get_mut(id)
+            .ok_or_else(|| Error("That thread is gone".into()))
+    }
+
+    pub fn thread(&self, id: &str) -> Result<&Thread, Error> {
+        self.threads
+            .get(id)
+            .map(|l| &l.record.thread)
+            .ok_or_else(|| Error("That thread is gone".into()))
+    }
+
+    pub fn project(&self, id: &str) -> Result<&Project, Error> {
+        self.projects
+            .iter()
+            .find(|p| p.id == id)
+            .ok_or_else(|| Error("That project is gone".into()))
+    }
+
+    /// The values of a project as they were written down.
+    pub fn values_of(&self, project: Option<&str>) -> Result<BTreeMap<String, String>, Error> {
+        let Some(project) = project else {
+            return Ok(BTreeMap::new());
+        };
+        Ok(self.db.get(&format!("values/{project}"))?.unwrap_or_default())
+    }
+
+    /// Never offer a session as a thread of its own again.
+    pub fn hide(&self, session: Option<String>) -> Result<(), Error> {
+        let Some(session) = session else { return Ok(()) };
+        let mut hidden: Vec<String> = self.db.get("hidden")?.unwrap_or_default();
+        hidden.push(session);
+        self.db.set("hidden", &hidden)
+    }
+
+    /// The most specific project that holds `path`.
+    pub fn project_at(&self, path: &Path) -> Option<String> {
+        let holds = |p: &&Project| path.starts_with(&p.path);
+        self.projects
+            .iter()
+            .filter(holds)
+            .max_by_key(|p| p.path.len())
+            .map(|p| p.id.clone())
+    }
+
+    /// The thread's timeline, read from disk on first use.
+    pub fn fold(&mut self, id: &str) -> Result<&mut Fold, Error> {
+        if self.threads.get(id).is_some_and(|l| l.fold.is_none()) {
+            let mut items = self.db.items(id)?;
+            let live = self.live(id)?;
+            if items.is_empty()
+                && let Some(file) = &live.record.transcript
+            {
+                items = import(Path::new(file), live.record.thread.updated);
+            }
+            let mut fold = Fold::new(items, live.record.thread.working_since);
+            if let Some(out) = live.record.out.as_ref().filter(|o| o.handed) {
+                fold.awaits(out.text.clone(), out.item);
+            }
+            live.fold = Some(fold);
+        }
+        self.live(id)?
+            .fold
+            .as_mut()
+            .ok_or_else(|| Error("That thread is gone".into()))
+    }
+
+    pub fn detail(&mut self, id: &str) -> Result<Detail, Error> {
+        let items = self.fold(id)?.items.clone();
+        let live = self.live(id)?;
+        Ok(Detail {
+            thread: live.record.thread.clone(),
+            items,
+            approval: live.waiting(),
+            modes: live.modes.clone(),
+            mode: live.mode.clone(),
+            commands: live.offered(),
+            terminals: live.shells.clone(),
+            queued: live.record.queued(),
+            at: 0,
+        })
+    }
+
+    /// Change a thread, save it and tell every client.
+    pub fn edit(&mut self, id: &str, emit: &dyn Fn(Event), change: impl FnOnce(&mut Record)) -> Result<Thread, Error> {
+        self.keep(id, change)?;
+        let thread = self.thread(id)?.clone();
+        emit(Event::Thread {
+            thread: Box::new(thread.clone()),
+        });
+        Ok(thread)
+    }
+
+    /// Change a thread and save it, without a word to the clients.
+    pub fn keep(&mut self, id: &str, change: impl FnOnce(&mut Record)) -> Result<(), Error> {
+        let mut record = self.live(id)?.record.clone();
+        change(&mut record);
+        self.store(id, record, &[])
+    }
+
+    /// Save a thread as `record`, with the entries that changed. When the disk refuses, nothing changes here either.
+    pub fn store(&mut self, id: &str, record: Record, items: &[Item]) -> Result<(), Error> {
+        self.catch_up()?;
+        self.db.save(&record, items)?;
+        self.live(id)?.record = record;
+        Ok(())
+    }
+
+    /// Save what the disk refused before, so that nothing newer is ever saved without it.
+    pub fn catch_up(&mut self) -> Result<(), Error> {
+        self.flush().map_err(|(_, why)| why)
+    }
+
+    fn flush(&mut self) -> Result<(), (String, Error)> {
+        for (id, live) in self.threads.iter_mut().filter(|(_, l)| l.dirty) {
+            let saved = self.db.mend(&live.record, &live.unsaved, &live.gone);
+            saved.map_err(|why| (id.clone(), why))?;
+            (live.unsaved, live.gone, live.dirty) = (Vec::new(), Vec::new(), false);
+        }
+        Ok(())
+    }
+
+    /// Change a thread for something that happened already. What the disk refuses is saved later.
+    pub fn note(&mut self, id: &str, change: impl FnOnce(&mut Record)) -> Result<(), Error> {
+        let live = self.live(id)?;
+        change(&mut live.record);
+        live.dirty = true;
+        self.catch_up().ok();
+        Ok(())
+    }
+
+    /// Remember how far shed's events were taken.
+    pub fn save_seq(&mut self) -> Result<(), Error> {
+        self.catch_up()?;
+        self.db.set("seq", &self.seq)
+    }
+
+    /// Add an entry to a thread's timeline, save it and tell every client.
+    pub fn say(&mut self, id: &str, emit: &dyn Fn(Event), body: Body) -> Result<u64, Error> {
+        let Change::Item(item) = self.fold(id)?.add(now(), body) else {
+            return fail("no item");
+        };
+        let (at, record) = (item.id, self.live(id)?.record.clone());
+        if let Err(e) = self.store(id, record, std::slice::from_ref(&item)) {
+            self.fold(id)?.take_off(at);
+            return Err(e);
+        }
+        emit(Event::Item {
+            thread: id.to_owned(),
+            item,
+        });
+        Ok(at)
+    }
+
+    /// The modes each agent offered last.
+    pub fn known_modes(&self) -> Result<BTreeMap<String, Vec<Named>>, Error> {
+        Ok(self.db.get("modes")?.unwrap_or_default())
+    }
+
+    fn learn_modes(&mut self, id: &str, modes: &[Named]) -> bool {
+        let mut known = self.known_modes().unwrap_or_default();
+        if modes.is_empty() || known.get(id).is_some_and(|k| k == modes) {
+            return false;
+        }
+        for agent in self.agents.iter_mut().filter(|a| a.id == id) {
+            agent.modes = modes.to_vec();
+        }
+        known.insert(id.to_owned(), modes.to_vec());
+        self.db.set("modes", &known).is_ok()
+    }
+
+    /// Fold one shed event in. Returns whether the turn it ends lets a waiting prompt go.
+    pub fn take(&mut self, id: &str, seq: u64, kind: &EventKind, replay: bool, emit: &mut dyn FnMut(Event)) -> bool {
+        if self.fold(id).is_err() {
+            return false;
+        }
+        let Some(live) = self.threads.get_mut(id).filter(|l| seq > l.record.seq) else {
+            return false;
+        };
+        if replay {
+            live.record.seq = seq;
+            return false;
+        }
+        let ends = matches!(
+            kind,
+            EventKind::Reply { .. } | EventKind::Exited { .. } | EventKind::Killed
+        );
+        if live.outlived(kind) && ends {
+            if over(kind) {
+                live.record.cut_off();
+            }
+            live.pass(seq);
+            return false;
+        }
+        live.heard = seq;
+        self.absorb(id, kind, emit)
+    }
+
+    /// Whether the agent has the prompt of this turn and did not finish it.
+    pub fn at_work(&self, id: &str, turn: u64) -> bool {
+        let live = self.threads.get(id);
+        live.is_some_and(|l| l.turn == turn && l.record.thread.status.busy() && !l.coming())
+    }
+
+    /// End a turn whose agent is gone. No number of shed's events is used up for it.
+    pub fn bury(&mut self, id: &str, turn: u64, emit: &mut dyn FnMut(Event)) -> bool {
+        if !self.at_work(id, turn) || self.fold(id).is_err() {
+            return false;
+        }
+        if let Some(live) = self.threads.get_mut(id) {
+            live.buried = true;
+        }
+        self.absorb(id, &EventKind::Killed, emit)
+    }
+
+    fn absorb(&mut self, id: &str, kind: &EventKind, emit: &mut dyn FnMut(Event)) -> bool {
+        let Some(live) = self.threads.get_mut(id) else {
+            return false;
+        };
+        let before = live.record.thread.clone();
+        let modes = live.modes.clone();
+        let mut items: Vec<Item> = Vec::new();
+        let mut next = false;
+        if let Some(prompt) = heard(kind) {
+            live.recognise(id, prompt, &mut items, emit);
+        }
+        if let EventKind::Turn { prompt, .. } = kind {
+            live.yields(prompt);
+        }
+        let lost = over(kind) && live.record.cut_off();
+        let Some(fold) = live.fold.as_mut() else { return false };
+        for change in fold.apply(kind, now()) {
+            next |= live.change(id, change, &mut items, emit);
+        }
+        next |= lost && !live.record.thread.status.busy() && live.record.goes_on().is_some();
+        let modes = (live.modes != modes).then(|| live.modes.clone());
+        live.hush(&before);
+        if live.record.thread != before {
+            emit(Event::Thread {
+                thread: Box::new(live.record.thread.clone()),
+            });
+        }
+        if live.fold.as_ref().is_some_and(|f| !f.growing()) {
+            live.record.seq = live.record.seq.max(live.heard);
+            live.owe(items);
+            if let Err((unsaved, why)) = self.flush()
+                && let Ok(shown) = self.thread(&unsaved).cloned()
+            {
+                emit(Event::Thread {
+                    thread: Box::new(Thread {
+                        error: Some(why.0),
+                        ..shown
+                    }),
+                });
+            }
+        }
+        if modes.is_some_and(|m| self.learn_modes(&before.agent, &m)) {
+            emit(Event::Agents {
+                agents: self.agents.clone(),
+            });
+        }
+        next
+    }
+
+    /// The highest number of shed's events that any thread has taken.
+    pub fn known_to(&self) -> u64 {
+        let all = self.threads.values().map(|l| l.record.seq.max(l.heard));
+        all.max().unwrap_or(0)
+    }
+
+    /// Where to take up shed's events again after a restart: before any message that was still growing.
+    pub fn resume_from(&self) -> Option<u64> {
+        let last = self.threads.values().map(|l| l.record.seq).chain([self.seq]).max();
+        let busy = self
+            .threads
+            .values()
+            .filter(|l| l.record.thread.status.busy())
+            .map(|l| l.record.seq);
+        busy.chain(last.filter(|s| *s > 0)).min()
+    }
+}
+
+const fn over(kind: &EventKind) -> bool {
+    matches!(kind, EventKind::Exited { .. } | EventKind::Killed)
+}
+
+fn heard(kind: &EventKind) -> Option<&str> {
+    match kind {
+        EventKind::Turn { prompt, .. } => Some(prompt),
+        EventKind::Steer { prompt, outcome, .. } if *outcome != SteerOutcome::Failed => Some(prompt),
+        _ => None,
+    }
+}
+
+fn import(file: &Path, at: u64) -> Vec<Item> {
+    let text = std::fs::read_to_string(file).unwrap_or_default();
+    let mut fold = Fold::new(Vec::new(), None);
+    for line in text.lines() {
+        if let Ok(kind) = serde_json::from_str::<EventKind>(line) {
+            fold.apply(&kind, at);
+        }
+    }
+    fold.items
+}

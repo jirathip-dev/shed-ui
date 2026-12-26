@@ -78,6 +78,7 @@ fn outside() -> Router<Arc<Hub>> {
         .route("/outside/token", post(ticket).layer(near))
         .route("/outside/link", post(join).delete(part).layer(near))
         .route("/outside/bring", post(crate::far::bring))
+        .route("/outside/brought", post(crate::far::brought).layer(near))
         .route("/outside/held", post(crate::hooks::fetch).delete(crate::hooks::release))
         .route("/outside/file/{name}", post(crate::far::take_file))
 }

@@ -1,5 +1,5 @@
 use crate::db::Record;
-use crate::repos::Kind;
+use crate::repos::{Kind, Wish};
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
@@ -80,8 +80,9 @@ fn due(thread: &Thread, rules: &Rules, now: u64) -> Option<Due> {
     }
     let ended = matches!(thread.pull_state.as_deref(), Some("merged" | "closed"));
     let waits = thread.linked.iter().any(|l| l.kind == Tie::Pull && l.open());
+    let open = waits || (thread.pull_state.is_some() && !ended);
     let merged = rules.settle_merged && ended && !waits;
-    let old = quiet(rules.settle_days) && !thread.unread && thread.status != Status::Failed;
+    let old = !open && quiet(rules.settle_days) && !thread.unread && thread.status != Status::Failed;
     (merged || old).then_some(Due::Settle)
 }
 
@@ -117,6 +118,7 @@ impl Hub {
                 awake.mind(&self);
                 self.tidy(now());
                 self.mind_limits(now());
+                self.mind_late(now());
                 self.run_due(now());
                 self.mind_shares(now());
                 self.drop_old_secrets();
@@ -184,7 +186,7 @@ impl Hub {
             .collect();
         drop(world);
         for record in old.iter().filter(|r| can_return(r)) {
-            self.take_down(record, false).ok();
+            self.take_down(record, Wish::Rule).ok();
         }
     }
 
@@ -198,7 +200,7 @@ impl Hub {
         })?;
         if archived && self.rules().clean {
             let record = self.world().live(id)?.record.clone();
-            self.take_down(&record, false).ok();
+            self.take_down(&record, Wish::Rule).ok();
         }
         Ok(reply)
     }
@@ -207,7 +209,8 @@ impl Hub {
     pub fn look_at_pulls(&self) {
         let recent = |t: &&Thread| {
             let open = t.pull_state.as_deref().is_none_or(|s| s == "open");
-            open && !t.settled && !t.archived && now().saturating_sub(t.updated) < 14 * DAY
+            let fresh = t.pull_state.is_some() || now().saturating_sub(t.updated) < 14 * DAY;
+            open && !t.settled && !t.archived && fresh
         };
         let world = self.world();
         let threads: Vec<Thread> = world
@@ -303,18 +306,7 @@ mod tests {
             pull_state: Some("merged".into()),
             ..old.clone()
         };
-        assert_eq!(is(merged.clone(), 0), Some(Due::Settle));
-        let with = |kind, state: &str| Thread {
-            linked: vec![Linked {
-                kind,
-                state: Some(state.into()),
-                ..Linked::default()
-            }],
-            ..merged.clone()
-        };
-        assert_eq!(is(with(Tie::Pull, "open"), 0), None);
-        assert_eq!(is(with(Tie::Pull, "merged"), 0), Some(Due::Settle));
-        assert_eq!(is(with(Tie::Issue, "open"), 0), Some(Due::Settle));
+        assert_eq!(is(merged, 0), Some(Due::Settle));
         let asleep = Thread {
             snoozed: Some(DAY),
             ..old.clone()
@@ -322,5 +314,31 @@ mod tests {
         assert_eq!(is(asleep, 1), Some(Due::Wake));
         let settled = Thread { settled: true, ..old };
         assert_eq!((is(settled.clone(), 29), is(settled, 31)), (None, Some(Due::Archive)));
+    }
+
+    #[test]
+    fn an_open_pull_request_keeps_a_thread_from_settling() {
+        let is = |t: Thread, days: u64| due(&t, &Rules::default(), days * DAY);
+        let with = |kind, state: &str| Thread {
+            linked: vec![Linked {
+                kind,
+                state: Some(state.into()),
+                ..Linked::default()
+            }],
+            pull_state: Some("merged".into()),
+            updated: 0,
+            ..Thread::default()
+        };
+        let own = Thread {
+            pull_state: Some("open".into()),
+            updated: 0,
+            ..Thread::default()
+        };
+        for days in [0, 8] {
+            assert_eq!(is(with(Tie::Pull, "open"), days), None);
+            assert_eq!(is(own.clone(), days), None);
+        }
+        assert_eq!(is(with(Tie::Pull, "merged"), 0), Some(Due::Settle));
+        assert_eq!(is(with(Tie::Issue, "open"), 0), Some(Due::Settle));
     }
 }

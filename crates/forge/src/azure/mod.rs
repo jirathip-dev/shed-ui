@@ -327,7 +327,7 @@ impl Forge for Azure {
     fn change(&self, number: u64, step: Move<'_>) -> Result<(), Error> {
         match step {
             Move::Comment(said) => self.say(number, said),
-            Move::Review { how, text, notes } => self.review(number, how, text, notes),
+            Move::Review { how, text, notes, .. } => self.review(number, how, text, notes),
             Move::Merge(merge) => self.merge(number, merge),
             Move::Edit(words) => self.patch(number, &words.under("title", "description")),
             Move::Base(to) => self.patch(number, &json!({"targetRefName": format!("refs/heads/{to}")})),

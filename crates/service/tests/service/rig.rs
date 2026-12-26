@@ -1,6 +1,6 @@
 use serde_json::json;
 use shed_client::fake::Server;
-use shed_client::proto::{ErrorCode, EventKind, Method, RpcError, RunParams};
+use shed_client::proto::{ErrorCode, EventKind, Input, Method, RpcError, RunParams, unframe};
 use shed_ui_client::{Link, Session};
 use shed_ui_core::call::StartThread;
 use shed_ui_core::{
@@ -10,10 +10,14 @@ use shed_ui_core::{
 use shed_ui_service::{Config, Hub, router};
 use std::path::Path;
 use std::process::Command as Shell;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{RecvTimeoutError, channel};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
+const DATABASE: &str = "shed-ui.sqlite";
 pub const WAIT: Duration = Duration::from_secs(15);
+const LOOK: Duration = Duration::from_millis(50);
 
 pub struct Rig {
     pub shed: Server,
@@ -32,15 +36,24 @@ pub fn ring() {
 }
 
 pub fn until<T>(what: &str, mut check: impl FnMut() -> Option<T>) -> T {
-    loop {
-        let heard = *BELL.0.lock().unwrap();
-        if let Some(found) = check() {
-            return found;
+    let late = &AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        let (_done, over) = channel::<()>();
+        scope.spawn(move || {
+            if over.recv_timeout(WAIT * 2) == Err(RecvTimeoutError::Timeout) {
+                late.store(true, Ordering::SeqCst);
+            }
+        });
+        loop {
+            let heard = *BELL.0.lock().unwrap();
+            if let Some(found) = check() {
+                return found;
+            }
+            let rings = BELL.0.lock().unwrap();
+            drop(BELL.1.wait_timeout_while(rings, LOOK, |now| *now == heard).unwrap());
+            assert!(!late.load(Ordering::SeqCst), "timed out: {what}");
         }
-        let rings = BELL.0.lock().unwrap();
-        let (_rings, wait) = BELL.1.wait_timeout_while(rings, WAIT, |now| *now == heard).unwrap();
-        assert!(!wait.timed_out(), "timed out: {what}");
-    }
+    })
 }
 
 pub fn fake() -> Server {
@@ -129,11 +142,19 @@ pub fn serve(shed: &Server, data: &Path) -> (Arc<Hub>, String, Session, tokio::r
 }
 
 pub fn kept(rig: &Rig) -> std::path::PathBuf {
+    drop(rig.hub.world());
     let data = rig.dir.path().join("again");
     std::fs::create_dir(&data).unwrap();
-    for file in std::fs::read_dir(rig.dir.path().join("data")).unwrap().flatten() {
-        std::fs::copy(file.path(), data.join(file.file_name())).ok();
+    let old = rig.dir.path().join("data");
+    for file in std::fs::read_dir(&old).unwrap().flatten() {
+        if !file.file_name().to_string_lossy().starts_with(DATABASE) {
+            std::fs::copy(file.path(), data.join(file.file_name())).ok();
+        }
     }
+    let disk = rusqlite::Connection::open(old.join(DATABASE)).unwrap();
+    disk.busy_timeout(WAIT).unwrap();
+    let copy = data.join(DATABASE).display().to_string();
+    disk.execute("VACUUM INTO ?1", [copy]).unwrap();
     data
 }
 
@@ -260,6 +281,14 @@ impl Rig {
         self.program("gh", &format!("echo \"$*\" >>'{}'\n{script}", log.display()));
     }
 
+    pub fn refuse(&self, what: &str) -> rusqlite::Connection {
+        let disk = rusqlite::Connection::open(self.dir.path().join("data").join(DATABASE)).unwrap();
+        disk.busy_timeout(WAIT).unwrap();
+        let full = format!("CREATE TRIGGER full BEFORE {what} BEGIN SELECT RAISE(ABORT, 'the disk is full'); END");
+        disk.execute_batch(&full).unwrap();
+        disk
+    }
+
     pub fn op(&self, script: &str) {
         self.program("op", script);
     }
@@ -274,6 +303,17 @@ impl Rig {
             let store = self.session.store();
             store.thread(id).is_some_and(|t| t.status == Status::Idle).then_some(())
         });
+    }
+}
+
+pub fn allow(disk: &rusqlite::Connection) {
+    disk.execute_batch("DROP TRIGGER full").unwrap();
+}
+
+pub fn plain(sent: &str) -> String {
+    match unframe(sent).and_then(|mut all| all.pop()) {
+        Some(Input::Prompt(text) | Input::Steer { text, .. }) => text,
+        _ => sent.to_owned(),
     }
 }
 

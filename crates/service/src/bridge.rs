@@ -1,21 +1,21 @@
-use std::collections::BTreeMap;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use shed_client::proto::{EventKind, EventsParams, LsParams, ReadParams, SessionsLsParams};
+use shed_client::proto::{EventKind, EventsParams, LsParams, ReadParams, SessionsLsParams, TerminalInfo};
 use shed_client::{Calls as _, Streamed};
-use shed_ui_core::{Agent, Event, Named, Status, Thread};
+use shed_ui_core::{Agent, Event, Named, Thread};
 
 use crate::db::Record;
-use crate::health::Level;
 use crate::hub::{Hub, Live, SOURCE};
-use crate::{Error, now};
+use crate::{Error, fail};
 
 /// The label that ties a shed terminal to its thread.
 pub const THREAD: &str = "shed-ui-thread";
 /// The label of a thread's plain shells.
 pub const SHELL: &str = "shed-ui-shell";
 const ADOPT_LIMIT: usize = 500;
+const SILENCE: Duration = Duration::from_millis(500);
+const PATIENCE: Duration = Duration::from_secs(5);
 
 impl Hub {
     /// Follow shed for as long as the service runs.
@@ -36,8 +36,9 @@ impl Hub {
             self.end_questions().ok();
             self.sweep_guides();
             self.sweep_writing();
+            let mut from = None;
             loop {
-                if let Err(e) = self.session() {
+                if let Err(e) = self.session(&mut from) {
                     let was = self.world().shed.take();
                     if was.is_some() {
                         self.emit(Event::Resync);
@@ -49,15 +50,20 @@ impl Hub {
         });
     }
 
-    fn session(self: &Arc<Self>) -> Result<(), Error> {
+    fn session(self: &Arc<Self>, from: &mut Option<u64>) -> Result<(), Error> {
         let shed = self.shed();
         let hello = shed.hello()?;
         self.refresh_agents()?;
+        let since = self.world().resume_from();
+        let since = from.map_or(since, |from| since.map(|s| s.min(from)).or(Some(from)));
+        *from = since;
         self.adopt()?;
-        self.reconcile()?;
+        self.reconcile(since)?;
+        let known = self.world().known_to();
+        from.take_if(|from| *from >= known);
+        self.send_left();
         self.world().shed = Some(hello.version);
         self.emit(Event::Resync);
-        let since = self.world().resume_from();
         let live = shed.timeout(None);
         for item in live.events(&EventsParams {
             since,
@@ -66,19 +72,22 @@ impl Hub {
             match item {
                 Streamed::Item(event) => {
                     self.on_event(&event);
+                    from.take_if(|_| event.seq >= known);
                     let mut world = self.world();
-                    world.seq = event.seq;
+                    world.seq = world.seq.max(event.seq);
                     if event.seq.is_multiple_of(64) {
-                        world.db.set("seq", &event.seq)?;
+                        world.save_seq()?;
                     }
                 }
-                Streamed::Reset(seq) => self.catch_up(seq),
+                Streamed::Reset(seq) => {
+                    *from = None;
+                    self.catch_up(seq);
+                }
                 Streamed::Lagged(_) => break,
                 Streamed::Quiet | Streamed::Skipped(_) => {}
             }
         }
-        let world = self.world();
-        world.db.set("seq", &world.seq)
+        self.world().save_seq()
     }
 
     fn on_event(self: &Arc<Self>, event: &shed_client::proto::Event) {
@@ -95,8 +104,9 @@ impl Hub {
     fn catch_up(self: &Arc<Self>, lost: u64) {
         let shed = self.shed();
         let mut world = self.world();
+        world.seq = world.seq.min(lost);
         for live in world.threads.values_mut() {
-            live.record.seq = live.record.seq.min(lost);
+            (live.record.seq, live.heard) = (live.record.seq.min(lost), live.heard.min(lost));
         }
         let threads: Vec<(String, String)> = world
             .threads
@@ -119,16 +129,55 @@ impl Hub {
         }
     }
 
-    fn reconcile(self: &Arc<Self>) -> Result<(), Error> {
-        let labels = BTreeMap::new();
-        let running = self.shed().ls(&LsParams {
-            labels,
-            ..LsParams::default()
+    fn hear_out(self: &Arc<Self>, since: Option<u64>, gone: &[(String, u64)]) -> Result<(), Error> {
+        let begun = Instant::now();
+        let events = self.shed().events(&EventsParams {
+            since,
+            ..EventsParams::default()
         })?;
+        let ours = |of: Option<&String>| gone.iter().any(|(id, _)| Some(id) == of);
+        for item in events.tick(SILENCE) {
+            match item {
+                Streamed::Item(event) if ours(event.labels.get(THREAD)) => self.on_event(&event),
+                Streamed::Item(_) | Streamed::Skipped(_) => {}
+                Streamed::Reset(_) | Streamed::Quiet => return Ok(()),
+                Streamed::Lagged(_) => break,
+            }
+            if begun.elapsed() > PATIENCE {
+                return Ok(());
+            }
+        }
+        fail("shed did not say to the end what happened meanwhile")
+    }
+
+    fn running_now(&self) -> Result<Vec<TerminalInfo>, Error> {
+        let mut all = self.shed().ls(&LsParams::default())?;
+        all.retain(|t| t.exit.is_none() && t.labels.contains_key(THREAD));
+        Ok(all)
+    }
+
+    fn bury_gone(self: &Arc<Self>, since: Option<u64>, mut gone: Vec<(String, u64)>) -> Result<(), Error> {
+        if gone.is_empty() {
+            return Ok(());
+        }
+        self.hear_out(since, &gone)?;
+        gone.retain(|(id, turn)| self.world().at_work(id, *turn));
+        let running = self.running_now()?;
+        for (id, turn) in gone {
+            let own = |t: &TerminalInfo| t.labels.get(THREAD) == Some(&id) && !t.labels.contains_key(SHELL);
+            if !running.iter().any(own) {
+                self.bury(&id, turn);
+            }
+        }
+        Ok(())
+    }
+
+    fn reconcile(self: &Arc<Self>, since: Option<u64>) -> Result<(), Error> {
+        let running = self.running_now()?;
         let mut world = self.world();
         let (mut dead, mut open) = (Vec::new(), Vec::new());
         for (id, live) in &mut world.threads {
-            let same = |t: &&shed_client::proto::TerminalInfo| t.labels.get(THREAD) == Some(id) && t.exit.is_none();
+            let same = |t: &&TerminalInfo| t.labels.get(THREAD) == Some(id);
             live.shells = running
                 .iter()
                 .filter(same)
@@ -140,17 +189,14 @@ impl Hub {
                 open.push((id.clone(), session.questions.clone()));
             }
             if own.is_none() && live.record.thread.status.busy() {
-                dead.push((id.clone(), live.record.seq));
+                dead.push((id.clone(), live.turn));
             }
         }
         drop(world);
         for (id, questions) in open {
             self.line_up_questions(&id, &questions)?;
         }
-        for (id, seq) in dead {
-            self.take(&id, seq + 1, &EventKind::Killed, false);
-        }
-        Ok(())
+        self.bury_gone(since, dead)
     }
 
     fn adopt(self: &Arc<Self>) -> Result<(), Error> {
@@ -239,25 +285,5 @@ impl Hub {
             self.emit(Event::Agents { agents });
         }
         Ok(())
-    }
-
-    /// A thread's launch or prompt failed.
-    pub fn failed(&self, id: &str, why: &Error) {
-        self.health
-            .journal
-            .write(Level::Bad, &format!("A thread failed: {}", why.0));
-        let mut world = self.world();
-        let emit = |e| self.emit(e);
-        if let Ok(fold) = world.fold(id) {
-            (fold.turn_at, fold.sent) = (None, None);
-        }
-        world
-            .edit(id, &emit, |r| {
-                r.thread.status = Status::Failed;
-                r.thread.error = Some(why.0.clone());
-                r.thread.working_since = None;
-                r.thread.updated = now();
-            })
-            .ok();
     }
 }

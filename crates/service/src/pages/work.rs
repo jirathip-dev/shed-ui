@@ -4,6 +4,7 @@ use shed_ui_core::{Action, Block, FOREVER, Glyph, Outcome, Page, Row, Thread, To
 
 use super::{Args, Doors, done, empty, line, section, sure, switch, tabs, unknown};
 use crate::hub::Hub;
+use crate::repos::Wish;
 use crate::rules::{Limits, Rules};
 use crate::{Error, fail, now};
 use shed_ui_forge::git;
@@ -141,6 +142,13 @@ struct Tree {
     repo: Option<String>,
 }
 
+fn question(changed: usize) -> String {
+    if changed == 0 {
+        return "Remove this worktree? Its branch stays.".to_owned();
+    }
+    format!("Remove this worktree? {changed} changed files or unpushed submodules are only here, and go with it.")
+}
+
 impl Hub {
     pub(super) fn threads_page(&self, tab: &str) -> Page {
         let tab = if tab.is_empty() { "rules" } else { tab };
@@ -266,16 +274,16 @@ impl Hub {
     pub(super) fn worktrees_page(&self) -> Page {
         let mut blocks: Vec<Block> = Vec::new();
         let trees = self.trees();
-        let weights: Vec<(u64, usize)> = std::thread::scope(|scope| {
+        let weights: Vec<(u64, Option<usize>)> = std::thread::scope(|scope| {
             let work: Vec<_> = trees
                 .iter()
                 .map(|t| {
                     scope.spawn(|| {
                         let unsaved = match &t.thread {
                             Some(thread) => self.unsaved(&thread.id),
-                            None => git::changed(&t.path),
+                            None => git::unkept(&t.path, &[]).map_err(Error::from),
                         };
-                        (weigh(&t.path), unsaved)
+                        (weigh(&t.path), unsaved.ok())
                     })
                 })
                 .collect();
@@ -292,16 +300,13 @@ impl Hub {
                 .side(fmt::size(bytes));
             row.thread = tree.thread.as_ref().map(|t| t.id.clone());
             row = match (changed, &tree.thread) {
-                (0, None) => row.tag("No thread", Tone::Warn),
-                (0, Some(_)) => row.tag("Clean", Tone::Good),
-                (n, _) => row.tag(format!("{n} changed"), Tone::Warn),
+                (None, _) => row.tag("Cannot be read", Tone::Warn),
+                (Some(0), None) => row.tag("No thread", Tone::Warn),
+                (Some(0), Some(_)) => row.tag("Clean", Tone::Good),
+                (Some(n), _) => row.tag(format!("{n} only here"), Tone::Warn),
             };
-            let question = if changed == 0 {
-                "Remove this worktree? Its branch stays.".to_owned()
-            } else {
-                format!("Remove this worktree and lose its {changed} uncommitted files?")
-            };
-            let remove = sure("Remove", "threads.tree", question)
+            let changed = changed.unwrap_or(0);
+            let remove = sure("Remove", "threads.tree", question(changed))
                 .arg("path", tree.path.display().to_string())
                 .arg("force", (changed > 0).to_string());
             let busy = tree.thread.as_ref().is_some_and(|t| t.status.busy());
@@ -332,7 +337,9 @@ impl Hub {
         }
         if let Some(thread) = &tree.thread {
             let record = self.world().live(&thread.id)?.record.clone();
-            return self.take_down(&record, force);
+            if !record.unmade {
+                return self.take_down(&record, if force { Wish::Anyway } else { Wish::Person });
+            }
         }
         match &tree.repo {
             Some(repo) if force => git::drop_worktree(Path::new(repo), &tree.path)?,

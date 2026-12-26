@@ -52,6 +52,7 @@ final class Model {
     private var following: Task<Void, Never>?
     private var collecting = false
     private var offered: Set<String> = []
+    var edits: [[String]: Edit] = [:]
 
     init() {
         Alerts.shared.open = { [weak self] in self?.wanted = $0 }

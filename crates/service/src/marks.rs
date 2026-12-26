@@ -51,13 +51,18 @@ impl<'a> Marks<'a> {
         self.git(&["write-tree"])
     }
 
+    /// Keep the files as they are before a message. Later copies belong to a conversation that went back.
     pub fn keep(&self, item: u64) -> Result<(), Error> {
+        for old in self.known()?.into_iter().filter(|i| *i >= item) {
+            self.git(&["update-ref", "-d", &self.name(&old.to_string())])?;
+        }
         let tree = self.now()?;
         self.git(&["update-ref", &self.name(&item.to_string()), &tree])
             .map(drop)
     }
 
-    fn known(&self) -> Result<Vec<u64>, Error> {
+    /// The messages that have a copy, the first one first.
+    pub fn known(&self) -> Result<Vec<u64>, Error> {
         let all = self.git(&["for-each-ref", "--format=%(refname:lstrip=3)", &self.name("")])?;
         let mut items: Vec<u64> = all.lines().filter_map(|n| n.parse().ok()).collect();
         items.sort_unstable();
@@ -88,19 +93,72 @@ impl<'a> Marks<'a> {
         self.git(&["diff", "--no-color", "--no-ext-diff", &old, &new, &from, &to])
     }
 
-    /// Bring the files back to how they were before a message. What they held is kept as `undo`.
-    pub fn rewind(&self, item: u64) -> Result<(), Error> {
-        let to = self.find(item)?;
-        let from = self.now()?;
-        self.git(&["update-ref", &self.name("undo"), &from])?;
-        self.git(&["read-tree", "-m", "-u", &from, &to]).map(drop)
+    fn tree(&self, mark: &str) -> Result<String, Error> {
+        self.git(&["rev-parse", &format!("{}^{{tree}}", self.name(mark))])
+    }
+
+    /// Keep what the files hold now, for [`Self::back`].
+    pub fn hold(&self) -> Result<(), Error> {
+        let now = self.now()?;
+        self.git(&["update-ref", &self.name("undo"), &now]).map(drop)
+    }
+
+    /// Bring files back to before a message, unless they changed since [`Self::hold`]. `begins` hears when they will.
+    pub fn rewind(&self, item: u64, begins: impl FnOnce()) -> Result<(), Error> {
+        let (to, now) = (self.find(item)?, self.now()?);
+        if self.tree("undo")? != now {
+            return fail(format!(
+                "The files in {} changed just now. Try again",
+                self.dir.display()
+            ));
+        }
+        begins();
+        self.git(&["read-tree", "-m", "-u", &now, &to]).map(drop)
+    }
+
+    /// Bring the files back to what [`Self::hold`] kept, unless somebody changed them since [`Self::rewind`].
+    pub fn back(&self, item: u64) -> Result<(), Error> {
+        let (now, was) = (self.now()?, self.tree("undo")?);
+        if now == was {
+            return Ok(());
+        }
+        if self.tree(&item.to_string()).ok().as_ref() != Some(&now) {
+            let (at, kept) = (self.dir.display(), self.name("undo"));
+            return fail(format!(
+                "The files in {at} changed meanwhile. What they were is kept as {kept}"
+            ));
+        }
+        self.git(&["read-tree", "-m", "-u", &now, &was]).map(drop)
+    }
+
+    /// Where the copies are, to let go of them once the folder itself is gone.
+    pub fn trace(&self) -> Result<Trace, Error> {
+        let home = self.git(&["rev-parse", "--path-format=absolute", "--git-common-dir"])?;
+        Ok(Trace {
+            home: home.into(),
+            refs: self.name(""),
+            index: PathBuf::from(&self.index),
+        })
     }
 
     /// Let go of every copy.
     pub fn forget(&self) -> Result<(), Error> {
-        let all = self.git(&["for-each-ref", "--format=%(refname)", &self.name("")])?;
+        self.trace()?.forget()
+    }
+}
+
+/// The copies of a thread's files in one repository.
+pub struct Trace {
+    home: PathBuf,
+    refs: String,
+    index: PathBuf,
+}
+
+impl Trace {
+    pub fn forget(&self) -> Result<(), Error> {
+        let all = git_with(&self.home, &["for-each-ref", "--format=%(refname)", &self.refs], &[])?;
         for name in all.lines() {
-            self.git(&["update-ref", "-d", name])?;
+            git_with(&self.home, &["update-ref", "-d", name], &[])?;
         }
         std::fs::remove_file(&self.index).ok();
         Ok(())
@@ -135,11 +193,63 @@ mod tests {
         );
         assert!(marks.diff(5, None).unwrap().contains("+three"));
         assert!(marks.diff(4, None).is_err());
-        marks.rewind(1).unwrap();
+        marks.hold().unwrap();
+        marks.rewind(1, || ()).unwrap();
         assert_eq!((read("a").as_deref(), read("b")), (Some("one\n"), None));
+        marks.back(1).unwrap();
+        assert_eq!(
+            (read("a").as_deref(), read("b").as_deref()),
+            (Some("three\n"), Some("new\n"))
+        );
+        marks.rewind(1, || ()).unwrap();
+        put("a", "saved meanwhile\n");
+        assert!(marks.back(1).unwrap_err().0.contains("changed meanwhile"));
+        assert_eq!(read("a").as_deref(), Some("saved meanwhile\n"));
         assert_eq!(read("secret").as_deref(), Some("stays"));
         assert_eq!(git_with(at, &["ls-files"], &[]).unwrap(), "");
         marks.forget().unwrap();
         assert!(marks.diff(1, None).is_err());
+    }
+
+    #[test]
+    fn what_an_editor_put_back_itself_is_not_taken_for_a_rewind() {
+        let dir = tempfile::tempdir().unwrap();
+        let at = dir.path();
+        let put = |text: &str| std::fs::write(at.join("a"), text).unwrap();
+        git_with(at, &["init", "-q", "-b", "main"], &[]).unwrap();
+        let marks = Marks::of(at, "t").unwrap();
+        put("one\n");
+        marks.keep(1).unwrap();
+        put("two\n");
+        marks.hold().unwrap();
+        put("one\n");
+        let mut begun = false;
+        assert!(marks.rewind(1, || begun = true).is_err());
+        assert!(!begun, "nothing has to be put back");
+        assert_eq!(std::fs::read_to_string(at.join("a")).unwrap(), "one\n");
+    }
+
+    #[test]
+    fn a_turn_after_going_back_is_not_compared_with_what_was_given_up() {
+        let dir = tempfile::tempdir().unwrap();
+        let at = dir.path();
+        let put = |text: &str| std::fs::write(at.join("a"), text).unwrap();
+        git_with(at, &["init", "-q", "-b", "main"], &[]).unwrap();
+        let marks = Marks::of(at, "t").unwrap();
+        for (item, text) in [(1, "one\n"), (3, "two\n"), (5, "three\n")] {
+            put(text);
+            marks.keep(item).unwrap();
+        }
+        marks.hold().unwrap();
+        put("four\n");
+        assert!(marks.rewind(3, || ()).unwrap_err().0.contains("changed just now"));
+        assert_eq!(std::fs::read_to_string(at.join("a")).unwrap(), "four\n");
+        marks.hold().unwrap();
+        marks.rewind(3, || ()).unwrap();
+        marks.keep(3).unwrap();
+        put("another\n");
+        let new = marks.diff(3, None).unwrap();
+        assert!(new.contains("+another") && !new.contains("three"), "{new}");
+        assert_eq!(marks.known().unwrap(), [1, 3]);
     }
 }

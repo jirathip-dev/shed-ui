@@ -7,12 +7,14 @@ mod files;
 mod git;
 mod glass;
 mod home;
+mod launch;
 mod limit;
 pub mod mention;
 mod once;
 mod page;
 mod project;
 mod queue;
+mod repeat;
 mod shelf;
 mod terminal;
 mod thread;
@@ -22,9 +24,9 @@ mod write;
 pub use branch::{spoken, told};
 pub use once::Reader;
 pub use project::expand;
+pub use repeat::Doing;
 
 use shed_ui_core::place::parted;
-use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -34,9 +36,6 @@ use shed_ui_core::{Command, Reply};
 use crate::Error;
 use crate::db::Record;
 use crate::hub::Hub;
-
-const HEARD: &str = "heard once";
-const KNOWN: usize = 300;
 
 impl Hub {
     /// Do what a client asked. `device` is the one that asked.
@@ -57,29 +56,6 @@ impl Hub {
             Command::Thread(call) => self.thread_call(call),
             Command::Write(call) => self.write_call(call),
         }
-    }
-
-    /// Do it one time, however often a client that lost the answer asks again under the same name.
-    pub fn call_once(self: &Arc<Self>, command: Command, device: &str, once: &str) -> Result<Reply, Error> {
-        let name = format!("{device} {}", once.chars().take(80).collect::<String>());
-        {
-            let world = self.world();
-            let mut heard: VecDeque<String> = world.db.get(HEARD)?.unwrap_or_default();
-            if heard.contains(&name) {
-                return Ok(Reply::Done);
-            }
-            heard.push_back(name.clone());
-            heard.drain(..heard.len().saturating_sub(KNOWN));
-            world.db.set(HEARD, &heard)?;
-        }
-        let done = self.call(command, device);
-        if done.is_err() {
-            let world = self.world();
-            let mut heard: VecDeque<String> = world.db.get(HEARD)?.unwrap_or_default();
-            heard.retain(|h| *h != name);
-            world.db.set(HEARD, &heard)?;
-        }
-        done
     }
 
     pub fn edit(&self, id: &str, change: impl FnOnce(&mut Record)) -> Result<Reply, Error> {

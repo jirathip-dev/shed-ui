@@ -11,7 +11,7 @@ use crate::{Error, fail};
 const LONGEST: usize = 60;
 const MOST: usize = 30;
 
-fn named(group: Option<&str>) -> Result<Option<String>, Error> {
+pub(super) fn named(group: Option<&str>) -> Result<Option<String>, Error> {
     match group.map(str::trim) {
         None => Ok(None),
         Some("") => fail("A group needs a name"),

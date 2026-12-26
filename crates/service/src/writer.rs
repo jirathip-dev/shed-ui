@@ -210,7 +210,7 @@ impl Hub {
         let (Some(old), true) = (&thread.branch, thread.worktree) else {
             return;
         };
-        let end = thread.id.get(..4).unwrap_or(&thread.id);
+        let end = thread.id.get(..8).unwrap_or(&thread.id);
         let new = format!("{}{}-{end}", self.writer().prefix(), fmt::slug(&thread.title));
         let all = self.checkouts(&thread.id).unwrap_or_default();
         let renamed = |c: &&Checkout| !c.missing && git::rename_branch(&c.path, old, &new).is_ok();

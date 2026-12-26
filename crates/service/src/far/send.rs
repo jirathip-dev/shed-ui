@@ -6,12 +6,13 @@ use serde::{Deserialize, Serialize};
 use shed_ui_core::{Access, Body, Item, Moved};
 use shed_ui_forge::{git, parcel};
 
-use super::{Computer, SLOW, client, repository};
+use super::after::{Said, moving, new_way, unknown};
+use super::{Computer, SLOW, Way, client, repository};
 use crate::db::Record;
 use crate::hub::Hub;
 use crate::outside::{Level, MOST};
 use crate::repos::{Kind, inner};
-use crate::{Error, fail};
+use crate::{Error, fail, now};
 
 const WORDS: usize = 8 << 20;
 const FILES: usize = 20 << 20;
@@ -31,6 +32,9 @@ pub struct Code {
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Load {
     pub key: String,
+    /// The name of this move; none from an older shed-ui.
+    #[serde(default)]
+    pub id: Option<String>,
     pub title: String,
     pub agent: String,
     pub model: Option<String>,
@@ -57,6 +61,18 @@ pub struct Arrived {
 pub enum Went {
     There(Moved),
     Missing(String),
+    Unsure(String),
+}
+
+enum Lost {
+    Not(Error),
+    Unsure,
+}
+
+impl<E: Into<Error>> From<E> for Lost {
+    fn from(e: E) -> Self {
+        Self::Not(e.into())
+    }
 }
 
 /// How to move a thread.
@@ -67,6 +83,10 @@ pub struct Trip {
     /// Clone the project there when it is missing.
     pub adding: bool,
     pub next: Option<String>,
+}
+
+fn stays(why: &str) -> String {
+    format!("This thread did not move. {why}")
 }
 
 fn recent(mut items: Vec<Item>) -> Vec<Item> {
@@ -98,7 +118,7 @@ impl Hub {
             "Stop the agent first, or wait until it is done"
         } else if thread.task {
             "This thread works for another one. Move that one"
-        } else if !record.held.is_empty() {
+        } else if !record.held.is_empty() || record.unsettled() {
             "Messages still wait here. Send or remove them first"
         } else if self.tasks(id).iter().any(|t| t.status.busy()) {
             "Agents still work for this thread. Wait for them, or stop them"
@@ -171,6 +191,7 @@ impl Hub {
 
     fn pack(&self, record: &Record, load: &mut Load, store: &Path, whole: bool) -> Result<Vec<u8>, Error> {
         let (at, to) = (Path::new(&record.thread.cwd), store.join("bundle"));
+        let _still = crate::files::still();
         if let Some(code) = &mut load.code {
             let own = |t: &shed_ui_core::Thread| t.worktree && t.cwd != record.thread.cwd && Path::new(&t.cwd).is_dir();
             let tasks = self.tasks(&record.thread.id).into_iter().filter(own);
@@ -187,12 +208,19 @@ impl Hub {
         Ok(bytes)
     }
 
-    fn carry(&self, record: &Record, trip: &Trip, (computer, code): (&Computer, Option<Code>)) -> Result<Moved, Error> {
+    fn carry(
+        &self,
+        record: &Record,
+        trip: &Trip,
+        way: &Way,
+        (to, code): (&Computer, Option<Code>),
+    ) -> Result<Moved, Lost> {
         let thread = &record.thread;
         let items = recent(self.world().fold(&thread.id)?.items.clone());
         let files = self.attached(&items);
         let mut load = Load {
             key: thread.id.clone(),
+            id: Some(way.id.clone()),
             title: thread.title.clone(),
             agent: thread.agent.clone(),
             model: thread.model.clone(),
@@ -215,21 +243,21 @@ impl Hub {
             body.push(b'\n');
             body.extend(bundle?);
             body.extend(&files);
-            if let Some(arrived) = computer.receive(body)? {
-                return Ok(Moved {
-                    name: computer.name.clone(),
-                    place: format!("far/{}/{}", computer.id, arrived.thread),
-                });
+            if let Some(arrived) = to.receive(body)? {
+                return Ok(to.has(&arrived.thread));
             }
         }
-        fail(format!(
-            "{} cannot get the commits this branch builds on. Push the branch first",
-            computer.name
-        ))
+        let why = "cannot get the commits this branch builds on. Push the branch first";
+        Err(Lost::Not(Error(format!("{} {why}", to.name))))
     }
 
     /// Continue a thread on a linked computer. The one here stays, to read.
     pub fn move_out(self: &Arc<Self>, trip: &Trip) -> Result<Went, Error> {
+        self.depart(trip, false)
+    }
+
+    fn depart(self: &Arc<Self>, trip: &Trip, waited: bool) -> Result<Went, Error> {
+        let _alone = self.doing.alone(&moving(&trip.thread));
         let record = self.may_move(&trip.thread)?;
         let computer = self.computer(&trip.computer)?;
         if computer.level == Level::Read {
@@ -241,23 +269,68 @@ impl Hub {
             Cargo::Code(code) => Some(code),
         };
         self.rest(&trip.thread)?;
+        let way = Way {
+            id: new_way()?,
+            computer: computer.id.clone(),
+            asked: 0,
+            next: trip.next.clone(),
+        };
+        let record = self.claim(trip, &way, &computer, waited)?;
+        let id = &trip.thread;
+        let lost = match self.carry(&record, trip, &way, (&computer, code)) {
+            Ok(moved) => return Ok(self.reached(id, &way, &computer, moved)),
+            Err(lost) => lost,
+        };
+        let why = match lost {
+            Lost::Not(why) => why,
+            Lost::Unsure => match computer.ask_after(&way.id) {
+                Ok(Said::There(thread)) => return Ok(self.reached(id, &way, &computer, computer.has(&thread))),
+                Ok(Said::Never) => Error(format!("The thread did not arrive on {}. Try again", computer.name)),
+                Ok(Said::Unknown) => {
+                    let text = unknown(&computer.name);
+                    self.ask_later(id, &way.id, u64::MAX, waited.then(|| text.clone()))?;
+                    return Ok(Went::Unsure(text));
+                }
+                Err(_) => {
+                    let text = computer.silent();
+                    self.ask_later(id, &way.id, 0, waited.then(|| text.clone()))?;
+                    return Ok(Went::Unsure(text));
+                }
+            },
+        };
+        self.settle_move(id, &way.id, None, waited.then(|| stays(&why.0)))?;
+        Err(why)
+    }
+
+    fn reached(&self, id: &str, way: &Way, computer: &Computer, moved: Moved) -> Went {
+        match self.settle_move(id, &way.id, Some(moved.clone()), None) {
+            Ok(_) => Went::There(moved),
+            Err(_) => Went::Unsure(computer.silent()),
+        }
+    }
+
+    fn claim(&self, trip: &Trip, way: &Way, computer: &Computer, waited: bool) -> Result<Record, Error> {
+        let mut world = self.world();
+        let record = world.live(&trip.thread)?.record.clone();
+        if record.thread.status.busy() || !record.held.is_empty() || record.unsettled() {
+            return fail("A message came in meanwhile, so the thread stays here");
+        }
+        if waited && record.going.as_ref() != Some(trip) {
+            return fail("It was to stay here after all");
+        }
         let on_the_way = Moved {
             name: computer.name.clone(),
             place: format!("computer/{}", computer.id),
         };
-        self.edit(&trip.thread, |r| (r.thread.moved, r.going) = (Some(on_the_way), None))?;
-        let done = self.carry(&record, trip, (&computer, code));
-        let moved = done.as_ref().ok().cloned();
-        self.edit(&trip.thread, |r| {
-            r.thread.settled |= moved.is_some();
-            r.thread.unread &= moved.is_none();
-            r.thread.moved = moved;
+        world.edit(&trip.thread, &|e| self.emit(e), |r| {
+            (r.thread.moved, r.going, r.way) = (Some(on_the_way), None, Some(way.clone()));
         })?;
-        done.map(Went::There)
+        Ok(record)
     }
 
     /// Move the threads whose agents are done and that were to move then.
     pub fn mind_moves(self: &Arc<Self>) {
+        self.follow_moves(now());
         let due: Vec<Trip> = {
             let world = self.world();
             let records = world.threads.values().map(|l| &l.record);
@@ -265,44 +338,56 @@ impl Hub {
             ready.filter_map(|r| r.going.clone()).collect()
         };
         for trip in due {
-            let why = match self.move_out(&trip) {
+            let text = match self.depart(&trip, true) {
                 Ok(Went::There(_)) => continue,
-                Ok(Went::Missing(_)) => "It does not have this project. Move the thread from its menu to add it".into(),
-                Err(e) => e.0,
+                Ok(Went::Unsure(why)) => why,
+                Ok(Went::Missing(_)) => stays("It does not have this project. Move the thread from its menu to add it"),
+                Err(e) => stays(&e.0),
             };
-            self.edit(&trip.thread, |r| r.going = None).ok();
-            let text = format!("This thread did not move. {why}");
-            self.world()
-                .say(&trip.thread, &|e| self.emit(e), Body::Note { text })
-                .ok();
+            let mut world = self.world();
+            if !world
+                .live(&trip.thread)
+                .is_ok_and(|l| l.record.going.as_ref() == Some(&trip))
+            {
+                continue;
+            }
+            let emit = |e| self.emit(e);
+            let stay = |r: &mut Record| {
+                r.going = None;
+                r.stay_with(trip.next.clone());
+            };
+            world.edit(&trip.thread, &emit, stay).ok();
+            world.say(&trip.thread, &emit, Body::Note { text }).ok();
         }
     }
 }
 
 impl Computer {
-    fn receive(&self, body: Vec<u8>) -> Result<Option<Arrived>, Error> {
+    fn receive(&self, body: Vec<u8>) -> Result<Option<Arrived>, Lost> {
         let sent = client(SLOW)?.post(format!("{}/outside/bring", self.url));
         let sent = sent.bearer_auth(&self.token).header(MOST, self.level.id()).body(body);
+        let name = &self.name;
         let answer = sent.send().map_err(|e| {
-            let name = &self.name;
-            Error(if e.is_connect() {
-                format!("{name} does not answer")
+            if e.is_connect() {
+                Lost::Not(Error(format!("{name} does not answer")))
             } else {
-                format!("{name} did not say whether the thread arrived. Look there before you go on here")
-            })
+                Lost::Unsure
+            }
         })?;
         let status = answer.status();
-        let text = answer.text().unwrap_or_default();
-        match status {
-            StatusCode::OK => Ok(Some(serde_json::from_str(&text)?)),
-            StatusCode::CONFLICT => Ok(None),
-            StatusCode::UNAUTHORIZED => fail(format!(
-                "{} does not know this computer any more. Link it again",
-                self.name
-            )),
-            StatusCode::UNPROCESSABLE_ENTITY => fail(format!("{}: {text}", self.name)),
-            _ => fail(format!("{} has an older shed-ui. Update it first", self.name)),
-        }
+        let text = answer.text();
+        let why = match status {
+            StatusCode::OK => {
+                let arrived = text.ok().and_then(|t| serde_json::from_str(&t).ok());
+                return arrived.map(Some).ok_or(Lost::Unsure);
+            }
+            StatusCode::CONFLICT => return Ok(None),
+            StatusCode::UNAUTHORIZED => format!("{name} does not know this computer any more. Link it again"),
+            StatusCode::UNPROCESSABLE_ENTITY => format!("{name}: {}", text.unwrap_or_default()),
+            other if other.is_server_error() => return Err(Lost::Unsure),
+            _ => format!("{name} has an older shed-ui. Update it first"),
+        };
+        Err(Lost::Not(Error(why)))
     }
 }
 

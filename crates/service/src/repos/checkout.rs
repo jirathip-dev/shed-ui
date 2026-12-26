@@ -187,7 +187,7 @@ impl Hub {
     pub fn each_mark<T>(
         &self,
         id: &str,
-        act: impl Fn(&Marks, Option<&str>) -> Result<T, Error>,
+        mut act: impl FnMut(&Marks, Option<&str>) -> Result<T, Error>,
     ) -> Result<Vec<T>, Error> {
         let all = self.checkouts(id)?;
         let mut done = Vec::new();
@@ -200,6 +200,63 @@ impl Hub {
             }
         }
         if done.is_empty() { last } else { Ok(done) }
+    }
+
+    /// The folder of a repository that this thread uses and that is not there now, as on a disk that was taken out.
+    pub fn out_of_reach(&self, id: &str) -> Result<Option<String>, Error> {
+        let mut world = self.world();
+        let record = world.live(id)?.record.clone();
+        let project = record.thread.project.as_deref().and_then(|p| world.project(p).ok());
+        let Some(project) = project else { return Ok(None) };
+        let (cwd, copies) = (&record.thread.cwd, beside(Path::new(&record.thread.cwd)));
+        let used = |folder: &&String| {
+            let copy = Path::new(folder).file_name().map(|name| copies.join(name));
+            let moved = record.repo.as_ref() == Some(&project.path) && copy.is_some_and(|c| c.exists());
+            !super::find::holds(Path::new(folder)) && (moved || (record.repo.is_none() && *cwd == project.path))
+        };
+        Ok(project.folders.iter().find(used).cloned())
+    }
+
+    /// Bring every repository back to before a message, then do `rest`. When one of it fails, nothing changes.
+    pub fn go_back(&self, id: &str, item: u64, rest: impl FnOnce() -> Result<(), Error>) -> Result<Vec<String>, Error> {
+        let all = self.checkouts(id)?;
+        let (mut ready, mut left) = (Vec::new(), Vec::new());
+        for at in all.iter().filter(|c| !c.missing) {
+            let name = at.name.clone().unwrap_or_else(|| "The project's own repository".into());
+            if !git::is_repo(&at.path) {
+                return fail(format!("Git cannot read {name}, so nothing went back"));
+            }
+            let marks = Marks::of(&at.path, id)?.without(inner(&all, at));
+            let known = marks.known()?;
+            if known.contains(&item) {
+                ready.push(marks);
+            } else if known.first().is_some_and(|first| *first < item) {
+                return fail(format!(
+                    "{name} has no copy of its files for that message, so nothing went back"
+                ));
+            } else {
+                left.push(name);
+            }
+        }
+        if ready.is_empty() {
+            return fail("No copy of the files was kept for that message");
+        }
+        let _still = crate::files::still();
+        ready.iter().try_for_each(Marks::hold)?;
+        let mut tried = 0;
+        let each = |m: &Marks<'_>| m.rewind(item, || tried += 1);
+        let done = ready.iter().try_for_each(each).and_then(|()| rest());
+        let Err(why) = done else { return Ok(left) };
+        let stuck = ready.iter().take(tried).filter_map(|m| m.back(item).err());
+        let stuck: Vec<String> = stuck.map(|e| e.0).collect();
+        if stuck.is_empty() {
+            return Err(why);
+        }
+        fail(format!(
+            "{}\nSome files could not be put back: {}",
+            why.0,
+            stuck.join("\n")
+        ))
     }
 
     /// The files of every repository in a thread's folder.

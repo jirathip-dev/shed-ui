@@ -250,14 +250,15 @@ impl Forge for Gitlab {
 
     fn change(&self, number: u64, step: Move<'_>) -> Result<(), Error> {
         let at = self.mr(number);
-        if let Move::Review { how, text, notes } = step
+        if let Move::Review { how, text, notes, head } = step
             && !notes.is_empty()
         {
             self.leave(number, notes)?;
             if how == "comment" && text.is_empty() {
                 return Ok(());
             }
-            return self.change(number, Move::Review { how, text, notes: &[] });
+            let notes = &[];
+            return self.change(number, Move::Review { how, text, notes, head });
         }
         let note = |said: &str| {
             self.rest
@@ -268,9 +269,11 @@ impl Forge for Gitlab {
             Move::Review {
                 how: "approve",
                 text: said,
+                head,
                 ..
             } => {
-                self.rest.send(Method::POST, &format!("{at}/approve"), &json!({}))?;
+                let ask = head.map_or_else(|| json!({}), |sha| json!({"sha": sha}));
+                self.rest.send(Method::POST, &format!("{at}/approve"), &ask)?;
                 if said.is_empty() { Ok(()) } else { note(said) }
             }
             Move::Comment(said)

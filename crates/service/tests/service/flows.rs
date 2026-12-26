@@ -1,11 +1,13 @@
 use std::process::Command as Shell;
 
+use crate::queue::{cancelled, send};
 use crate::rig::{Rig, kept, rig, ring, rows, serve, until};
+use crate::turns::{idle, sent};
 use serde_json::{Value, json};
-use shed_ui_core::Status;
+use shed_ui_core::{Status, ThreadCall};
 use shed_ui_service::Hub;
 
-fn listen(rig: &Rig, hub: &Hub) {
+pub fn listen(rig: &Rig, hub: &Hub) {
     let mut bell = hub.runs_bell();
     rig.runtime.spawn(async move {
         while bell.changed().await.is_ok() {
@@ -14,16 +16,16 @@ fn listen(rig: &Rig, hub: &Hub) {
     });
 }
 
-fn write(rig: &Rig, name: &str, code: &str) {
+pub fn write(rig: &Rig, name: &str, code: &str) {
     rig.act("flow.on", &[]).unwrap();
     rig.act("flow.save", &[("name", name), ("code", code)]).unwrap();
 }
 
-fn body(code: &str) -> String {
+pub fn body(code: &str) -> String {
     format!("export default {{ async run(w, given) {{ {code} }} }};")
 }
 
-fn start(rig: &Rig, name: &str) -> String {
+pub fn start(rig: &Rig, name: &str) -> String {
     let place = rig.act("flow.run", &[("name", name)]).unwrap().place.unwrap();
     place.strip_prefix("flowrun/").unwrap().to_owned()
 }
@@ -32,15 +34,35 @@ fn shown(rig: &Rig, id: &str) -> Value {
     serde_json::to_value(rig.hub.flow(id).unwrap()).unwrap()
 }
 
-fn stands(rig: &Rig, id: &str, state: &str) -> Value {
+pub fn stands(rig: &Rig, id: &str, state: &str) -> Value {
     rig.hub.move_flows();
     until(state, || Some(shown(rig, id)).filter(|f| f["state"] == state))
+}
+
+pub fn take_along(rig: &Rig, hub: &Hub, id: &str) {
+    std::fs::create_dir_all(hub.flow_folder()).unwrap();
+    let copy = rig.hub.flow(id).unwrap().code;
+    std::fs::copy(rig.hub.flow_folder().join(&copy), hub.flow_folder().join(&copy)).unwrap();
+}
+
+pub fn works(hub: &Hub, id: &str, step: &str) -> Option<String> {
+    let mut flow = hub.flow(id).unwrap();
+    flow.mark(step).and_then(|m| m.works.clone())
 }
 
 fn asks(rig: &Rig, id: &str) -> usize {
     until("the question", || {
         Some(rig.hub.flow(id).unwrap().asks().count()).filter(|c| *c > 0)
     })
+}
+
+fn only_tools(rig: &Rig, id: &str, prompt: &str) {
+    rig.emit(id, json!({"event": "turn", "prompt": prompt, "agent": []}));
+    rig.emit(
+        id,
+        json!({"event": "tool_call", "id": "c1", "title": "ls", "status": "completed"}),
+    );
+    rig.emit(id, json!({"event": "reply", "text": "", "stop_reason": "end_turn"}));
 }
 
 fn answer(rig: &Rig, id: &str, step: &str, choice: &str) -> Result<(), String> {
@@ -70,9 +92,7 @@ fn a_step_is_done_once_although_the_run_waits_and_the_service_starts_again() {
 
     let (hub, ..) = serve(&rig.shed, &kept(&rig));
     listen(&rig, &hub);
-    std::fs::create_dir_all(hub.flow_folder()).unwrap();
-    let copy = rig.hub.flow(&id).unwrap().code;
-    std::fs::copy(rig.hub.flow_folder().join(&copy), hub.flow_folder().join(&copy)).unwrap();
+    take_along(&rig, &hub, &id);
     hub.answer_flow(&id, "ship", Some(("Ship", ""))).unwrap();
     let done = until("the end", || Some(hub.flow(&id).unwrap()).filter(|f| !f.state.live()));
     assert_eq!(done.result, json!({"n": 1, "choice": "Ship"}));
@@ -127,6 +147,216 @@ fn an_agent_works_in_a_thread_and_hands_in_what_fits() {
         rig.session.store().thread(&thread.id).filter(|t| t.settled).map(|_| ())
     });
     assert!(give(json!({"all": []})).is_err());
+}
+
+#[test]
+fn a_run_goes_on_whose_code_ran_when_the_service_stopped() {
+    let rig = rig();
+    listen(&rig, &rig.hub);
+    let gate = rig.dir.path().join("gate");
+    let code = format!(
+        "import {{ existsSync }} from 'node:fs';
+         const later = () => new Promise((go) => setTimeout(go, 20));
+         {}",
+        body(&format!(
+            "while (!existsSync('{}')) await later(); return 'over';",
+            gate.display()
+        ))
+    );
+    write(&rig, "slow", &code);
+    let id = start(&rig, "slow");
+    until("the code", || {
+        Some(rig.hub.flow(&id).unwrap()).filter(|f| f.runs && !f.fresh)
+    });
+
+    let (hub, ..) = serve(&rig.shed, &kept(&rig));
+    listen(&rig, &hub);
+    take_along(&rig, &hub, &id);
+    std::fs::write(gate, "").unwrap();
+    hub.move_flows();
+    let done = until("the end", || {
+        Some(hub.flow(&id).unwrap()).filter(|f| !f.state.live() && !f.runs)
+    });
+    assert_eq!(done.result, json!("over"));
+}
+
+#[test]
+fn a_step_whose_agent_started_just_before_the_service_stopped_starts_no_second_one() {
+    let rig = rig();
+    listen(&rig, &rig.hub);
+    rig.project(false);
+    let code = body(
+        "const a = await w.agent('look', { project: 'repo', brief: 'Look around' });
+         const b = await w.agent('more', { thread: a.thread, brief: 'Look again' });
+         return b.text;",
+    );
+    write(&rig, "look", &code);
+    let id = start(&rig, "look");
+    let lost = |step: &str, prompt: &str| {
+        let works = || works(&rig.hub, &id, step);
+        let sent = || sent(&rig, prompt);
+        let thread = until("the agent", || works().filter(|_| sent() == 1));
+        let forget = rig.hub.with_flow(&id, |f| {
+            f.mark(step).unwrap().works = None;
+            Ok(())
+        });
+        forget.unwrap();
+        rig.hub.move_flows();
+        assert_eq!(until("the same agent", works), thread);
+        assert_eq!((sent(), rig.hub.snapshot().threads.len()), (1, 1));
+        rig.finish(&thread, prompt, &format!("{prompt} is done"));
+    };
+    lost("look", "Look around");
+    lost("more", "Look again");
+    assert_eq!(stands(&rig, &id, "done")["result"], "Look again is done");
+}
+
+#[test]
+fn a_new_start_finds_the_agent_of_a_step_that_was_not_written_down() {
+    let rig = rig();
+    listen(&rig, &rig.hub);
+    rig.project(false);
+    let code = "return (await w.agent('look', { project: 'repo', brief: 'Look around' })).text;";
+    write(&rig, "look", &body(code));
+    let id = start(&rig, "look");
+    let thread = until("the agent", || works(&rig.hub, &id, "look"));
+    until("the prompt", || (sent(&rig, "Look around") == 1).then_some(()));
+    rig.emit(&thread, json!({"event": "turn", "prompt": "Look around", "agent": []}));
+    until("the turn", || {
+        let world = rig.hub.world();
+        (world.thread(&thread).unwrap().status == Status::Working).then_some(())
+    });
+    let forget = rig.hub.with_flow(&id, |f| {
+        f.mark("look").unwrap().works = None;
+        Ok(())
+    });
+    forget.unwrap();
+    let (hub, ..) = serve(&rig.shed, &kept(&rig));
+    listen(&rig, &hub);
+    take_along(&rig, &hub, &id);
+    hub.move_flows();
+    assert_eq!(until("the same agent", || works(&hub, &id, "look")), thread);
+    rig.emit(&thread, json!({"event": "text", "text": "All seen"}));
+    rig.emit(
+        &thread,
+        json!({"event": "reply", "text": "", "stop_reason": "end_turn"}),
+    );
+    let done = until("the end", || Some(hub.flow(&id).unwrap()).filter(|f| !f.state.live()));
+    assert_eq!((done.result, sent(&rig, "Look around")), (json!("All seen"), 1));
+}
+
+#[test]
+fn a_paused_run_goes_on_with_the_agent_it_could_not_write_down() {
+    let rig = rig();
+    listen(&rig, &rig.hub);
+    rig.project(false);
+    let code = "return (await w.agent('look', { project: 'repo', brief: 'Look around' })).text;";
+    write(&rig, "look", &body(code));
+    let id = start(&rig, "look");
+    let thread = until("the agent", || works(&rig.hub, &id, "look"));
+    until("the prompt", || (sent(&rig, "Look around") == 1).then_some(()));
+    let broke = rig.hub.with_flow(&id, |f| {
+        let mark = f.mark("look").unwrap();
+        (mark.works, mark.error) = (None, Some("the disk is full".into()));
+        f.pause("the disk is full");
+        Ok(())
+    });
+    broke.unwrap();
+    rig.act("flow.resume", &[("id", &id)]).unwrap();
+    assert_eq!(until("the same agent", || works(&rig.hub, &id, "look")), thread);
+    rig.finish(&thread, "Look around", "All seen");
+    assert_eq!(stands(&rig, &id, "done")["result"], "All seen");
+    assert_eq!((sent(&rig, "Look around"), rig.hub.snapshot().threads.len()), (1, 1));
+}
+
+#[test]
+fn a_step_gets_the_answer_to_its_own_message() {
+    let rig = rig();
+    listen(&rig, &rig.hub);
+    let id = idle(&rig);
+    let step = |name: &str, brief: &str| {
+        let code = format!("return (await w.agent('{name}', {{ thread: '{id}', brief: '{brief}' }})).text;");
+        write(&rig, name, &body(&code));
+        let run = start(&rig, name);
+        until("the prompt", || (sent(&rig, brief) == 1).then_some(()));
+        run
+    };
+    let quiet = step("quiet", "Look here");
+    only_tools(&rig, &id, "Look here");
+    assert_eq!(stands(&rig, &quiet, "done")["result"], "");
+    let busy = step("busy", "Look there");
+    rig.emit(&id, json!({"event": "turn", "prompt": "Look there", "agent": []}));
+    until("the turn", || {
+        (rig.detail(&id).thread.status == Status::Working).then_some(())
+    });
+    send(&rig, &id, "And the hall", false);
+    rig.emit(&id, json!({"event": "text", "text": "Seen"}));
+    rig.emit(&id, json!({"event": "reply", "text": "", "stop_reason": "end_turn"}));
+    until("the next prompt", || (sent(&rig, "And the hall") == 1).then_some(()));
+    rig.turn(&id, "And the hall", "Clean");
+    assert_eq!(stands(&rig, &busy, "done")["result"], "Seen");
+}
+
+#[test]
+fn a_cancelled_run_stops_the_agent_that_was_reminded_of_its_result() {
+    let rig = rig();
+    listen(&rig, &rig.hub);
+    rig.project(false);
+    let code = "await w.agent('list', { project: 'repo', brief: 'List them', returns: { type: 'object' } });";
+    write(&rig, "list", &body(code));
+    let id = start(&rig, "list");
+    let thread = until("the agent", || works(&rig.hub, &id, "list"));
+    until("the prompt", || (sent(&rig, "List them") == 1).then_some(()));
+    rig.turn(&thread, "List them", "I forgot the tool");
+    let reminder = "still waits for your result";
+    until("the reminder", || (sent(&rig, reminder) == 1).then_some(()));
+    let prompt = crate::rig::plain(rig.prompts().last().unwrap());
+    rig.emit(&thread, json!({"event": "turn", "prompt": prompt, "agent": []}));
+    until("the turn", || {
+        let world = rig.hub.world();
+        (world.thread(&thread).unwrap().status == Status::Working).then_some(())
+    });
+    assert!(!cancelled(&rig));
+    rig.act("flow.cancel", &[("id", &id)]).unwrap();
+    until("the stop", || cancelled(&rig).then_some(()));
+}
+
+#[test]
+fn a_step_that_waits_behind_other_work_is_taken_back_without_stopping_that() {
+    let rig = rig();
+    listen(&rig, &rig.hub);
+    let id = rig.start(&rig.project(false), false).id;
+    until("the prompt", || (rig.prompts().len() == 1).then_some(()));
+    rig.emit(
+        &id,
+        json!({"event": "turn", "prompt": "Fix the login page", "agent": []}),
+    );
+    until("the turn", || {
+        (rig.detail(&id).thread.status == Status::Working).then_some(())
+    });
+    let code = |brief: &str| {
+        body(&format!(
+            "const a = await w.agent('more', {{ thread: '{id}', brief: '{brief}' }}); return a.text;"
+        ))
+    };
+    let queued = || rig.hub.world().live(&id).unwrap().record.queued();
+    write(&rig, "first", &code("Look here"));
+    let first = start(&rig, "first");
+    until("the queue", || (queued() == ["Look here"]).then_some(()));
+    rig.act("flow.cancel", &[("id", &first)]).unwrap();
+    assert_eq!(queued(), [""; 0]);
+    write(&rig, "second", &code("Look there"));
+    let second = start(&rig, "second");
+    until("the queue", || (queued() == ["Look there"]).then_some(()));
+    assert!(rig.hub.take_result(&id, &json!(1)).is_err());
+    rig.call(ThreadCall::Unqueue {
+        thread: id.clone(),
+        index: 0,
+    });
+    let paused = stands(&rig, &second, "paused");
+    assert!(paused["why"].as_str().unwrap().contains("taken back"), "{paused}");
+    assert_eq!(rig.hub.world().thread(&id).unwrap().status, Status::Working);
+    assert_eq!(rig.prompts().len(), 1);
 }
 
 #[test]

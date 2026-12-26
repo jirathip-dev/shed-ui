@@ -1,5 +1,5 @@
 use std::path::Path as Folder;
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError};
 
 use axum::Json;
 use axum::body::Bytes;
@@ -9,20 +9,31 @@ use axum::response::{IntoResponse, Response};
 use shed_ui_core::{Access, Body, Event, Item, Project, Reply, Status, Thread, fmt};
 use shed_ui_forge::parcel::{self, Berth};
 
+use super::after::{fresh, receipt};
 use super::repository;
 use super::send::{Arrived, Code, Load};
 use crate::calls::told;
 use crate::config::host;
-use crate::db::Record;
+use crate::db::{Held, Record};
 use crate::hub::{Hub, Live, Seat};
 use crate::outside::{Level, Outsider};
 use crate::{Error, fail, moment, now};
 
-const LARGEST: usize = 90 << 20;
+/// The most that a linked computer sends at once.
+pub const LARGEST: usize = 90 << 20;
 
 enum Why {
     Lacks,
     Wrong(Error),
+}
+
+impl Why {
+    fn beside(self, at: &str) -> Self {
+        match self {
+            Self::Wrong(why) => Self::Wrong(Error(format!("{}. What arrived stays there at {at}", why.0))),
+            Self::Lacks => self,
+        }
+    }
 }
 
 impl<E: Into<Error>> From<E> for Why {
@@ -48,7 +59,7 @@ fn split(bytes: &[u8], at: usize) -> Result<(&[u8], &[u8]), Error> {
 }
 
 /// The linked computer that asks, when it may do more than read, and what it sent.
-pub async fn given(hub: &Arc<Hub>, request: Request) -> Result<(Outsider, Bytes), Response> {
+pub async fn given(hub: &Arc<Hub>, request: Request, most: usize) -> Result<(Outsider, Bytes), Response> {
     let (parts, body) = request.into_parts();
     let own = Arc::clone(hub);
     let who = tokio::task::spawn_blocking(move || own.outsider(&parts.headers)).await;
@@ -59,7 +70,7 @@ pub async fn given(hub: &Arc<Hub>, request: Request) -> Result<(Outsider, Bytes)
     let Some(who) = who else {
         return Err(StatusCode::UNAUTHORIZED.into_response());
     };
-    match axum::body::to_bytes(body, LARGEST).await {
+    match axum::body::to_bytes(body, most).await {
         Ok(bytes) => Ok((who, bytes)),
         Err(_) => Err((StatusCode::UNPROCESSABLE_ENTITY, "That is too large").into_response()),
     }
@@ -67,7 +78,7 @@ pub async fn given(hub: &Arc<Hub>, request: Request) -> Result<(Outsider, Bytes)
 
 /// Keep a file for a thread that a linked computer starts next.
 pub async fn take_file(State(hub): State<Arc<Hub>>, Path(name): Path<String>, request: Request) -> Response {
-    let bytes = match given(&hub, request).await {
+    let bytes = match given(&hub, request, LARGEST).await {
         Ok((_, bytes)) => bytes,
         Err(no) => return no,
     };
@@ -80,7 +91,7 @@ pub async fn take_file(State(hub): State<Arc<Hub>>, Path(name): Path<String>, re
 
 /// Take in a thread that continues here.
 pub async fn bring(State(hub): State<Arc<Hub>>, request: Request) -> Response {
-    let (who, bytes) = match given(&hub, request).await {
+    let (who, bytes) = match given(&hub, request, LARGEST).await {
         Ok(given) => given,
         Err(no) => return no,
     };
@@ -209,6 +220,7 @@ impl Hub {
                 self.give_worktree(thread, project, Some(&code.head), None)?;
             }
         }
+        self.world().keep(&thread.id, |r| r.unmade = false)?;
         parcel::fill(Folder::new(&at), &load.key)?;
         let more = parcel::keep_more(repo, &load.key, &code.more);
         if !more.is_empty() {
@@ -217,7 +229,7 @@ impl Hub {
         Ok(notes)
     }
 
-    fn insert(&self, record: Record, items: &[Item]) -> Result<(), Error> {
+    fn insert(&self, record: Record, items: &[Item]) -> Result<u64, Error> {
         let id = record.thread.id.clone();
         let mut world = self.world();
         world.db.save(&record, items)?;
@@ -225,12 +237,39 @@ impl Hub {
             record,
             ..Live::default()
         };
+        let turn = live.turn;
         world.threads.insert(id, live);
-        Ok(())
+        Ok(turn)
     }
 
     fn land(self: &Arc<Self>, who: &Outsider, bytes: &[u8]) -> Result<String, Why> {
-        let (mut load, rest) = parted(bytes)?;
+        let (load, rest) = parted(bytes)?;
+        let name = load.id.as_ref().filter(|id| id.len() <= 64).map(|id| receipt(who, id));
+        let Some(name) = name else {
+            return self.bring_in(who, load, rest, None);
+        };
+        let _alone = self.doing.alone(&name);
+        if let Some(there) = self.received(&name)? {
+            return Ok(there);
+        }
+        if !fresh(&name) {
+            return Err(Why::Wrong(Error(
+                "This move is too old to arrive. Start it again".into(),
+            )));
+        }
+        if self.gave_up(&name)? {
+            return Err(Why::Wrong(Error("This move was given up before it arrived".into())));
+        }
+        self.bring_in(who, load, rest, Some(name))
+    }
+
+    fn bring_in(
+        self: &Arc<Self>,
+        who: &Outsider,
+        mut load: Load,
+        rest: &[u8],
+        name: Option<String>,
+    ) -> Result<String, Why> {
         let (bundle, rest) = split(rest, load.bundle)?;
         let mut thread = self.guest_thread(who, &load)?;
         let project = load.code.as_ref().map(|c| self.home_of(who, c)).transpose()?;
@@ -246,33 +285,60 @@ impl Hub {
             repo: repo.clone(),
             by: who.computer.clone(),
             carry: told(&items),
+            landing: Some(who.name.clone()),
+            unready: thread.worktree,
+            unmade: thread.worktree,
             thread: thread.clone(),
             ..Record::default()
         };
-        self.insert(record, &items)?;
+        let turn = self.insert(record, &items)?;
         let made = self.placed(&mut thread, (&load, project.as_ref()), (&store, &file));
         std::fs::remove_dir_all(&store).ok();
         if let (Some(repo), true) = (&repo, load.code.is_some()) {
             parcel::tidy(Folder::new(repo), &load.key);
         }
-        let notes = match made {
-            Ok(notes) => notes,
-            Err(why) => {
-                if let Some(repo) = &repo {
-                    shed_ui_forge::git::drop_worktree(Folder::new(repo), Folder::new(&thread.cwd)).ok();
-                }
-                self.delete_thread(&thread.id, false).ok();
-                return Err(why);
-            }
-        };
+        let made = made.and_then(|notes| Ok(self.landed(&thread, notes, (name, load.next))?));
+        if let Err(why) = made {
+            let left = repo.is_some_and(|repo| self.leaves(&thread, Folder::new(&repo)));
+            self.delete_thread(&thread.id, false).ok();
+            return Err(if left { why.beside(&thread.cwd) } else { why });
+        }
+        self.emit(Event::Resync);
+        let (hub, id) = (Arc::clone(self), thread.id);
+        let own = id.clone();
+        std::thread::spawn(move || hub.wake_up(&own, turn));
+        Ok(id)
+    }
+
+    fn leaves(&self, thread: &Thread, repo: &Folder) -> bool {
+        let at = Folder::new(&thread.cwd);
+        let own = self.world().live(&thread.id).is_ok_and(|l| !l.record.unmade);
+        at.exists() && !(own && shed_ui_forge::git::remove_worktree(repo, at).is_ok())
+    }
+
+    fn landed(
+        &self,
+        thread: &Thread,
+        notes: Vec<String>,
+        (name, next): (Option<String>, Option<String>),
+    ) -> Result<(), Error> {
         for text in notes {
             self.world().say(&thread.id, &|e| self.emit(e), Body::Note { text })?;
         }
-        self.edit(&thread.id, |r| r.thread.branch.clone_from(&thread.branch))?;
-        self.emit(Event::Resync);
-        let (hub, id) = (Arc::clone(self), thread.id.clone());
-        std::thread::spawn(move || hub.wake_up(&thread, load.next.as_deref()));
-        Ok(id)
+        let next = next.map(|text| Held {
+            text,
+            ..Held::default()
+        });
+        let change = |r: &mut Record| {
+            r.thread.branch.clone_from(&thread.branch);
+            r.landing = None;
+            r.took.extend(name.clone());
+            r.held.extend(next);
+        };
+        match &name {
+            Some(name) => self.edit_with_receipt(&thread.id, name, change),
+            None => self.edit(&thread.id, change).map(drop),
+        }
     }
 
     fn placed(
@@ -292,20 +358,27 @@ impl Hub {
         Ok(self.settle_in(thread, repo, (load, code, project))?)
     }
 
-    fn wake_up(self: &Arc<Self>, thread: &Thread, next: Option<&str>) {
-        let id = &thread.id;
-        if thread.worktree
-            && let Err(e) = self.prepared(thread)
-        {
-            self.failed(id, &e);
+    fn wake_up(self: &Arc<Self>, id: &str, turn: u64) {
+        let Ok(launching) = self.world().live(id).map(|l| Arc::clone(&l.launching)) else {
+            return;
+        };
+        let alone = launching.lock().unwrap_or_else(PoisonError::into_inner);
+        let done = self.ready(id);
+        drop(alone);
+        let mut world = self.world();
+        if world.live(id).map_or(true, |l| l.turn != turn) {
             return;
         }
-        self.edit(id, |r| (r.thread.status, r.thread.unread) = (Status::Idle, true))
-            .ok();
-        if let Some(next) = next
-            && let Err(e) = self.send(id, next, Vec::new())
-        {
-            self.failed(id, &e);
+        let up = done.and_then(|()| {
+            world.edit(id, &|e| self.emit(e), |r| {
+                (r.thread.status, r.thread.unread) = (Status::Idle, true);
+                r.due = !r.held.is_empty() && !r.halted;
+            })
+        });
+        drop(world);
+        let sent = up.and_then(|_| self.send_due(id));
+        if let Err(e) = sent {
+            self.failed(id, turn, &e);
         }
     }
 }

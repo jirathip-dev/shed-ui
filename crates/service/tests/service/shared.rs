@@ -1,10 +1,12 @@
 use std::path::Path;
 
 use serde_json::json;
+use shed_client::proto::Method;
+use shed_ui_core::call::StartThread;
 use shed_ui_core::shared::Shared;
-use shed_ui_core::{Project, Status, TerminalCall, Thread, ThreadCall};
+use shed_ui_core::{FilesCall, Project, ProjectCall, Reply, Status, TerminalCall, Thread, ThreadCall};
 
-use crate::rig::{Rig, rig, texts, until};
+use crate::rig::{Rig, plain, rig, texts, until};
 
 fn write(project: &Project, file: &serde_json::Value) {
     std::fs::write(Path::new(&project.path).join("shed-ui.json"), file.to_string()).unwrap();
@@ -142,4 +144,112 @@ fn a_projects_own_command_makes_and_removes_its_worktrees_elsewhere() {
     write(&project, &file("echo hello"));
     trust(&rig);
     failed("It made no worktree");
+    let there = home.join("there");
+    std::fs::create_dir_all(&there).unwrap();
+    std::fs::write(there.join("mine.txt"), "unsaved").unwrap();
+    let taken = Thread {
+        cwd: there.display().to_string(),
+        ..thread
+    };
+    let refused = rig.hub.give_worktree(&taken, &now(&rig), None, None).unwrap_err().0;
+    assert!(refused.contains("something at"), "{refused}");
+    assert_eq!(std::fs::read_to_string(there.join("mine.txt")).unwrap(), "unsaved");
+}
+
+#[test]
+fn what_a_failed_command_left_behind_stays_and_is_never_worked_in() {
+    let rig = rig();
+    let project = rig.project(true);
+    let create = "mkdir -p \"$SHED_UI_WORKTREE\" && echo mine > \"$SHED_UI_WORKTREE/mine.txt\" && exit 1";
+    write(&project, &json!({"layout": {"create": create}}));
+    trust(&rig);
+    let thread = rig.start(&project, true);
+    let failed = |why: &str| {
+        until(why, || {
+            let now = rig.detail(&thread.id).thread;
+            (now.status == Status::Failed && now.error?.contains(why)).then_some(())
+        });
+    };
+    failed("so it stays at");
+    rig.call(ThreadCall::Send {
+        thread: thread.id.clone(),
+        text: "Go on".into(),
+        files: Vec::new(),
+        now: false,
+    });
+    failed("was not made");
+    let save = FilesCall::Save {
+        thread: thread.id.clone(),
+        path: "mine.txt".into(),
+        was: "mine\n".into(),
+        text: "theirs\n".into(),
+    };
+    let no = rig.session.call(save).unwrap_err().to_string();
+    assert!(no.contains("was not made"), "{no}");
+    let beside = StartThread {
+        project: thread.project.clone(),
+        text: "Look here too".into(),
+        agent: "claude-acp".into(),
+        beside: Some(thread.id.clone()),
+        ..StartThread::default()
+    };
+    let no = rig.session.call(ThreadCall::Start(beside)).unwrap_err().to_string();
+    assert!(no.contains("is not there"), "{no}");
+    assert_eq!(rig.hub.snapshot().threads.len(), 1);
+    let left = std::fs::read_to_string(Path::new(&thread.cwd).join("mine.txt"));
+    assert_eq!((left.unwrap().as_str(), rig.prompts().len()), ("mine\n", 0));
+}
+
+fn moves_on(stage: &serde_json::Value, why: &str, elsewhere: bool) {
+    let rig = rig();
+    write(&rig.project(true), stage);
+    trust(&rig);
+    let thread = rig.start(&now(&rig), true);
+    until("the failure", || {
+        let now = rig.detail(&thread.id).thread;
+        (now.status == Status::Failed && now.error?.contains(why)).then_some(())
+    });
+    let other = rig.dir.path().join("other");
+    std::fs::create_dir(&other).unwrap();
+    let path = other.display().to_string();
+    let Reply::Project { project } = rig.call(ProjectCall::Add { path }) else {
+        panic!()
+    };
+    let setup = [("id", project.id.as_str()), ("setup", "echo x >> wrong.txt")];
+    rig.act("project.setup", &setup).unwrap();
+    let moved = rig.call(ThreadCall::Relocate {
+        thread: thread.id.clone(),
+        project: elsewhere.then(|| project.id.clone()),
+    });
+    let Reply::Thread { thread: moved } = moved else {
+        panic!()
+    };
+    assert_ne!(moved.cwd, thread.cwd);
+    rig.call(ThreadCall::Send {
+        thread: thread.id.clone(),
+        text: "Go on".into(),
+        files: Vec::new(),
+        now: false,
+    });
+    let sent = until("the prompt", || {
+        let now = rig.hub.world().thread(&thread.id).unwrap().clone();
+        assert_ne!(now.status, Status::Failed, "{:?}", now.error);
+        rig.prompts().first().cloned()
+    });
+    rig.finish(&thread.id, &plain(&sent), "Done");
+    let seen = rig.shed.seen();
+    let runs: Vec<_> = seen.iter().filter(|(m, _)| *m == Method::Run).collect();
+    assert_eq!((runs.len(), rig.prompts().len()), (1, 1));
+    assert_eq!(runs[0].1["cwd"], moved.cwd.as_str());
+    assert!(!Path::new(&moved.cwd).join("wrong.txt").exists());
+}
+
+#[test]
+fn a_thread_whose_worktree_failed_goes_on_in_another_place() {
+    let unmade = json!({"layout": {"create": "exit 1"}});
+    let unready = json!({"setup": "exit 1"});
+    for elsewhere in [true, false] {
+        moves_on(&unmade, "", elsewhere);
+        moves_on(&unready, "preparation failed", elsewhere);
+    }
 }

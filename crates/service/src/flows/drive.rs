@@ -145,6 +145,7 @@ impl Hub {
     fn advance(self: &Arc<Self>, id: &str) -> Result<bool, Error> {
         let flow = self.flow(id)?;
         if flow.state != State::Running {
+            self.stop_agents(&flow);
             return if flow.cleans && !flow.state.live() {
                 self.clean(&flow).map(|()| false)
             } else {
@@ -163,15 +164,19 @@ impl Hub {
             }
         }
         let flow = self.with_flow(id, |f| {
-            let was = f.clone();
+            f.runs = f.state == State::Running && (f.fresh || f.runs || !f.marks.iter().any(Mark::waits));
             f.fresh = false;
-            Ok(was)
+            Ok(f.clone())
         })?;
-        if flow.state != State::Running || !flow.fresh {
+        if !flow.runs {
             return Ok(false);
         }
-        let opened = self.run_code(&flow, "run", &json!(null))?;
-        Ok(opened || self.flow(id)?.fresh)
+        let opened = self.run_code(&flow, "run", &json!(null));
+        let fresh = self.with_flow(id, |f| {
+            f.runs = false;
+            Ok(f.fresh)
+        })?;
+        Ok(opened? || fresh)
     }
 
     pub(super) fn run_code(self: &Arc<Self>, flow: &Flow, what: &str, end: &Value) -> Result<bool, Error> {

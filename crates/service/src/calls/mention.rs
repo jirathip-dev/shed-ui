@@ -165,10 +165,7 @@ impl Hub {
         } else {
             format!("{}\n\n{NAMED}\n{}", prompt.text, lines.join("\n"))
         };
-        Ok(Held {
-            text,
-            files: prompt.files.clone(),
-        })
+        Ok(Held::new(text, prompt.files.clone()))
     }
 }
 

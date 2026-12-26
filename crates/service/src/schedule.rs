@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use shed_ui_core::call::StartThread;
 use shed_ui_core::{Access, Reply};
 
+use crate::db::Held;
 use crate::hooks::Hook;
 use crate::hub::{Hub, Seat};
 use crate::{Error, fail};
@@ -241,7 +242,11 @@ impl Hub {
         if task.aim == Aim::Fresh && !busy {
             self.clear(id)?;
         }
-        self.send_call(id, task.prompt.clone(), Vec::new(), task.joins)?;
+        let prompt = Held {
+            text: task.prompt.clone(),
+            ..Held::default()
+        };
+        self.send_call(id, prompt, task.joins)?;
         if !busy {
             self.edit(id, |r| r.quiet = true)?;
         }

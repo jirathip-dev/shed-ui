@@ -4,8 +4,9 @@ use shed_ui_core::shared::FILE;
 use shed_ui_core::{Project, Thread};
 use shed_ui_forge::git;
 
-use super::checkout::Checkout;
+use super::checkout::{Checkout, beside};
 use super::find::{Kind, of_project};
+use super::layout::loose_beside;
 use crate::hub::Hub;
 use crate::{Error, fail};
 
@@ -13,6 +14,23 @@ fn moved(project: &Project, thread: &Thread) -> Vec<Checkout> {
     let cwd = Path::new(&thread.cwd);
     let all = of_project(project).into_iter().map(|f| Checkout::moved(f, cwd));
     all.filter(|c| c.kind != Kind::Module).collect()
+}
+
+fn unmake(project: &Project, thread: &Thread) -> bool {
+    let (cwd, _still) = (Path::new(&thread.cwd), crate::files::still());
+    let there = moved(project, thread);
+    let known: Vec<_> = there.iter().map(|c| c.path.clone()).collect();
+    let here: Vec<&Checkout> = there.iter().filter(|c| !c.missing).collect();
+    let own = here.iter().any(|c| c.kind == Kind::Own);
+    let clean = |c: &&Checkout| git::unkept(&c.path, &known).is_ok_and(|n| n == 0);
+    if !here.iter().all(clean) || (!own && loose_beside(cwd, &there) > 0) {
+        return false;
+    }
+    let gone = |c: &&Checkout| git::remove_worktree(&c.source, &c.path).is_ok();
+    if !here.iter().all(gone) {
+        return false;
+    }
+    own || !cwd.exists() || std::fs::remove_dir_all(cwd).is_ok()
 }
 
 impl Hub {
@@ -41,6 +59,15 @@ impl Hub {
         base: Option<&str>,
         chosen: Option<&[String]>,
     ) -> Result<(), Error> {
+        let cwd = Path::new(&thread.cwd);
+        for at in [cwd, &beside(cwd)] {
+            if at.symlink_metadata().is_ok() {
+                return fail(format!(
+                    "There is something at {} already, and it was left alone",
+                    at.display()
+                ));
+            }
+        }
         let shared = project.shared.as_ref().and_then(|s| s.layout.as_ref());
         if shared.is_none_or(|l| l.create.trim().is_empty()) {
             return self.lay_out(thread, project, base, chosen);
@@ -76,11 +103,13 @@ impl Hub {
             ),
             Err(why) => why.0,
         };
-        for at in there.iter().filter(|c| !c.missing) {
-            git::drop_worktree(&at.source, &at.path).ok();
+        if unmake(project, thread) {
+            return fail(format!("The project's worktree command failed:\n{why}"));
         }
-        std::fs::remove_dir_all(&thread.cwd).ok();
-        fail(format!("The project's worktree command failed:\n{why}"))
+        fail(format!(
+            "The project's worktree command failed. What it made has changes, so it stays at {}:\n{why}",
+            thread.cwd
+        ))
     }
 
     /// Let the project's own command clean up before a worktree goes.

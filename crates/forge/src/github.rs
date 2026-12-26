@@ -65,7 +65,13 @@ impl Github {
         format!("repos/{{owner}}/{{repo}}/pulls/{number}/{rest}")
     }
 
-    fn review(&self, number: u64, how: &str, text: &str, notes: &[Note]) -> Result<String, Error> {
+    fn review(
+        &self,
+        number: u64,
+        (how, head): (&str, Option<&str>),
+        text: &str,
+        notes: &[Note],
+    ) -> Result<String, Error> {
         let event = match how {
             "approve" => "APPROVE",
             "request-changes" => "REQUEST_CHANGES",
@@ -74,6 +80,9 @@ impl Github {
         let mut words = vec!["api".to_owned(), Self::at(number, "reviews")];
         words.extend(["-f".to_owned(), format!("event={event}")]);
         words.extend(["-f".to_owned(), format!("body={text}")]);
+        if let Some(head) = head {
+            words.extend(["-f".to_owned(), format!("commit_id={head}")]);
+        }
         for note in notes {
             let side = if note.new.is_some() { "RIGHT" } else { "LEFT" };
             words.extend(["-f".to_owned(), format!("comments[][path]={}", note.path)]);
@@ -197,7 +206,9 @@ impl Forge for Github {
         let number = &number.to_string();
         match step {
             Move::Comment(text) => self.run(&["pr", "comment", number, "--body", text]),
-            Move::Review { how, text, notes } if !notes.is_empty() => self.review(whole, how, text, notes),
+            Move::Review { how, text, notes, head } if !notes.is_empty() || head.is_some() => {
+                self.review(whole, (how, head), text, notes)
+            }
             Move::Review { how, text, .. } => {
                 let how = match how {
                     "approve" => "--approve",

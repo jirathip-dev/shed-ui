@@ -66,6 +66,30 @@ fn a_pull_request_that_got_new_commits_is_not_merged_before_they_were_loaded() {
 }
 
 #[test]
+fn a_review_is_for_the_commit_that_was_looked_at() {
+    let rig = rig();
+    let project = on_github(&rig);
+    let push = rig.dir.path().join("push");
+    let script = |pushes: &str| {
+        let (one, two) = (pull(&json!({})), pull(&json!({"headRefOid": "bbb222"})));
+        let push = push.display();
+        rig.gh(&format!(
+            "case \"$*\" in 'pr view'*) if [ -e '{push}' ]; then cat <<'X'\n{two}\nX\nelse cat <<'X'\n{one}\nX\nfi;; \
+             'pr diff'*) {pushes} echo 'diff --git a/a b/a';; 'api --paginate'*) echo '[]';; esac"
+        ));
+    };
+    let approve = || act(&rig, &project, "pull.review", &[("head", HEAD), ("how", "approve")]);
+    script(&format!("touch '{}';", push.display()));
+    assert!(approve().unwrap_err().contains("New commits were pushed"));
+    assert!(!rig.asked().contains("pulls/7/reviews"));
+    std::fs::remove_file(&push).unwrap();
+    script("");
+    approve().unwrap();
+    let wanted = format!("pulls/7/reviews -f event=APPROVE -f body= -f commit_id={HEAD}");
+    assert!(rig.asked().contains(&wanted), "{}", rig.asked());
+}
+
+#[test]
 fn a_pull_request_is_edited_given_reviewers_and_taken_back() {
     let rig = rig();
     let project = on_github(&rig);

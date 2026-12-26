@@ -11,8 +11,12 @@ fn code(rig: &Rig) -> String {
 }
 
 pub fn link(here: &Rig, there: &Rig, level: &str) -> String {
+    link_at(here, there, &there.url, level)
+}
+
+pub fn link_at(here: &Rig, there: &Rig, url: &str, level: &str) -> String {
     let code = code(there);
-    let args = [("address", there.url.as_str()), ("code", &code), ("level", level)];
+    let args = [("address", url), ("code", &code), ("level", level)];
     let place = here.act("computer.link", &args).unwrap().place.unwrap();
     place.strip_prefix("computer/").unwrap().to_owned()
 }

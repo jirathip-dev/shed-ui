@@ -275,7 +275,7 @@ impl Forge for TanStack {
         let at = format!("/pulls/{number}");
         match step {
             Move::Comment(said) => self.say(number, said),
-            Move::Review { how, text, notes } => self.review(number, (how, text), notes),
+            Move::Review { how, text, notes, .. } => self.review(number, (how, text), notes),
             Move::Merge(merge) => self.merge(number, merge),
             Move::Edit(words) => self.put(Method::PATCH, &at, &words.under("title", "body")),
             Move::Ask { add, drop } => {

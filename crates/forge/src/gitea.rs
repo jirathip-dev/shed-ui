@@ -214,7 +214,7 @@ impl Forge for Gitea {
     fn change(&self, number: u64, step: Move<'_>) -> Result<(), Error> {
         match step {
             Move::Comment(said) => self.say(number, said),
-            Move::Review { how, text, notes } => {
+            Move::Review { how, text, notes, head } => {
                 let event = match how {
                     "approve" => "APPROVED",
                     "request-changes" => "REQUEST_CHANGES",
@@ -226,7 +226,8 @@ impl Forge for Gitea {
                            "old_position": if n.new.is_some() { 0 } else { n.line() }})
                 };
                 let notes: Vec<Value> = notes.iter().map(note).collect();
-                let ask = json!({"event": event, "body": text, "comments": notes});
+                let ask =
+                    json!({"event": event, "body": text, "comments": notes, "commit_id": head.unwrap_or_default()});
                 self.rest.send(Method::POST, &at, &ask).map(drop)
             }
             Move::Merge(merge) => self.merge(number, merge),

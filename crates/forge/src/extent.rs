@@ -58,7 +58,7 @@ pub fn put_back(repo: &Path, at: &Path, branch: &str, extent: &Extent) -> Result
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::git::{branch, commit, status};
+    use crate::git::{branch, commit, status, unkept};
 
     fn repo(at: &Path) {
         std::fs::create_dir_all(at.join("web")).unwrap();
@@ -94,6 +94,42 @@ mod tests {
         let other = dir.path().join("trees/two");
         assert!(add(&from, &other, "ui/y", None, &extent(&["--stdin"])).is_err());
         assert!(!other.exists() && !knows(&from, "refs/heads/ui/y"));
+    }
+
+    #[test]
+    fn work_in_a_submodule_counts_although_git_is_told_to_overlook_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let [inner, outer] = ["inner", "outer"].map(|n| dir.path().join(n));
+        for at in [&inner, &outer] {
+            repo(at);
+        }
+        let local = ["-c", "protocol.file.allow=always", "submodule"];
+        let from = inner.display().to_string();
+        git(&outer, &[&local[..], &["add", "-q", &from, "lib"]].concat()).unwrap();
+        git(&outer, &["config", "-f", ".gitmodules", "submodule.lib.ignore", "all"]).unwrap();
+        commit(&outer, "lib", &[]).unwrap();
+        let at = dir.path().join("tree");
+        add_worktree(&outer, &at, "x", None, true).unwrap();
+        assert_eq!(unkept(&at, &[]).unwrap(), 0);
+        git(&at, &[&local[..], &["update", "-q", "--init"]].concat()).unwrap();
+        assert_eq!(unkept(&at, &[]).unwrap(), 0);
+        let lib = at.join("lib");
+        std::fs::write(lib.join("c"), "edited").unwrap();
+        assert!(unkept(&at, &[]).unwrap() > 0);
+        for (key, value) in [("user.email", "t@example.com"), ("user.name", "t")] {
+            git(&lib, &["config", key, value]).unwrap();
+        }
+        commit(&lib, "only here", &[]).unwrap();
+        git(&lib, &["branch", "kept"]).unwrap();
+        git(&lib, &["checkout", "-q", "HEAD~1"]).unwrap();
+        assert!(unkept(&at, &[]).unwrap() > 0);
+        git(&lib, &["push", "-q", "origin", "kept"]).unwrap();
+        assert_eq!(unkept(&at, &[]).unwrap(), 0);
+        repo(&at.join("extra"));
+        assert_eq!(unkept(&at, &[]).unwrap(), 1);
+        assert_eq!(unkept(&at, &[at.join("extra")]).unwrap(), 0);
+        std::fs::write(lib.join(".git"), "gitdir: nowhere").unwrap();
+        assert!(unkept(&at, &[]).is_err());
     }
 
     #[test]

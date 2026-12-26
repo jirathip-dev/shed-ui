@@ -284,7 +284,7 @@ impl Forge for Bitbucket {
     fn change(&self, number: u64, step: Move<'_>) -> Result<(), Error> {
         match step {
             Move::Comment(said) => self.say(number, &json!({"content": {"raw": said}})),
-            Move::Review { how, text, notes } => self.review(number, how, text, notes),
+            Move::Review { how, text, notes, .. } => self.review(number, how, text, notes),
             Move::Merge(merge) => self.merge(number, merge),
             Move::Ready => self.put(number, "draft", false.into()),
             Move::Edit(words) => {

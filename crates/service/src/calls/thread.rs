@@ -5,14 +5,17 @@ use shed_client::proto::{Applied, Method, SetParams, Setting};
 use shed_ui_core::{Access, Defaults, Event, Reply, Status, ThreadCall};
 
 use super::turn::policy;
+use crate::db::{Held, Record};
 use crate::hub::Hub;
+use crate::marks::Trace;
+use crate::repos::Wish;
 use crate::{Error, fail};
 use shed_ui_forge::git;
 
 impl Hub {
     pub(super) fn thread_call(self: &Arc<Self>, call: ThreadCall) -> Result<Reply, Error> {
         match call {
-            ThreadCall::Start(start) => self.start_call(start),
+            ThreadCall::Start(start) => self.start_call(start, None),
             ThreadCall::Open { thread } => self.open_thread(&thread),
             ThreadCall::Unread { thread } => self.edit(&thread, |r| r.thread.unread = !r.thread.settled),
             ThreadCall::Seen { thread } => self.edit(&thread, |r| r.thread.unread = false),
@@ -21,11 +24,11 @@ impl Hub {
                 text,
                 files,
                 now,
-            } => self.send_call(&thread, text, files, now),
+            } => self.send_call(&thread, Held::new(text, files), now),
             ThreadCall::Hurry { thread, index } => self.hurry(&thread, index),
             ThreadCall::Resume { thread } => self.resume(&thread),
             ThreadCall::Unqueue { thread, index } => self.unqueue(&thread, index),
-            ThreadCall::Stop { thread } => self.stop(&thread),
+            ThreadCall::Stop { thread } => self.stop(&thread).map(|()| Reply::Done),
             ThreadCall::Answer {
                 thread,
                 approval,
@@ -46,8 +49,8 @@ impl Hub {
                 r.thread.unread &= !settled;
             }),
             ThreadCall::Pin { thread, pinned } => self.edit(&thread, |r| r.thread.pinned = pinned),
-            ThreadCall::Snooze { thread, until } => self.snooze(&thread, until),
-            ThreadCall::SnoozeTill { thread, when } => self.snooze_till(&thread, &when),
+            ThreadCall::Snooze { thread, until } => self.snooze(&thread, until, None),
+            ThreadCall::SnoozeTill { thread, when } => self.snooze_till(&thread, &when, None),
             ThreadCall::Relocate { thread, project } => self.relocate(&thread, project.as_deref()),
             ThreadCall::Archive { thread, archived } => {
                 if archived && self.world().thread(&thread)?.status.busy() {
@@ -61,19 +64,34 @@ impl Hub {
             ThreadCall::Delete {
                 thread,
                 remove_worktree,
-            } => {
-                for aside in self.asides(&thread) {
-                    self.delete_thread(&aside, remove_worktree)?;
-                }
-                self.delete_thread(&thread, remove_worktree)
-            }
+            } => self.delete_call(&thread, remove_worktree),
             ThreadCall::SetDefaults { defaults } => self.set_defaults(defaults),
         }
     }
 
-    fn snooze_till(&self, thread: &str, when: &str) -> Result<Reply, Error> {
+    fn delete_call(&self, id: &str, remove_worktree: bool) -> Result<Reply, Error> {
+        let ids: Vec<String> = std::iter::once(id.to_owned()).chain(self.asides(id)).collect();
+        let mut trees: Vec<Record> = Vec::new();
+        for id in &ids {
+            trees.push(self.world().live(id)?.record.clone());
+        }
+        trees.retain(|r| remove_worktree && r.thread.worktree);
+        trees.iter().try_for_each(|r| self.may_go(r))?;
+        let marks: Vec<Vec<Trace>> = ids.iter().map(|id| self.traces(id)).collect();
+        trees.iter().try_for_each(|r| self.take_down(r, Wish::Person))?;
+        for (id, marks) in ids.iter().zip(&marks).rev() {
+            self.drop_thread(id, marks)?;
+        }
+        Ok(Reply::Done)
+    }
+
+    fn traces(&self, id: &str) -> Vec<Trace> {
+        self.each_mark(id, |m, _| m.trace()).unwrap_or_default()
+    }
+
+    pub(super) fn snooze_till(&self, thread: &str, when: &str, once: Option<&String>) -> Result<Reply, Error> {
         let until = crate::moment::read(when, &jiff::Zoned::now())?;
-        self.snooze(thread, Some(until))
+        self.snooze(thread, Some(until), once)
     }
 
     fn answer(self: &Arc<Self>, thread: &str, approval: &str, choice: &str) -> Result<Reply, Error> {
@@ -154,11 +172,14 @@ impl Hub {
         self.edit(thread, |r| title.clone_into(&mut r.thread.title))
     }
 
-    fn snooze(&self, thread: &str, until: Option<u64>) -> Result<Reply, Error> {
+    pub(super) fn snooze(&self, thread: &str, until: Option<u64>, once: Option<&String>) -> Result<Reply, Error> {
         if self.world().thread(thread)?.status == Status::Approval {
             return fail("It waits for your answer, so it cannot be snoozed");
         }
-        self.edit(thread, |r| (r.thread.snoozed, r.thread.unread) = (until, false))
+        self.edit(thread, |r| {
+            (r.thread.snoozed, r.thread.unread) = (until, false);
+            r.note_name(once);
+        })
     }
 
     fn set_defaults(&self, defaults: Defaults) -> Result<Reply, Error> {
@@ -185,14 +206,20 @@ impl Hub {
     }
 
     pub fn delete_thread(&self, id: &str, remove_worktree: bool) -> Result<Reply, Error> {
+        let record = self.world().live(id)?.record.clone();
+        let marks = self.traces(id);
+        if remove_worktree && record.thread.worktree {
+            self.take_down(&record, Wish::Person)?;
+        }
+        self.drop_thread(id, &marks)?;
+        Ok(Reply::Done)
+    }
+
+    fn drop_thread(&self, id: &str, marks: &[Trace]) -> Result<(), Error> {
         let mut world = self.world();
         let live = world.live(id)?;
         let (record, shells) = (live.record.clone(), live.shells.clone());
         drop(world);
-        self.each_mark(id, |m, _| m.forget()).ok();
-        if remove_worktree && record.thread.worktree {
-            self.take_down(&record, false)?;
-        }
         let shed = self.shed();
         for name in shells.iter().chain([&record.terminal]) {
             shed.close(name).ok();
@@ -202,10 +229,15 @@ impl Hub {
         self.end_share(id)?;
         self.unbind(id)?;
         let mut world = self.world();
+        world.outlive(&record)?;
         world.hide(record.thread.session)?;
         world.db.remove_thread(id)?;
         world.threads.remove(id);
+        drop(world);
         self.emit(Event::ThreadRemoved { id: id.to_owned() });
-        Ok(Reply::Done)
+        for left in marks {
+            left.forget().ok();
+        }
+        Ok(())
     }
 }

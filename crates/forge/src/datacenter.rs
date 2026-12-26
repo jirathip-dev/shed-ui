@@ -398,7 +398,7 @@ impl Forge for DataCenter {
     fn change(&self, number: u64, step: Move<'_>) -> Result<(), Error> {
         match step {
             Move::Comment(said) => self.say(number, &json!({"text": said})),
-            Move::Review { how, text, notes } => self.review(number, (how, text), notes),
+            Move::Review { how, text, notes, .. } => self.review(number, (how, text), notes),
             Move::Merge(merge) => self.merge(number, merge),
             Move::Edit(words) => self.edit(number, words.under("title", "description"), None),
             Move::Base(to) => {

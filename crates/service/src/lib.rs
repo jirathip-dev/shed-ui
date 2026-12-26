@@ -50,6 +50,7 @@ mod uploads;
 mod vault;
 mod watch;
 mod workflow;
+mod world;
 mod writer;
 
 pub use config::Config;

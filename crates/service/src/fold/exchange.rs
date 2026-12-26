@@ -3,8 +3,16 @@ use shed_ui_core::Body;
 
 use super::{Change, Fold};
 
-/// Names a message for the running turn as this service's.
-pub const STEER: &str = "shed-ui";
+const STEER: &str = "shed-ui-";
+
+/// Names the message of an entry that is to join the running turn.
+pub fn steer_name(item: u64) -> String {
+    format!("{STEER}{item}")
+}
+
+fn named(id: Option<&str>) -> Option<u64> {
+    id?.strip_prefix(STEER)?.parse().ok()
+}
 
 fn asked(q: &Question) -> String {
     let picks = q.fields.iter().filter(|f| !f.options.is_empty());
@@ -40,8 +48,7 @@ impl Fold {
                 outcome,
                 reason,
             } => {
-                let ours = id.as_deref() == Some(STEER);
-                self.steered(prompt, ours, *outcome, reason.as_deref(), now, out);
+                self.steered(prompt, named(id.as_deref()), *outcome, reason.as_deref(), now, out);
             }
             _ => {}
         }
@@ -50,17 +57,18 @@ impl Fold {
     fn steered(
         &mut self,
         prompt: &str,
-        ours: bool,
+        ours: Option<u64>,
         outcome: SteerOutcome,
         why: Option<&str>,
         now: u64,
         out: &mut Vec<Change>,
     ) {
-        if ours {
+        if let Some(item) = ours {
             self.sent = (outcome == SteerOutcome::NewTurn).then(|| prompt.to_owned());
+            out.push(Change::Steered { item, outcome });
         }
         let body = match outcome {
-            SteerOutcome::Joined if !ours => Body::User {
+            SteerOutcome::Joined if ours.is_none() => Body::User {
                 text: prompt.to_owned(),
                 files: Vec::new(),
             },

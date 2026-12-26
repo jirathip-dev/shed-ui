@@ -9,12 +9,10 @@ struct FileView: View {
     @State private var text: String?
     @State private var lines: [AttributedString] = []
     @State private var picture: UIImage?
-    @State private var draft: String?
     @State private var plain = false
     @State private var loading = true
     @State private var look: URL?
-    @State private var theirs: String?
-    @State private var saving = false
+    @State private var edit: Edit?
     @FocusState private var typing: Bool
 
     private var prose: Bool { isProse(name: entry.name) }
@@ -26,28 +24,28 @@ struct FileView: View {
             .navigationTitle(entry.name)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { tools }
-            .alert("This file changed while you were editing it", isPresented: Binding { theirs != nil } set: { _ in }) {
+            .alert("This file changed while you were editing it", isPresented: Binding { edit?.theirs != nil } set: { _ in }) {
                 Button("Keep mine") { settle(mine: true) }
                 Button("Keep the other text", role: .destructive) { settle(mine: false) }
             } message: {
                 Text("Which text should stay?")
             }
             .task { await load() }
-            .task(id: draft) {
+            .task(id: edit?.mine) {
                 try? await Task.sleep(for: .milliseconds(800))
-                if !Task.isCancelled { Task { await save() } }
+                if !Task.isCancelled { save() }
             }
             .onDisappear {
                 forget(look)
-                Task { await save() }
+                save()
             }
     }
 
     @ViewBuilder private var content: some View {
         if let picture {
             ZoomView(picture: picture)
-        } else if draft != nil {
-            TextEditor(text: Binding { draft ?? "" } set: { self.draft = $0 })
+        } else if let edit {
+            TextEditor(text: Binding { edit.mine } set: { edit.mine = $0 })
                 .focused($typing)
                 .onAppear { typing = true }
                 .font(.footnote.monospaced())
@@ -92,12 +90,12 @@ struct FileView: View {
     }
 
     @ToolbarContentBuilder private var tools: some ToolbarContent {
-        if draft != nil {
+        if let edit {
             ToolbarItem(placement: .status) {
-                Text(draft == text ? "Saved" : "Saving").font(.caption).foregroundStyle(Tone.faint)
+                Text(edit.saved ? "Saved" : "Saving").font(.caption).foregroundStyle(Tone.faint)
             }
             ToolbarItem(placement: .confirmationAction) {
-                Button("Done") { Task { await finish() } }.disabled(saving).keyboardShortcut("s")
+                Button("Done") { Task { await finish(edit) } }.disabled(edit.saving).keyboardShortcut("s")
             }
         } else if let text {
             ToolbarItemGroup(placement: .topBarTrailing) {
@@ -107,7 +105,7 @@ struct FileView: View {
                     }
                 }
                 if !entry.path.hasPrefix("/"), !entry.path.contains("!/") {
-                    Button("Edit", systemImage: "pencil") { self.draft = text }
+                    Button("Edit", systemImage: "pencil") { edit = model.edit(thread: thread, path: entry.path, text: text) }
                 }
                 Menu("More", systemImage: "ellipsis") {
                     Button("Copy", systemImage: "doc.on.doc") { UIPasteboard.general.string = text }
@@ -125,6 +123,7 @@ struct FileView: View {
             look = await model.file(thread: thread, path: entry.path).flatMap { shelved(entry.name, $0) }
         } else if case let .text(read)? = await model.ask(.files(.read(thread: thread, path: entry.path))) {
             show(read)
+            edit = model.unsaved(thread: thread, path: entry.path)
         }
     }
 
@@ -135,37 +134,20 @@ struct FileView: View {
         look = shelved(entry.name, Data(read.utf8))
     }
 
-    private func finish() async {
-        guard await save() else { return }
-        if let draft { show(draft) }
-        draft = nil
+    private func finish(_ edit: Edit) async {
+        await model.save(edit, thread: thread, path: entry.path)
+        guard edit.saved else { return }
+        show(edit.mine)
+        self.edit = nil
     }
 
-    @discardableResult private func save() async -> Bool {
-        guard let mine = draft, let was = text, !saving, theirs == nil else { return false }
-        if mine == was { return true }
-        saving = true
-        defer { saving = false }
-        let place = FilesCall.save(thread: thread, path: entry.path, was: was, text: mine)
-        do {
-            _ = try await model.attempt(.files(place))
-        } catch {
-            if case let .text(now)? = try? await model.attempt(.files(.read(thread: thread, path: entry.path))), now != was {
-                theirs = now
-            } else {
-                model.trouble = model.message(error)
-            }
-            return false
-        }
-        text = mine
-        await model.refreshGit()
-        return draft == mine
+    private func save() {
+        guard let edit else { return }
+        Task { await model.save(edit, thread: thread, path: entry.path) }
     }
 
     private func settle(mine: Bool) {
-        guard let other = theirs else { return }
-        (text, theirs) = (other, nil)
-        if !mine { draft = other }
-        Task { await save() }
+        edit?.settle(mine: mine)
+        save()
     }
 }

@@ -213,6 +213,7 @@ impl Hub {
             "review" => {
                 let how = args.get("how");
                 notes = self.notes(&project.id, number, &forge.diff(number)?)?;
+                still(forge.as_ref(), number, args.get("head"))?;
                 if how == "request-changes" || how != "approve" && notes.is_empty() {
                     args.need("text")?;
                 }
@@ -220,6 +221,7 @@ impl Hub {
                     how,
                     text: args.get("text"),
                     notes: &notes,
+                    head: args.some("head").is_some().then(|| args.get("head")),
                 }
             }
             "merge" => Move::Merge(Merge {

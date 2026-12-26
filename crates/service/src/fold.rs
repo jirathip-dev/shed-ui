@@ -3,10 +3,10 @@ mod print;
 mod tools;
 
 use serde_json::Value;
-use shed_client::proto::{AcpSession, AcpUsage, EventKind, Question};
+use shed_client::proto::{AcpSession, AcpUsage, EventKind, Question, SteerOutcome};
 use shed_ui_core::{Approval, Body, Item, Step};
 
-pub use exchange::STEER;
+pub use exchange::steer_name;
 use tools::asked;
 
 const LIMITED: &str = "rate_limited";
@@ -19,6 +19,7 @@ pub enum Change {
     Approval(Option<Approval>),
     Working,
     Resumed,
+    Steered { item: u64, outcome: SteerOutcome },
     Ended { failed: bool, limited: bool },
     Session(Box<AcpSession>),
     Mode(String),
@@ -60,6 +61,12 @@ impl Fold {
         }
     }
 
+    /// Expect the turn of a prompt the agent has already, whose entry is there.
+    pub fn awaits(&mut self, text: Option<String>, item: u64) {
+        (self.sent, self.said) = (text, Some(item));
+        self.unanswered = self.unanswered.saturating_sub(1);
+    }
+
     /// Whether a message is still growing, so the timeline is not saved yet.
     pub const fn growing(&self) -> bool {
         self.streaming.is_some()
@@ -74,6 +81,18 @@ impl Fold {
         self.next += 1;
         self.items.push(item.clone());
         Change::Item(item)
+    }
+
+    /// Take back the entry that was added last, because it could not be saved.
+    pub fn take_off(&mut self, id: u64) {
+        if self.items.pop_if(|i| i.id == id).is_some() {
+            self.next = id;
+        }
+    }
+
+    /// Take an entry out again that never got to the agent.
+    pub fn take_out(&mut self, id: u64) {
+        self.items.retain(|i| i.id != id);
     }
 
     fn close(&mut self, out: &mut Vec<Change>) {

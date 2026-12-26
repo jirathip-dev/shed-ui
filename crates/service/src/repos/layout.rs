@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use shed_ui_core::place::parted;
 use shed_ui_core::{Body, Project, Reply, Thread};
@@ -11,6 +11,14 @@ use crate::hub::Hub;
 use crate::{Error, fail};
 
 const FEW: usize = 8;
+
+/// Who wants a worktree gone.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Wish {
+    Rule,
+    Person,
+    Anyway,
+}
 
 fn mirror(from: &Path, to: &Path, repos: &[Checkout]) -> Result<(), Error> {
     std::fs::create_dir_all(to)?;
@@ -110,14 +118,19 @@ impl Hub {
     }
 
     /// How many files a thread's worktree holds that no commit has.
-    pub fn unsaved(&self, id: &str) -> usize {
-        let Ok(record) = self.world().live(id).map(|l| l.record.clone()) else {
-            return 0;
-        };
+    pub fn unsaved(&self, id: &str) -> Result<usize, Error> {
+        let record = self.world().live(id)?.record.clone();
         let there = self.trees_of(&record);
         let plain = !there.iter().any(|c| c.kind == Kind::Own);
-        let own = if plain { loose_beside(&record, &there) } else { 0 };
-        own + there.iter().map(|c| git::changed(&c.path)).sum::<usize>()
+        let known: Vec<PathBuf> = there.iter().map(|c| c.path.clone()).collect();
+        let own = if plain {
+            loose_beside(Path::new(&record.thread.cwd), &there)
+        } else {
+            0
+        };
+        there
+            .iter()
+            .try_fold(own, |sum, c| Ok(sum + git::unkept(&c.path, &known)?))
     }
 
     fn trees_of(&self, record: &Record) -> Vec<Checkout> {
@@ -127,28 +140,44 @@ impl Hub {
         all.filter(|c| !c.missing && c.kind != Kind::Module).collect()
     }
 
-    /// Remove a thread's worktree. Without `force` nothing goes that no commit has.
-    pub fn take_down(&self, record: &Record, force: bool) -> Result<(), Error> {
+    /// Refuse to let a worktree go that holds something only it has.
+    pub fn may_go(&self, record: &Record) -> Result<(), Error> {
+        if !record.unmade && Path::new(&record.thread.cwd).exists() && self.unsaved(&record.thread.id)? > 0 {
+            return fail("The worktree still has files that are not committed");
+        }
+        Ok(())
+    }
+
+    /// Remove a thread's worktree. Nothing goes that no commit has, unless the person wants that anyway.
+    pub fn take_down(&self, record: &Record, wish: Wish) -> Result<(), Error> {
+        let force = wish == Wish::Anyway;
         let (cwd, Some(repo)) = (Path::new(&record.thread.cwd), &record.repo) else {
             return Ok(());
         };
-        if !cwd.exists() {
+        if record.unmade || !cwd.exists() {
             return Ok(());
         }
-        if !force && self.unsaved(&record.thread.id) > 0 {
-            return fail("The worktree still has files that are not committed");
+        if !force {
+            self.may_go(record)?;
         }
         self.leave_worktree(&record.thread)?;
         if !cwd.exists() {
             return Ok(());
         }
+        let _still = crate::files::still();
+        if !force {
+            self.may_go(record)?;
+        }
         let there = self.trees_of(record);
-        let gone = |source: &Path, at: &Path| {
-            if force || at.join(".gitmodules").exists() {
-                git::drop_worktree(source, at)
-            } else {
-                git::remove_worktree(source, at)
+        let known: Vec<PathBuf> = there.iter().map(|c| c.path.clone()).collect();
+        let gone = |source: &Path, at: &Path| -> Result<(), Error> {
+            if wish == Wish::Rule || (!force && !at.join(".gitmodules").exists()) {
+                return Ok(git::remove_worktree(source, at)?);
             }
+            if !force && git::unkept(at, &known)? > 0 {
+                return fail("The worktree still has files that are not committed");
+            }
+            Ok(git::drop_worktree(source, at)?)
         };
         for at in there.iter().filter(|c| c.kind != Kind::Own) {
             gone(&at.source, &at.path)?;
@@ -165,11 +194,10 @@ impl Hub {
     }
 }
 
-fn loose_beside(record: &Record, there: &[Checkout]) -> usize {
-    let cwd = Path::new(&record.thread.cwd);
+pub(super) fn loose_beside(cwd: &Path, there: &[Checkout]) -> usize {
     let held: usize = there
         .iter()
-        .filter(|c| c.path.starts_with(cwd))
+        .filter(|c| !c.missing && c.path.starts_with(cwd))
         .map(|c| loose(&c.path))
         .sum();
     loose(cwd).saturating_sub(held)

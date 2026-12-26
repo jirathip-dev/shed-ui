@@ -357,7 +357,7 @@ impl Forge for GitCafe {
     fn change(&self, number: u64, step: Move<'_>) -> Result<(), Error> {
         match step {
             Move::Comment(said) => self.put(Method::POST, number, "/comments/", &json!({"body": said})),
-            Move::Review { how, text, notes } => self.review(number, how, &together(text, notes)),
+            Move::Review { how, text, notes, .. } => self.review(number, how, &together(text, notes)),
             Move::Merge(merge) => self.merge(number, merge),
             Move::Edit(words) => {
                 let ask = words.under("title", "description");

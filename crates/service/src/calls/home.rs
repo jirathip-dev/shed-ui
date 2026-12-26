@@ -10,16 +10,16 @@ use crate::{Error, fail};
 use shed_ui_forge::git;
 
 impl Hub {
-    pub(super) fn start_call(self: &Arc<Self>, mut start: StartThread) -> Result<Reply, Error> {
+    pub(super) fn start_call(self: &Arc<Self>, mut start: StartThread, once: Option<String>) -> Result<Reply, Error> {
         if let Some(parent) = start.beside.clone() {
-            return self.aside(&parent, start);
+            return self.aside(&parent, start, once);
         }
-        if let Some(gone) = self.start_far(&start)? {
+        if let Some(gone) = self.start_far(&start, once.as_deref())? {
             return Ok(gone);
         }
         let also = std::mem::take(&mut start.also);
         if also.is_empty() {
-            return self.start_on(start, Seat::New);
+            return self.launch_with(start, Seat::New, |r| r.took.extend(once));
         }
         let Some(project) = &start.project else {
             return fail("Several models need a project, so each gets a worktree of its own");
@@ -28,8 +28,11 @@ impl Hub {
             return fail("Several models need a git repository, so each gets a worktree of its own");
         }
         start.worktree = true;
-        let first = self.start_on(start.clone(), Seat::New)?;
-        for picked in also {
+        for (at, picked) in also.into_iter().enumerate() {
+            let name = once.as_ref().map(|once| format!("{once} and {at}"));
+            if name.as_ref().is_some_and(|n| self.taker(n).is_some()) {
+                continue;
+            }
             let same = picked.agent == start.agent;
             let next = StartThread {
                 effort: start.effort.clone().filter(|_| same),
@@ -38,9 +41,9 @@ impl Hub {
                 model: picked.model,
                 ..start.clone()
             };
-            self.start_on(next, Seat::New)?;
+            self.launch_with(next, Seat::New, |r| r.took.extend(name))?;
         }
-        Ok(first)
+        self.launch_with(start, Seat::New, |r| r.took.extend(once))
     }
 
     /// Where threads without a project have their folders.
@@ -53,7 +56,7 @@ impl Hub {
         if git::is_repo(&self.config.data) {
             return fail("shed-ui keeps its data inside a git repository, so a thread needs a project here");
         }
-        let id = thread.id.get(..4).unwrap_or(&thread.id);
+        let id = thread.id.get(..8).unwrap_or(&thread.id);
         let day = jiff::Zoned::now().date();
         let at = self.scratch().join(format!("{day}-{}-{id}", fmt::slug(&thread.title)));
         std::fs::create_dir_all(&at)?;
@@ -89,13 +92,15 @@ impl Hub {
         let mut world = self.world();
         let emit = |e| self.emit(e);
         let carry = told(&world.fold(id)?.items);
-        let old = world.live(id)?.record.thread.session.take();
+        let old = world.live(id)?.record.thread.session.clone();
         world.hide(old)?;
         world.say(id, &emit, Body::Note { text })?;
         let thread = world.edit(id, &emit, |r| {
             (r.repo, r.carry, r.tip) = (None, carry, None);
+            (r.unready, r.unmade) = (false, false);
             r.pulls.clear();
             let t = &mut r.thread;
+            t.session = None;
             (t.project, t.cwd) = (project.map(str::to_owned), at.display().to_string());
             (t.branch, t.worktree) = (branch, false);
             (t.pull_request, t.pull_state, t.error) = (None, None, None);

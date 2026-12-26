@@ -1,3 +1,4 @@
+use crate::leaving::sh;
 use crate::rig::{Rig, rig, rows, until};
 use shed_ui_core::{Status, Thread, ThreadCall};
 use std::path::Path;
@@ -80,6 +81,49 @@ fn the_worktree_of_a_settled_thread_goes_and_comes_back_with_the_next_message() 
     });
     until("the next prompt", || (rig.prompts().len() > before).then_some(()));
     assert!(Path::new(&tree).join(".git").exists());
+}
+
+#[test]
+fn a_worktree_with_work_in_a_submodule_stays() {
+    let rig = rig();
+    let project = rig.project(true);
+    let lib = rig.dir.path().join("lib");
+    let add = format!(
+        "git clone -q . '{0}' && git -c protocol.file.allow=always submodule add -q '{0}' lib \
+         && git config -f .gitmodules submodule.lib.ignore dirty && git add . && git commit -qm lib",
+        lib.display()
+    );
+    sh(Path::new(&project.path), &add);
+    let thread = rig.start(&project, true);
+    until("the prompt", || (rig.prompts().len() == 1).then_some(()));
+    rig.finish(&thread.id, "Fix the login page", "Done");
+    let at = Path::new(&thread.cwd);
+    let fill = "git -c protocol.file.allow=always submodule update -q --init && echo edited > lib/a.txt";
+    sh(at, fill);
+    let rules = [
+        ("settle_days", "0"),
+        ("archive_days", "0"),
+        ("clean_days", "3"),
+        ("clean", "true"),
+    ];
+    rig.act("threads.rules", &rules).unwrap();
+    let archive = |archived| ThreadCall::Archive {
+        thread: thread.id.clone(),
+        archived,
+    };
+    let edited = || std::fs::read_to_string(at.join("lib/a.txt")).ok();
+    rig.call(archive(true));
+    rig.hub.clear_trees(shed_ui_service::now() + 4 * 86_400);
+    assert_eq!(edited().as_deref(), Some("edited\n"));
+    sh(at, "git -C lib checkout -q a.txt");
+    rig.call(archive(false));
+    rig.call(archive(true));
+    assert!(at.exists(), "a rule never forces a folder away");
+    rig.call(ThreadCall::Delete {
+        thread: thread.id.clone(),
+        remove_worktree: true,
+    });
+    assert!(!at.exists());
 }
 
 #[test]

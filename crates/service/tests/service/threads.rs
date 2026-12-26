@@ -3,7 +3,7 @@ use serde_json::json;
 use shed_client::proto::Method;
 use shed_ui_core::call::StartThread;
 use shed_ui_core::store::Sections;
-use shed_ui_core::{Access, Status, ThreadCall};
+use shed_ui_core::{Access, GitCall, Reply, Status, ThreadCall};
 use std::path::Path;
 
 #[test]
@@ -352,4 +352,33 @@ fn deleting_a_thread_removes_its_worktree_only_when_asked() {
     assert!(Path::new(&keep.cwd).exists());
     assert!(!Path::new(&drop.cwd).exists());
     until("gone", || rig.session.store().snapshot.threads.is_empty().then_some(()));
+}
+
+#[test]
+fn a_thread_that_could_not_be_deleted_keeps_what_its_turns_changed() {
+    let rig = rig();
+    let thread = rig.start(&rig.project(true), true);
+    until("the prompt", || (rig.prompts().len() == 1).then_some(()));
+    rig.finish(&thread.id, "Fix the login page", "Done");
+    let file = Path::new(&thread.cwd).join("a.txt");
+    std::fs::write(&file, "after\n").unwrap();
+    let item = rig.detail(&thread.id).items[0].id;
+    let delete = || ThreadCall::Delete {
+        thread: thread.id.clone(),
+        remove_worktree: true,
+    };
+    assert!(rig.session.call(delete()).is_err());
+    let Reply::Text { text } = rig.call(GitCall::TurnDiff {
+        thread: thread.id.clone(),
+        item,
+    }) else {
+        panic!("no diff")
+    };
+    assert!(text.contains("+after"), "{text}");
+    let repo = rig.hub.snapshot().projects.remove(0).path;
+    let copies = || crate::leaving::sh(Path::new(&repo), "git for-each-ref refs/shed-ui | wc -l");
+    assert_eq!(copies().trim(), "1");
+    std::fs::write(&file, "one\n").unwrap();
+    rig.call(delete());
+    assert_eq!(copies().trim(), "0");
 }

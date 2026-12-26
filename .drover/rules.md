@@ -8,3 +8,4 @@
 - The service listens on loopback only, and every request carries a token (enforced by: rust/test).
 - shed-ui is its own brand: never add the T3 Code name, logo or artwork to the apps (enforced by: PR review).
 - A desktop feature is a file or folder in `crates/desktop/src/features` with its own state and one `FEATURE`; it reaches the window and other features only through `Wish` and `News` (enforced by: core/arch, rust/test).
+- **Lists come from folders**: `scripts/gen.sh` writes the lists of pages, menu entries, desktop features and service tests; run it after adding, moving or deleting a file there and never edit them by hand (enforced by: core/arch).

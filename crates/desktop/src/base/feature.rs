@@ -141,22 +141,22 @@ pub struct Panel {
     pub needs_git: bool,
 }
 
-fn ranked<T>(all: impl Iterator<Item = &'static T>, rank: fn(&T) -> u8) -> Vec<&'static T> {
+fn ranked<T, K: Ord>(all: impl Iterator<Item = &'static T>, rank: fn(&T) -> K) -> Vec<&'static T> {
     let mut all: Vec<_> = all.collect();
     all.sort_by_key(|x| rank(x));
     all
 }
 
 pub fn keys(features: &'static [Feature]) -> Vec<&'static Key> {
-    ranked(features.iter().flat_map(|f| f.keys), |k| k.rank)
+    ranked(features.iter().flat_map(|f| f.keys), |k| (k.rank, k.id))
 }
 
 pub(crate) fn offers(features: &'static [Feature]) -> Vec<&'static Offer> {
-    ranked(features.iter().flat_map(|f| f.offers), |o| o.rank)
+    ranked(features.iter().flat_map(|f| f.offers), |o| (o.rank, o.name))
 }
 
 pub(crate) fn panels(features: &'static [Feature]) -> Vec<&'static Panel> {
-    ranked(features.iter().filter_map(|f| f.panel.as_ref()), |p| p.rank)
+    ranked(features.iter().filter_map(|f| f.panel.as_ref()), |p| (p.rank, p.id))
 }
 
 pub(crate) fn slashes(features: &'static [Feature]) -> impl Iterator<Item = &'static Slash> {
@@ -165,6 +165,6 @@ pub(crate) fn slashes(features: &'static [Feature]) -> impl Iterator<Item = &'st
 
 /// The settings pages of this app.
 pub fn pages(features: &'static [Feature]) -> impl Iterator<Item = &'static Stop> {
-    let pages = ranked(features.iter().flat_map(|f| f.pages), |p| p.rank);
+    let pages = ranked(features.iter().flat_map(|f| f.pages), |p| (p.rank, p.stop.name));
     pages.into_iter().map(|p| &p.stop)
 }

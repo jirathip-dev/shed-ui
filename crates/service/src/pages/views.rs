@@ -6,9 +6,14 @@ use serde_json::Value;
 use shed_ui_core::{Action, Block, Glyph, Outcome, Page, Project, Row, Tab, Tone};
 use shed_ui_forge::{many, number, text, time, yes};
 
-use super::{Args, done, empty, go, line, pick, switch, unknown};
+use super::{Args, Doors, done, empty, go, line, pick, switch, unknown};
 use crate::hub::Hub;
 use crate::{Error, fail};
+
+pub(super) const ENTRY: Doors = Doors {
+    shows: &[],
+    acts: &[("view", |hub, verb, args| hub.view_act(verb, args))],
+};
 
 const KEPT: &str = "views";
 const ORDERS: [(&str, &str); 3] = [

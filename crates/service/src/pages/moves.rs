@@ -4,9 +4,14 @@ use serde_json::Value;
 use shed_ui_core::{Action, Block, Glyph, Input, Outcome, Project, Row, Tone};
 use shed_ui_forge::{Can, Forge, Merge, Move, Said, Ways, many, text, yes};
 
-use super::{Args, done, edits, line, text as area, unknown};
+use super::{Args, Doors, done, edits, line, text as area, unknown};
 use crate::hub::Hub;
 use crate::{Error, fail};
+
+pub(super) const ENTRY: Doors = Doors {
+    shows: &[],
+    acts: &[("pull", Hub::pull_act)],
+};
 
 const BARE: &str = "bare-merge";
 const MOVED: &str = "New commits were pushed since you opened it. Load them, look at them, then do this again";

@@ -1,6 +1,7 @@
 use gpui::prelude::*;
 use gpui::{AnyElement, Context, FontWeight, MouseButton, div, px};
-use shed_ui_core::page::{MAIN, SETTINGS, Stop};
+use shed_ui_core::menu::{MAIN, SETTINGS};
+use shed_ui_core::page::Stop;
 use shed_ui_core::{Status, Thread, fmt};
 use shed_ui_kit::{Icon, Side, Theme, alpha, icon, icon_button, item, menu, menu_label, popover, rule, spinner};
 
@@ -103,7 +104,7 @@ impl Sidebar {
                 )),
             );
         let mut group = "";
-        for stop in pages(self.here.read(cx).features).chain(&SETTINGS) {
+        for stop in pages(self.here.read(cx).features).chain(SETTINGS.iter()) {
             if stop.group != group {
                 group = stop.group;
                 body = body.child(menu_label(group, cx).pt(px(12.)));

@@ -2,10 +2,18 @@ use std::path::Path;
 
 use shed_ui_core::{Action, Block, Glyph, Outcome, Page, Row, Tone, fmt};
 
-use super::{Args, done, empty, halves, joined, line, section, sure, switch, unknown};
+use super::{Args, Doors, done, empty, halves, joined, line, section, sure, switch, unknown};
 use crate::guests::{Letter, Share};
 use crate::hub::Hub;
 use crate::{Error, fail, now};
+
+pub(super) const ENTRY: Doors = Doors {
+    shows: &[
+        ("guests", |hub, _| Ok(hub.guests_page())),
+        ("guest", |hub, rest| hub.guest_page(rest)),
+    ],
+    acts: &[("guest", Hub::guest_act)],
+};
 
 const SEEN: usize = 20_000;
 

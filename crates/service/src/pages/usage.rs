@@ -5,10 +5,15 @@ use shed_client::proto::{Cost, Method, Tokens, UsageDay, UsageParams};
 use shed_client::{Calls as _, Shed};
 use shed_ui_core::{Bar, Block, Glyph, Page, Row, fmt};
 
-use super::{empty, section, tabs};
+use super::{Doors, empty, section, tabs};
 use crate::Error;
 use crate::hub::Hub;
 use crate::pages::accounts::limits;
+
+pub(super) const ENTRY: Doors = Doors {
+    shows: &[("usage", |hub, rest| Ok(hub.usage_page(rest)))],
+    acts: &[],
+};
 
 const RANGES: [(&str, &str); 3] = [("7", "7 days"), ("30", "30 days"), ("90", "90 days")];
 

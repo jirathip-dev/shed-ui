@@ -4,9 +4,21 @@ use shed_client::Calls as _;
 use shed_client::proto::{AgentInfo, AgentsInstall, LsParams, Method, ReadParams};
 use shed_ui_core::{Action, Block, Glyph, InputKind, Outcome, Page, Row, Tone, fmt};
 
-use super::{Args, done, empty, section, unknown};
+use super::{Args, Doors, done, empty, section, unknown};
 use crate::hub::Hub;
 use crate::{Error, fail};
+
+pub(super) const ENTRY: Doors = Doors {
+    shows: &[
+        ("agents", |hub, _| hub.agents_page()),
+        ("agent", |hub, rest| hub.agent_page(rest)),
+        ("secrets", |hub, _| hub.secrets_page()),
+    ],
+    acts: &[
+        ("agent", |hub, verb, args| hub.agent_act(verb, args)),
+        ("secret", |hub, verb, args| hub.secret_act(verb, args)),
+    ],
+};
 
 /// The terminal an agent is installed in.
 pub fn install(id: &str) -> String {

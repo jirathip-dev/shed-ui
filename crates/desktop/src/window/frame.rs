@@ -2,7 +2,7 @@ use gpui::prelude::*;
 use gpui::{AnyElement, App, Context, Div, MouseButton, SharedString, Window, div, px};
 use shed_ui_client::Link;
 use shed_ui_core::Project;
-use shed_ui_core::page::{MAIN, SETTINGS};
+use shed_ui_core::menu::{MAIN, SETTINGS};
 use shed_ui_kit::{Icon, Kind, Theme, UI, button, dialog, icon, icon_button, toast};
 
 use super::workspace::Workspace;
@@ -70,7 +70,7 @@ impl Workspace {
         let named = |id: &str| here.project(id).cloned();
         match &here.view {
             View::Page(place) => {
-                let mut stops = pages(here.features).chain(&MAIN).chain(&SETTINGS);
+                let mut stops = pages(here.features).chain(MAIN.iter()).chain(SETTINGS.iter());
                 let title = here.page.as_ref().map(|(title, _)| title.clone());
                 let title = title.or_else(|| stops.find(|s| covers(s, place)).map(|s| s.name.to_owned()));
                 (title.unwrap_or_default(), None)

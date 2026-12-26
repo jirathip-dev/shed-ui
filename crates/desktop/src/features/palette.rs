@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use gpui::prelude::*;
 use gpui::{Action, App, Context, Div, Entity, Focusable as _, Subscription, Task, Window, actions, div, px};
-use shed_ui_core::page::{MAIN, SETTINGS};
+use shed_ui_core::menu::{MAIN, SETTINGS};
 use shed_ui_core::{Hit, Reply, ShelfCall};
 use shed_ui_kit::{Field, FieldEvent, Icon, Theme, icon, item, menu_label, rule};
 

@@ -1,9 +1,14 @@
 use shed_ui_core::{Action, Block, Glyph, Input, InputKind, Outcome, Page, Row, Tone};
 
-use super::{Args, done, empty, go, line, section, sure, unknown};
+use super::{Args, Doors, done, empty, go, line, section, sure, unknown};
 use crate::hub::Hub;
 use crate::pen::{PENS, Pen};
 use crate::{Error, fail};
+
+pub(super) const ENTRY: Doors = Doors {
+    shows: &[(PLACE, |hub, _| Ok(hub.pens_page()))],
+    acts: &[("pen", |hub, verb, args| hub.pen_act(verb, args))],
+};
 
 pub const PLACE: &str = "writing";
 

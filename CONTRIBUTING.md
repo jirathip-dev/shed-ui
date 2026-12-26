@@ -24,7 +24,7 @@ Its UI test runs against `cargo run -p shed-ui-service --example demo`. Pass the
 
 ## Rules of the code
 
-The full list is in [.drover/rules.md](.drover/rules.md). The ones met most often:
+[AGENTS.md](AGENTS.md) says where things go and how to add one. The full list is in [.drover/rules.md](.drover/rules.md). The ones met most often:
 
 - No comments, except one line of documentation on a public item, `// SAFETY:` and issue-linked `// TODO(#N)`.
 - Functions stay within 60 lines. No duplicated code. Tests wait for events and never sleep.

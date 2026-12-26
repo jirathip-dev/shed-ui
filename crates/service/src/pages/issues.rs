@@ -5,11 +5,19 @@ use shed_ui_core::call::StartThread;
 use shed_ui_core::{Action, Block, Glyph, Outcome, Page, Project, Reply, Row, Tone, fmt};
 
 use super::views::List;
-use super::{Args, done, edits, empty, halves, joined, line, pick, section, switch, text as area, unknown};
+use super::{Args, Doors, done, edits, empty, halves, joined, line, pick, section, switch, text as area, unknown};
 use crate::hub::{Hub, Seat};
 use crate::trackers::Issue;
 use crate::{Error, fail, now};
 use shed_ui_forge::{many, number, text, time, yes};
+
+pub(super) const ENTRY: Doors = Doors {
+    shows: &[
+        ("issues", |hub, rest| Ok(hub.issues_page(rest))),
+        ("issue", |hub, rest| hub.issue_page(rest)),
+    ],
+    acts: &[("issue", Hub::issue_act)],
+};
 
 const KINDS: [(&str, &str); 4] = [
     ("open", "Open"),

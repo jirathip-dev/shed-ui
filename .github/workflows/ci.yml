@@ -30,6 +30,7 @@ jobs:
           BASE: ${{ github.event.pull_request.base.sha }}
           PR_BODY: ${{ github.event.pull_request.body }}
           GATEKEEPER_HEAD: ${{ github.event.pull_request.head.sha }}
+          DROVER_PRIVATE_NAMES: ${{ secrets.PRIVATE_NAMES }}
         run: |
           set -- check
           if [ -n "$BASE" ]; then

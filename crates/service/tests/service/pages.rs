@@ -3,7 +3,7 @@ use std::path::Path;
 use crate::rig::{rig, rows, until};
 use serde_json::json;
 use shed_client::proto::Method;
-use shed_ui_core::{PageCall, page};
+use shed_ui_core::{PageCall, menu};
 
 #[test]
 fn a_workflow_goes_on_when_its_agent_is_done_asks_and_uses_the_answer() {
@@ -111,7 +111,7 @@ fn every_page_the_menus_offer_can_be_read() {
     ] {
         rig.shed.answer(method, json!([]));
     }
-    for stop in page::MAIN.iter().chain(&page::SETTINGS) {
+    for stop in menu::MAIN.iter().chain(menu::SETTINGS.iter()) {
         let read = rig.page(stop.place);
         assert!(!read.title.is_empty() && !read.blocks.is_empty(), "{}", stop.place);
         assert_eq!(read.place, stop.place);

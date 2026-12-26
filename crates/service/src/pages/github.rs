@@ -4,9 +4,14 @@ use std::path::Path;
 use shed_ui_core::{Action, Block, Glyph, Outcome, Row, Tone};
 use shed_ui_forge::account::{Gh, Login, repository};
 
-use super::{Args, done, pick};
+use super::{Args, Doors, done, pick};
 use crate::hub::Hub;
 use crate::{Error, fail};
+
+pub(super) const ENTRY: Doors = Doors {
+    shows: &[],
+    acts: &[("github", |hub, verb, args| hub.github_act(verb, args))],
+};
 
 const PICKS: &str = "github-accounts";
 

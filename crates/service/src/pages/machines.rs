@@ -3,10 +3,18 @@ use shed_client::proto::flow::machine::State;
 use shed_client::proto::{MachineInfo, MemLevel, Proc, Sample, StatsParams};
 use shed_ui_core::{Action, Block, Glyph, Outcome, Page, Row, Tone, fmt};
 
-use super::{Args, go, line, section, sure, unknown};
+use super::{Args, Doors, go, line, section, sure, unknown};
 use crate::config::host;
 use crate::hub::Hub;
 use crate::{Error, fail, now};
+
+pub(super) const ENTRY: Doors = Doors {
+    shows: &[
+        ("machines", |hub, _| hub.machines_page()),
+        ("machine", |hub, rest| hub.machine_page(rest)),
+    ],
+    acts: &[("machine", |hub, verb, args| hub.machine_act(verb, args))],
+};
 
 const fn state(at: State) -> (&'static str, Tone) {
     match at {

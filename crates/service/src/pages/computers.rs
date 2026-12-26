@@ -5,13 +5,24 @@ use serde_json::{Value, json};
 use shed_ui_core::{Action, Block, Glyph, Input, Outcome, Page, Row, Tone, fmt};
 use shed_ui_forge::text as at;
 
-use super::{Args, done, empty, go, joined, line, section, sure, text, unknown};
+use super::{Args, Doors, done, empty, go, joined, line, section, sure, text, unknown};
 use crate::config::host;
 use crate::far::{Computer, Weight, repository};
 use crate::hub::Hub;
 use crate::outside::Level;
 use crate::own::CARD;
 use crate::{Error, fail, now};
+
+pub(super) const ENTRY: Doors = Doors {
+    shows: &[
+        ("computer", |hub, rest| hub.computer_page(rest)),
+        ("far", |hub, rest| hub.far_page(rest)),
+    ],
+    acts: &[
+        ("computer", Hub::computer_act),
+        ("far", |hub, verb, args| hub.far_act(verb, args)),
+    ],
+};
 
 const MANY: usize = 60;
 

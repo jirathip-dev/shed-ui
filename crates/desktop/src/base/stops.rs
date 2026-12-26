@@ -1,5 +1,6 @@
 use shed_ui_core::Glyph;
-use shed_ui_core::page::{SETTINGS, Stop};
+use shed_ui_core::menu::SETTINGS;
+use shed_ui_core::page::Stop;
 use shed_ui_kit::Icon;
 
 fn head(place: &str) -> &str {
@@ -51,12 +52,12 @@ pub(crate) const fn glyph_icon(glyph: Glyph) -> Option<Icon> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use shed_ui_core::page::MAIN;
+    use shed_ui_core::menu::MAIN;
 
     #[test]
     fn a_detail_page_belongs_to_its_list() {
         let owner = |place: &str| {
-            let all = MAIN.iter().chain(&SETTINGS);
+            let all = MAIN.iter().chain(SETTINGS.iter());
             all.filter(|s| covers(s, place)).map(|s| s.place).collect::<Vec<_>>()
         };
         assert_eq!(owner("pull/shop/4/files"), ["pulls"]);

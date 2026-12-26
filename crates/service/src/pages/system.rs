@@ -4,10 +4,19 @@ use shed_client::proto::{CheckStatus, DoctorCheck, DoctorParams, Method};
 use shed_client::{Calls as _, Shed};
 use shed_ui_core::{Block, Glyph, Page, Row, Tone};
 
-use super::section;
+use super::{Doors, section};
 use crate::Error;
 use crate::hub::Hub;
 use shed_ui_forge::git;
+
+pub(super) const ENTRY: Doors = Doors {
+    shows: &[
+        ("source", |hub, _| Ok(hub.source_page())),
+        ("diagnostics", |hub, _| hub.diagnostics_page()),
+        ("licences", |_, _| Ok(licences_page())),
+    ],
+    acts: &[],
+};
 
 const LICENCES: &str = include_str!("../licences.txt");
 const NOTICE: &str = "shed-ui is unofficial. Its design follows T3 Code, which is MIT licensed, copyright (c) 2026 \

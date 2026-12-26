@@ -3,10 +3,19 @@ use std::sync::Arc;
 use shed_ui_core::{Access, Action, Block, Glyph, Outcome, Page, Row, Tone, fmt};
 
 use super::projects::{access, access_of};
-use super::{Args, done, empty, go, line, pick, section, sure, switch, text, unknown};
+use super::{Args, Doors, done, empty, go, line, pick, section, sure, switch, text, unknown};
 use crate::hub::Hub;
 use crate::workflow::{Kind, Run, State, Step, Workflow, steps};
 use crate::{Error, fail, now};
+
+pub(super) const ENTRY: Doors = Doors {
+    shows: &[
+        ("workflows", |hub, _| Ok(hub.workflows_page())),
+        ("workflow", |hub, rest| hub.workflow_page(rest)),
+        ("run", |hub, rest| hub.run_page(rest)),
+    ],
+    acts: &[("workflow", Hub::workflow_act), ("run", Hub::run_act)],
+};
 
 const HELP: &str = "Each step is a prompt. Put a line with `---` between steps.\n\n\
     - `ask:` stops and asks you; the next steps can use `{{answer}}`\n\

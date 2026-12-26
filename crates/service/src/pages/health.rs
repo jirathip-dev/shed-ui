@@ -1,10 +1,18 @@
 use shed_ui_core::graph::{Graph, GraphKind};
 use shed_ui_core::{Block, Glyph, Outcome, Page, Row, Tone, fmt};
 
-use super::{Args, done, empty, sure, tabs, unknown};
+use super::{Args, Doors, done, empty, sure, tabs, unknown};
 use crate::health::{Entry, Level, end, tasks};
 use crate::hub::Hub;
 use crate::{Error, now};
+
+pub(super) const ENTRY: Doors = Doors {
+    shows: &[
+        ("tasks", |_, _| Hub::tasks_page()),
+        ("log", |hub, rest| Ok(hub.log_page(rest))),
+    ],
+    acts: &[("health", |hub, verb, args| hub.health_act(verb, args))],
+};
 
 const LINES: usize = 300;
 

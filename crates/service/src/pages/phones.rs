@@ -2,10 +2,18 @@ use std::sync::Arc;
 
 use shed_ui_core::{Action, Block, Glyph, Input, Outcome, Page, Row, Tone};
 
-use super::{Args, done, empty, go, joined, line, section, sure, switch, unknown};
+use super::{Args, Doors, done, empty, go, joined, line, section, sure, switch, unknown};
 use crate::device::{Device, Looks, Make, Opened, RIGHTS, Stock, TOOLS, Turn, dials, place};
 use crate::hub::Hub;
 use crate::{Error, fail};
+
+pub(super) const ENTRY: Doors = Doors {
+    shows: &[
+        ("phones", |hub, rest| Ok(hub.phones_page(rest))),
+        ("phone", |hub, rest| hub.phone_page(rest)),
+    ],
+    acts: &[("phone", Hub::phone_act)],
+};
 
 const ABOUT: &str = "Have a simulator, an emulator or an Android phone beside a thread, and let its agent use it.";
 

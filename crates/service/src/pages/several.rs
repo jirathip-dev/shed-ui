@@ -5,9 +5,14 @@ use serde_json::Value;
 use shed_ui_core::{Action, Outcome, Project};
 use shed_ui_forge::{Can, Move, number, text};
 
-use super::{Args, done, switch};
+use super::{Args, Doors, done, switch};
 use crate::hub::Hub;
 use crate::{Error, fail};
+
+pub(super) const ENTRY: Doors = Doors {
+    shows: &[],
+    acts: &[("several", |hub, verb, args| hub.several_act(verb, args))],
+};
 
 impl Hub {
     pub(super) fn close_several(&self, found: &[(Project, Value)]) -> Option<Action> {

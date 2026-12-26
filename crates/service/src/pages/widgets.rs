@@ -1,8 +1,13 @@
 use shed_ui_core::{Block, Glyph, Outcome, Page, Row, fmt};
 
-use super::{Args, done, empty, sure, unknown};
+use super::{Args, Doors, done, empty, sure, unknown};
 use crate::hub::Hub;
 use crate::{Error, now};
+
+pub(super) const ENTRY: Doors = Doors {
+    shows: &[("widgets", |hub, _| Ok(hub.widgets_page()))],
+    acts: &[("widgets", |hub, verb, args| hub.widgets_act(verb, args))],
+};
 
 impl Hub {
     pub(super) fn widgets_page(&self) -> Page {

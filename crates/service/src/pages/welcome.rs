@@ -4,9 +4,14 @@ use shed_ui_core::{Action, Block, Glyph, Outcome, Page, Row, Tone, fmt};
 
 use super::accounts::signed_in;
 use super::agents::install;
-use super::{Args, done, empty, go, line, section, unknown};
+use super::{Args, Doors, done, empty, go, line, section, unknown};
 use crate::hub::Hub;
 use crate::{Error, fail};
+
+pub(super) const ENTRY: Doors = Doors {
+    shows: &[("welcome", |hub, _| Ok(hub.welcome_page()))],
+    acts: &[("welcome", |hub, verb, args| hub.welcome_act(verb, args))],
+};
 
 const USUAL: [&str; 2] = ["claude-acp", "codex-acp"];
 const FOLDERS: usize = 5;

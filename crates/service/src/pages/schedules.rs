@@ -3,10 +3,18 @@ use std::sync::Arc;
 use shed_ui_core::{Access, Action, Block, Glyph, Input, Outcome, Page, Row, Thread, Tone, fmt};
 
 use super::projects::{access, access_of};
-use super::{Args, done, empty, go, halves, hooks, line, pick, section, sure, switch, text, unknown};
+use super::{Args, Doors, done, empty, go, halves, hooks, line, pick, section, sure, switch, text, unknown};
 use crate::hub::Hub;
 use crate::schedule::{Aim, Ran, Schedule, When};
 use crate::{Error, fail, now};
+
+pub(super) const ENTRY: Doors = Doors {
+    shows: &[
+        ("schedules", |hub, _| Ok(hub.schedules_page())),
+        ("schedule", |hub, rest| hub.schedule_page(rest)),
+    ],
+    acts: &[("schedule", Hub::schedule_act)],
+};
 
 const THREADS: usize = 50;
 const DAYS: [&str; 7] = [

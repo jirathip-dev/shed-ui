@@ -1,11 +1,16 @@
 use shed_ui_core::{Action, Block, Glyph, Input, InputKind, Outcome, Page, Row, Tone, fmt};
 
-use super::{Args, done, empty, line, section, sure, switch, text, unknown};
+use super::{Args, Doors, done, empty, line, section, sure, switch, text, unknown};
 use crate::hooks::{End, Hook, check};
 use crate::hub::Hub;
 use crate::outside::Level;
 use crate::schedule::Schedule;
 use crate::{Error, fail, now};
+
+pub(super) const ENTRY: Doors = Doors {
+    shows: &[],
+    acts: &[("hooks", |hub, verb, args| hub.hooks_act(verb, args))],
+};
 
 const SIGNATURE: &str = "x-hub-signature-256";
 const WINDOW: u64 = 120;

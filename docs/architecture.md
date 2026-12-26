@@ -15,7 +15,8 @@ as an `Event` on one stream. An app holds a `Store` that adds events up, so two 
 
 **Pages come from the service.** Pull requests, issues, tasks, workflows, usage and every settings screen are a `Page`:
 rows, text, charts, diffs and the actions with the fields they ask for. Each app has one renderer for all of them. A new
-screen is a file in `crates/service/src/pages` and no code in either app.
+screen is a file in `crates/service/src/pages` and no code in either app. Its `ENTRY` names the places it shows and the
+actions it does; a file in `crates/core/src/stops` puts it in a menu.
 
 **Every site looks the same.** `crates/forge` has one trait for sites with pull requests and issues. A new site is one
 file there and an entry in `KINDS`.
@@ -37,7 +38,7 @@ A feature exports one `FEATURE`: its shortcuts, palette entries, `/` commands, s
 window asks, hears `News` about what happened, and sends a `Wish` for what only the window can do. Its own preferences are
 a section it reads with `prefs.own` and keeps with `remember`.
 
-To add one: write `features/<name>.rs` with its `FEATURE`, then add its two lines to `features/mod.rs`. Tests check that no
+To add one: write `features/<name>.rs` with its `FEATURE`, then run `scripts/gen.sh`. Tests check that no
 shortcut, command, page or panel is used twice and that no feature uses another one.
 
 `.drover/arch.toml` says which crate and folder may use which and how long a file may be. `core/arch` checks it.

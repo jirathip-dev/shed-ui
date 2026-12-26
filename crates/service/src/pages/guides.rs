@@ -4,10 +4,15 @@ use shed_ui_core::{Action, Block, Glyph, Outcome, Page, Project, Row, Tone, fmt}
 use shed_ui_forge::Forge;
 
 use super::patches::open_patch;
-use super::{Args, done, empty, go, line, pick, section, text as area, unknown};
+use super::{Args, Doors, done, empty, go, line, pick, section, text as area, unknown};
 use crate::guide::{Guide, Rules, Run, Stop, mark};
 use crate::hub::Hub;
 use crate::{Error, now};
+
+pub(super) const ENTRY: Doors = Doors {
+    shows: &[],
+    acts: &[("guide", Hub::guide_act)],
+};
 
 fn act(name: &str, verb: &str, at: (&str, u64)) -> Action {
     Action::new(name, format!("guide.{verb}"))

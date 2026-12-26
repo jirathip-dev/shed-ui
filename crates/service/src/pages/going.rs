@@ -2,12 +2,17 @@ use std::sync::Arc;
 
 use shed_ui_core::{Action, Block, Glyph, Outcome, Page, Row, Tone};
 
-use super::{Args, done, empty, go, link_form, section, sure, unknown};
+use super::{Args, Doors, done, empty, go, link_form, section, sure, unknown};
 use crate::far::{Computer, Trip, Went};
 use crate::hub::Hub;
 use crate::outside::Level;
 use crate::own::MOVE;
 use crate::{Error, fail};
+
+pub(super) const ENTRY: Doors = Doors {
+    shows: &[("move", |hub, rest| hub.going_page(rest))],
+    acts: &[("move", Hub::going_act)],
+};
 
 impl Hub {
     /// The computers a thread can move to.

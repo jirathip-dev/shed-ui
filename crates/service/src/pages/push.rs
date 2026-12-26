@@ -1,10 +1,15 @@
 use shed_ui_core::{Action, Block, Glyph, Input, InputKind, Outcome, Page, Row, Tone};
 use shed_ui_forge::safe_for_token;
 
-use super::{Args, done, empty, line, section, sure, switch, unknown};
+use super::{Args, Doors, done, empty, line, section, sure, switch, unknown};
 use crate::hub::Hub;
 use crate::push::{Sender, key};
 use crate::{Error, fail};
+
+pub(super) const ENTRY: Doors = Doors {
+    shows: &[(PLACE, |hub, _| hub.push_page())],
+    acts: &[(PLACE, |hub, verb, args| hub.push_act(verb, args))],
+};
 
 pub const PLACE: &str = "push";
 const ABOUT: &str = "Tell your phone at once when a thread needs you, also while the app is closed.";

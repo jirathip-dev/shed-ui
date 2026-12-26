@@ -3,9 +3,14 @@ use std::path::{Path, PathBuf};
 use shed_ui_core::{Block, Glyph, Page, Row, Thread, Tone, fmt};
 
 use super::work::weigh;
-use super::{empty, sure};
+use super::{Doors, empty, sure};
 use crate::hub::Hub;
 use crate::{Error, fail};
+
+pub(super) const ENTRY: Doors = Doors {
+    shows: &[("scratch", |hub, _| Ok(hub.scratch_page()))],
+    acts: &[],
+};
 
 struct Folder {
     path: PathBuf,

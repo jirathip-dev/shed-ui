@@ -3,9 +3,17 @@ use shed_client::proto::flow::account::State;
 use shed_client::proto::{Account, AccountAdd, AccountAnswer, AccountLogin, AccountSet, LoginAnswer};
 use shed_ui_core::{Action, Block, Glyph, Outcome, Page, Row, Tone, fmt};
 
-use super::{Args, done, empty, go, halves, line, section, sure, unknown};
+use super::{Args, Doors, done, empty, go, halves, line, section, sure, unknown};
 use crate::hub::Hub;
 use crate::{Error, fail, now};
+
+pub(super) const ENTRY: Doors = Doors {
+    shows: &[
+        ("accounts", |hub, _| hub.accounts_page()),
+        ("account", |hub, rest| hub.account_page(rest)),
+    ],
+    acts: &[("account", |hub, verb, args| hub.account_act(verb, args))],
+};
 
 fn state(account: &Account) -> (&'static str, Tone) {
     match account.flow.as_ref().map(|f| f.state) {

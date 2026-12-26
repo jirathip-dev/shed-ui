@@ -1,9 +1,14 @@
 use shed_ui_core::{Action, Block, Glyph, Outcome, Row, Thread};
 
-use super::{Args, done, pick, unknown};
+use super::{Args, Doors, done, pick, unknown};
 use crate::Error;
 use crate::hub::Hub;
 use crate::linked::concerns;
+
+pub(super) const ENTRY: Doors = Doors {
+    shows: &[],
+    acts: &[("linked", |hub, verb, args| hub.linked_act(verb, args))],
+};
 
 const OFFERED: usize = 50;
 

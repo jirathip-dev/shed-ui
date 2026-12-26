@@ -2,11 +2,23 @@ use std::path::{Path, PathBuf};
 
 use shed_ui_core::{Action, Block, FOREVER, Glyph, Outcome, Page, Row, Thread, Tone, fmt};
 
-use super::{Args, done, empty, line, section, sure, switch, tabs, unknown};
+use super::{Args, Doors, done, empty, line, section, sure, switch, tabs, unknown};
 use crate::hub::Hub;
 use crate::rules::{Limits, Rules};
 use crate::{Error, fail, now};
 use shed_ui_forge::git;
+
+pub(super) const ENTRY: Doors = Doors {
+    shows: &[
+        ("threads", |hub, rest| Ok(hub.threads_page(rest))),
+        ("worktrees", |hub, _| Ok(hub.worktrees_page())),
+        ("storage", |hub, _| hub.storage_page()),
+    ],
+    acts: &[
+        ("threads", |hub, verb, args| hub.threads_act(verb, args)),
+        ("storage", |hub, verb, args| hub.storage_act(verb, args)),
+    ],
+};
 
 pub(super) fn weigh(dir: &Path) -> u64 {
     let at = dir.display().to_string();

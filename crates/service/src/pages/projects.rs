@@ -5,11 +5,27 @@ use shed_ui_core::{
     Access, Action, Block, Defaults, Glyph, Input, InputKind, Outcome, Page, Project, Reply, Row, Script,
 };
 
-use super::{Args, done, empty, extents, go, line, pick, publish, scripts, section, sure, switch, text, unknown};
+use super::{
+    Args, Doors, done, empty, extents, go, line, pick, publish, scripts, section, sure, switch, text, unknown,
+};
 use crate::hub::Hub;
 use crate::repos::{Found, Kind, of_project, workspace};
 use crate::{Error, fail};
 use shed_ui_forge::git;
+
+pub(super) const ENTRY: Doors = Doors {
+    shows: &[
+        ("projects", |hub, rest| {
+            if rest == "earlier" {
+                hub.before_page()
+            } else {
+                Ok(hub.projects_page())
+            }
+        }),
+        ("project", |hub, rest| hub.project_page(rest)),
+    ],
+    acts: &[("project", |hub, verb, args| hub.project_act(verb, args))],
+};
 
 /// The choice between asking first and full access.
 pub fn access(now: Access) -> shed_ui_core::Input {

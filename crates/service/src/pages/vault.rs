@@ -1,9 +1,14 @@
 use shed_ui_core::{Action, Block, Glyph, Outcome, Row};
 
-use super::{Args, done, empty, line, section, unknown};
+use super::{Args, Doors, done, empty, line, section, unknown};
 use crate::Error;
 use crate::hub::Hub;
 use crate::vault::refers;
+
+pub(super) const ENTRY: Doors = Doors {
+    shows: &[],
+    acts: &[("vault", |hub, verb, args| hub.vault_act(verb, args))],
+};
 
 impl Hub {
     pub(super) fn vault_blocks(&self) -> Vec<Block> {

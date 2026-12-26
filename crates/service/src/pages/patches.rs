@@ -6,10 +6,15 @@ use shed_ui_core::patch::{Patch, Remark};
 use shed_ui_core::{Action, Block, Glyph, Input, Outcome, Row, Tone, fmt};
 use shed_ui_forge::{Note, number, text, time, yes};
 
-use super::{Args, done, section, sure, text as area, unknown};
+use super::{Args, Doors, done, section, sure, text as area, unknown};
 use crate::hub::Hub;
 use crate::review::{Draft, Review, print};
 use crate::{Error, fail, now};
+
+pub(super) const ENTRY: Doors = Doors {
+    shows: &[],
+    acts: &[("review", Hub::review_act)],
+};
 
 const HOW: [(&str, &str); 2] = [("draft", "Add to your review"), ("ask", "Ask an agent")];
 

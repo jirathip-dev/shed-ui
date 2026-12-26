@@ -4,11 +4,19 @@ use serde_json::{Map, Value};
 use shed_ui_core::call::StartThread;
 use shed_ui_core::{Action, Block, Glyph, Input, Outcome, Page, Reply, Row, Tone, fmt};
 
-use super::{Args, done, go, joined, line, pick, section, sure, switch, text, unknown};
+use super::{Args, Doors, done, go, joined, line, pick, section, sure, switch, text, unknown};
 use crate::flows::{Brief, Flow, Kind, Mark, Script, State, choices, sound};
 use crate::hub::Hub;
 use crate::own::text as word;
 use crate::{Error, fail, now};
+
+pub(super) const ENTRY: Doors = Doors {
+    shows: &[
+        ("flow", |hub, rest| hub.flow_page(rest)),
+        ("flowrun", |hub, rest| hub.flow_run_page(rest)),
+    ],
+    acts: &[("flow", Hub::flow_act)],
+};
 
 const FIRST: &str = "export default {\n  about: \"Says hello\",\n  async run(w, given) {\n    \
     const answer = await w.ask(\"ready\", { title: \"Shall I?\", choices: [\"Yes\", \"No\"] });\n    \

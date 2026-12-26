@@ -2,10 +2,15 @@ use shed_ui_core::{Action, Block, Glyph, Input, InputKind, Outcome, Page, Projec
 use shed_ui_forge::safe_for_token;
 use shed_ui_forge::track::{TRACKERS, Tracker, address};
 
-use super::{Args, done, empty, go, joined, line, pick, section, sure, unknown};
+use super::{Args, Doors, done, empty, go, joined, line, pick, section, sure, unknown};
 use crate::hub::Hub;
 use crate::trackers::Bound;
 use crate::{Error, fail};
+
+pub(super) const ENTRY: Doors = Doors {
+    shows: &[("tracker", |hub, rest| hub.tracker_page(rest))],
+    acts: &[("tracker", |hub, verb, args| hub.tracker_act(verb, args))],
+};
 
 /// Connect an issue tracker.
 pub fn connect() -> Action {

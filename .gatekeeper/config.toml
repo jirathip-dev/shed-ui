@@ -11,7 +11,6 @@ graphs = ["cargo"]
 ignore = ["README.md", "docs/**"]
 
 [off]
-"core/hygiene" = "private repo on the forge; turn on before a public mirror"
 "rust/doctest" = "no doctest code blocks in workspace"
 
 [duplication.ignore]

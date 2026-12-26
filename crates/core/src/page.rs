@@ -343,46 +343,17 @@ pub struct Stop {
     pub place: &'static str,
 }
 
-const fn stop(group: &'static str, name: &'static str, glyph: Glyph, place: &'static str) -> Stop {
-    Stop {
-        group,
-        name,
-        glyph,
-        place,
+impl Stop {
+    #[must_use]
+    pub const fn new(group: &'static str, name: &'static str, glyph: Glyph, place: &'static str) -> Self {
+        Self {
+            group,
+            name,
+            glyph,
+            place,
+        }
     }
 }
-
-/// The pages beside the threads, in menu order.
-pub const MAIN: [Stop; 5] = [
-    stop("", "Pull requests", Glyph::Pull, "pulls"),
-    stop("", "Issues", Glyph::Issue, "issues"),
-    stop("", "Workflows", Glyph::Flow, "workflows"),
-    stop("", "Scheduled tasks", Glyph::Clock, "schedules"),
-    stop("", "Usage", Glyph::Chart, "usage"),
-];
-
-/// The settings the service holds, in menu order.
-pub const SETTINGS: [Stop; 19] = [
-    stop("Work", "Threads", Glyph::Chat, "threads"),
-    stop("Work", "Projects", Glyph::Folder, "projects"),
-    stop("Work", "Worktrees", Glyph::Tree, "worktrees"),
-    stop("Work", "Source control", Glyph::Branch, "source"),
-    stop("Agents", "Agents", Glyph::Agent, "agents"),
-    stop("Agents", "Accounts", Glyph::Person, "accounts"),
-    stop("Agents", "MCP servers", Glyph::Terminal, "tools"),
-    stop("Agents", "Skills", Glyph::Agent, "skills"),
-    stop("Agents", "Secrets", Glyph::Key, "secrets"),
-    stop("Agents", "Widgets", Glyph::Phone, "widgets"),
-    stop("Agents", "Agents' browser", Glyph::Machine, "chrome"),
-    stop("Agents", "Simulators and phones", Glyph::Phone, "phones"),
-    stop("Agents", "Other apps", Glyph::Flow, "outside"),
-    stop("System", "Guests", Glyph::Person, "guests"),
-    stop("System", "Phone notifications", Glyph::Phone, "push"),
-    stop("System", "Machines", Glyph::Machine, "machines"),
-    stop("System", "Storage", Glyph::Archive, "storage"),
-    stop("System", "Diagnostics", Glyph::Check, "diagnostics"),
-    stop("System", "Licences", Glyph::Gear, "licences"),
-];
 
 #[cfg(test)]
 mod tests {

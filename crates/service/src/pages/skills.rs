@@ -3,10 +3,15 @@ use std::path::Path;
 
 use shed_ui_core::{Action, Block, Glyph, Input, Outcome, Page, Row, Tone};
 
-use super::{Args, done, empty, line, pick, section, unknown};
+use super::{Args, Doors, done, empty, line, pick, section, unknown};
 use crate::Error;
 use crate::hub::Hub;
 use crate::skills::{Hidden, within};
+
+pub(super) const ENTRY: Doors = Doors {
+    shows: &[("skills", |hub, _| Ok(hub.skills_page()))],
+    acts: &[("skill", |hub, verb, args| hub.skill_act(verb, args))],
+};
 
 const LONG: usize = 220;
 

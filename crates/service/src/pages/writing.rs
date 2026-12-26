@@ -1,9 +1,14 @@
 use shed_ui_core::{Action, Block, Glyph, Outcome, Row};
 
-use super::{Args, done, line, pick, section, switch, text as area, unknown};
+use super::{Args, Doors, done, line, pick, section, switch, text as area, unknown};
 use crate::Error;
 use crate::hub::Hub;
 use crate::writer::Writer;
+
+pub(super) const ENTRY: Doors = Doors {
+    shows: &[],
+    acts: &[("writer", |hub, verb, args| hub.writer_act(verb, args))],
+};
 
 impl Hub {
     pub(super) fn writer_rows(&self) -> Vec<Block> {

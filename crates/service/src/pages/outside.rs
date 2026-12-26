@@ -2,10 +2,15 @@ use std::path::Path;
 
 use shed_ui_core::{Action, Block, Glyph, Input, InputKind, Outcome, Page, Row, Tone, fmt};
 
-use super::{Args, done, empty, joined, section, sure, unknown};
+use super::{Args, Doors, done, empty, joined, section, sure, unknown};
 use crate::hub::Hub;
 use crate::outside::{Level, Outsider};
 use crate::{Error, fail, now};
+
+pub(super) const ENTRY: Doors = Doors {
+    shows: &[("outside", |hub, _| Ok(hub.outside_page()))],
+    acts: &[("outside", |hub, verb, args| hub.outside_act(verb, args))],
+};
 
 const COMMAND: &str = "shed-ui";
 

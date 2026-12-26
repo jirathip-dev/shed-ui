@@ -1,9 +1,14 @@
 use shed_ui_core::{Action, Block, Glyph, Input, InputKind, Outcome, Row, Tone};
 
-use super::{Args, done, joined, line, section, sure, unknown};
+use super::{Args, Doors, done, joined, line, section, sure, unknown};
 use crate::hub::Hub;
 use crate::{Error, fail};
 use shed_ui_forge::{KINDS, Site, safe_for_token, usual_remote};
+
+pub(super) const ENTRY: Doors = Doors {
+    shows: &[],
+    acts: &[("site", |hub, verb, args| hub.site_act(verb, args))],
+};
 
 /// Add a site with pull requests and issues.
 pub fn add() -> Action {

@@ -5,9 +5,14 @@ use serde_json::Value;
 use shed_ui_core::{Action, Block, Glyph, Input, Outcome, Page, Row, Tone};
 use shed_ui_forge::{Can, Forge, Merge, Move, rebase, text, yes};
 
-use super::{Args, done, section, switch};
+use super::{Args, Doors, done, section, switch};
 use crate::hub::Hub;
 use crate::{Error, fail};
+
+pub(super) const ENTRY: Doors = Doors {
+    shows: &[],
+    acts: &[("stack", |hub, verb, args| hub.stack_act(verb, args))],
+};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Layer {

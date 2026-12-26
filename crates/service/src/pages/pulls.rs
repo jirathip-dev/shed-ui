@@ -8,11 +8,19 @@ use shed_ui_core::{Block, Glyph, Outcome, Page, Project, Reply, Row, Tone, fmt};
 use super::moves::{actions, moved};
 use super::patches::{patch_blocks, said_on_lines};
 use super::views::List;
-use super::{empty, halves, joined, section, stacks, tabs};
+use super::{Doors, empty, halves, joined, section, stacks, tabs};
 use crate::hub::{Hub, Seat};
 use crate::review::Review;
 use crate::{Error, fail, now};
 use shed_ui_forge::{Forge, many, number, text, time, yes};
+
+pub(super) const ENTRY: Doors = Doors {
+    shows: &[
+        ("pulls", |hub, rest| Ok(hub.list_page(&LIST, rest))),
+        ("pull", |hub, rest| hub.pull_page(rest)),
+    ],
+    acts: &[],
+};
 
 const KINDS: [(&str, &str); 5] = [
     ("open", "Open"),

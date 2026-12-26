@@ -1,4 +1,6 @@
 mod apart;
+#[cfg(test)]
+mod checks;
 mod details;
 mod frame;
 #[cfg(feature = "shots")]

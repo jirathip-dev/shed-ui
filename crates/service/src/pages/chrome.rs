@@ -1,9 +1,14 @@
 use shed_ui_core::{Action, Block, Glyph, Outcome, Page, Row, Tone};
 
-use super::{Args, done, section, sure, unknown};
+use super::{Args, Doors, done, section, sure, unknown};
 use crate::chrome::{fetch, own};
 use crate::hub::Hub;
 use crate::{Error, fail};
+
+pub(super) const ENTRY: Doors = Doors {
+    shows: &[(PLACE, |hub, _| Ok(hub.chrome_page()))],
+    acts: &[(PLACE, |hub, verb, args| hub.chrome_act(verb, args))],
+};
 
 pub const PLACE: &str = "chrome";
 const ABOUT: &str = "Agents use the browser beside a thread in the macOS app. While no app is open they use one without \

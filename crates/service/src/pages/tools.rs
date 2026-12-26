@@ -5,12 +5,17 @@ use shed_client::Calls as _;
 use shed_client::proto::{CheckParams, Ref, Tools, Why};
 use shed_ui_core::{Action, Block, Glyph, Input, InputKind, Outcome, Page, Row, Thread, Tone};
 
-use super::{Args, done, empty, line, pick, section, sure, text, unknown};
+use super::{Args, Doors, done, empty, line, pick, section, sure, text, unknown};
 use crate::hub::Hub;
 use crate::oauth;
 use crate::own::{GROUPS, OWN};
 use crate::servers::{KEYS, Kept, Values, checked, given, read, shown, source};
 use crate::{Error, fail};
+
+pub(super) const ENTRY: Doors = Doors {
+    shows: &[("tools", |hub, _| Ok(hub.tools_page()))],
+    acts: &[("tool", |hub, verb, args| hub.tool_act(verb, args))],
+};
 
 const CLAUDE: &str = "~/.claude.json";
 

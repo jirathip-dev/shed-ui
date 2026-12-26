@@ -1,4 +1,5 @@
 use shed_ui_core::graph::Graph;
+use shed_ui_core::menu;
 use shed_ui_core::page::{self, Page};
 use shed_ui_core::{Action, Bar, Glyph, Tab, Tag, Tone};
 
@@ -127,7 +128,7 @@ impl From<Page> for Sheet {
 #[uniffi::export]
 #[must_use]
 pub fn stops(settings: bool) -> Vec<Stop> {
-    let all: &[page::Stop] = if settings { &page::SETTINGS } else { &page::MAIN };
+    let all = if settings { &menu::SETTINGS } else { &menu::MAIN };
     let stop = |s: &page::Stop| Stop {
         group: s.group.to_owned(),
         name: s.name.to_owned(),

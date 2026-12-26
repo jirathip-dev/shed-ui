@@ -6,10 +6,15 @@ use shed_ui_core::graph::{Graph, GraphKind, SERIES};
 use shed_ui_core::{Action, Block, Glyph, Outcome, Row, fmt};
 
 use super::usage::{Sum, all, days};
-use super::{Args, done, empty, line, section, unknown};
+use super::{Args, Doors, done, empty, line, section, unknown};
 use crate::hub::Hub;
 use crate::spent::{Spent, countable};
 use crate::{Error, fail, now};
+
+pub(super) const ENTRY: Doors = Doors {
+    shows: &[],
+    acts: &[("usage", |hub, verb, args| hub.usage_act(verb, args))],
+};
 
 const READ: &str = "usage-read";
 const PRICES: &str = "usage-prices";

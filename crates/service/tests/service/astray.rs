@@ -6,9 +6,14 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use crate::computers::link_at;
+use crate::late::{end, fate, heard, is, steer_id, steers};
 use crate::leaving::{both, done};
+use crate::queue::send;
 use crate::rig::{Rig, kept, plain, rig, rows, serve, texts, until};
 use crate::spreading::asked;
+use crate::turns::sent;
+use serde_json::json;
+use shed_client::proto::Method;
 use shed_ui_core::{Command, Outcome, Status, ThreadCall};
 
 #[derive(Clone, Copy, PartialEq)]
@@ -210,6 +215,35 @@ fn what_the_agent_goes_on_with_is_said_once_although_the_answer_was_lost() {
     assert_eq!((trip.there.prompts().len(), trip.arrived()), (1, new));
     let said = texts(&trip.here.detail(&trip.id));
     assert!(!said.iter().any(|t| t.contains("did not move")), "{said:?}");
+}
+
+#[test]
+fn a_planned_move_waits_until_a_message_for_the_last_turn_is_settled() {
+    let trip = ready();
+    let (rig, id) = (&trip.here, &trip.id);
+    send(rig, id, "Look again", false);
+    until("the prompt", || (sent(rig, "Look again") == 1).then_some(()));
+    let prompt = plain(rig.prompts().last().unwrap());
+    rig.emit(id, json!({"event": "turn", "prompt": prompt, "agent": []}));
+    is(rig, id, Status::Working);
+    steers(rig, id);
+    rig.shed.answer(Method::Send, json!({}));
+    send(rig, id, "Use the new form", true);
+    let steer = steer_id(rig, "Use the new form");
+    trip.wait_with("Run the slow tests");
+    let before = heard(rig, id);
+    end(rig, id);
+    until("the end", || (heard(rig, id) > before).then_some(()));
+    rig.hub.mind_moves();
+    assert_eq!(trip.arrived(), [""; 0]);
+    assert!(rig.hub.world().live(id).unwrap().record.going.is_some());
+    fate(rig, id, &steer, "joined");
+    rig.hub.mind_moves();
+    assert_eq!(trip.arrived().len(), 1);
+    rig.hub.mind_moves();
+    assert_eq!(trip.arrived().len(), 1);
+    let said = texts(&rig.detail(id));
+    assert!(!said.iter().any(|t| t.contains("still wait here")), "{said:?}");
 }
 
 #[test]

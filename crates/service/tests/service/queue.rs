@@ -39,10 +39,14 @@ pub fn cancelled(rig: &Rig) -> bool {
 fn a_prompt_joins_the_turn_of_an_agent_that_takes_it() {
     let rig = rig();
     let id = working(&rig);
+    steers(&rig, &id);
+    rig.shed.answer(Method::Send, json!({}));
     send(&rig, &id, "Use the new form", true);
-    until("both", || (rig.prompts().len() == 2).then_some(()));
-    rig.emit(&id, json!({"event": "turn", "prompt": "Use the new form", "agent": []}));
-    rig.emit(&id, json!({"event": "reply", "text": "", "stop_reason": "end_turn"}));
+    let steer = steer_id(&rig, "Use the new form");
+    rig.emit(
+        &id,
+        json!({"event": "steer", "prompt": "Use the new form", "id": steer, "outcome": "joined"}),
+    );
     rig.emit(&id, json!({"event": "text", "text": "Right"}));
     until("the order", || {
         (texts(&rig.detail(&id)) == ["Fix the login page", "Looking", "Use the new form", "Right"]).then_some(())
@@ -92,12 +96,13 @@ fn a_message_for_the_running_turn_is_shown_once_whatever_becomes_of_it() {
             "Right",
             "From a shell",
             "Lost",
-            "The agent did not get your message \u{201c}Lost\u{201d}: it went away",
+            "The agent did not get your message \u{201c}Lost\u{201d}: it went away. It waits here until you send it again",
             "One more",
             "Sure"
         ]
     );
     assert_eq!(rig.detail(&id).thread.status, Status::Working);
+    assert_eq!(rig.detail(&id).queued, ["Lost"]);
 }
 
 #[test]

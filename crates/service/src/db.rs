@@ -55,9 +55,6 @@ pub struct Out {
     /// The agent has it, but did not start on it yet.
     #[serde(default)]
     pub handed: bool,
-    /// It goes into the running turn and starts none.
-    #[serde(default)]
-    pub joins: bool,
 }
 
 /// The turn that a named prompt began, with its first and its last entry.
@@ -71,16 +68,27 @@ pub struct Span {
     pub why: Option<String>,
 }
 
-/// A message that went into the running turn, until it is known what became of it.
+/// A message that went into the running turn, until shed says what became of it.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Joining {
     pub item: u64,
-    /// The whole text as the agent got it.
+    pub prompt: Held,
+    /// The whole text as the agent gets it.
     pub text: String,
-    /// Its agent says what becomes of it, so the next prompt waits until then.
-    pub told: bool,
+    /// Its place among those that waited, when it did.
+    pub from: Option<usize>,
+    /// shed confirmed that it has it.
+    pub handed: bool,
     /// It was too late and begins the next turn.
     pub next: bool,
+}
+
+/// How a turn ended.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct End {
+    pub failed: bool,
+    pub limited: bool,
 }
 
 /// The finished turn of another thread that a thread goes on from.
@@ -145,8 +153,22 @@ pub struct Record {
     pub on: Option<String>,
     /// The entry that began that turn.
     pub from: u64,
-    /// What went into the running turn and may still begin the next one.
+    /// What went into the running turn, until shed says what became of it.
     pub joining: Vec<Joining>,
+    /// How the turn ended that is not over yet, because a message that went into it is still open.
+    pub end: Option<End>,
+    /// Its agent is starting or reading its conversation, and says nothing until that is done.
+    pub loading: bool,
+    /// What the thread says once the agent that was told to stop is gone.
+    pub farewell: Option<String>,
+    /// In how many turns its agent is, as of `seq`.
+    pub turns: Option<usize>,
+    /// When the usage limit resets that ended a turn which is not over yet.
+    pub resets: Option<u64>,
+    /// The person stopped it with a message open, so it does not go on by itself when a usage limit resets.
+    pub parked: bool,
+    /// How often its terminal got a new name, because a message may still have been on its way to the old one.
+    pub strays: u32,
     /// The latest turns of named prompts that ended.
     pub spans: Vec<Span>,
     /// It was stopped before its turn began, but its agent could not be told yet.
@@ -190,44 +212,31 @@ impl Record {
         self.spans.drain(..self.spans.len().saturating_sub(TOOK));
     }
 
-    /// Whether something the agent got before has to be settled first, so that no other prompt may go out yet.
-    pub fn unsettled(&self) -> bool {
-        self.out.is_some() || self.joining.iter().any(|j| j.told)
-    }
-
-    /// Give the turn that begins with entry `next` to its prompt, or to a message that was to join the last turn.
-    pub fn begins(&mut self, next: u64, parted: bool) {
-        let own = self.out.as_ref().is_some_and(|o| o.item == self.from);
-        self.out.take_if(|_| !parted);
-        let status = self.thread.status;
-        if self.unstopped || (status == Status::Starting && !parted) {
+    /// Give the turn that begins with entry `next` to its prompt, or to nobody when that is not known.
+    pub fn begins(&mut self, next: u64) {
+        let own = self.out.take().is_some_and(|o| o.item == self.from);
+        let limited = self.end.take().map(|e| e.limited);
+        self.resets = None;
+        if self.unstopped || self.thread.status == Status::Starting {
             self.from = if own { next } else { self.from };
-        } else if status == Status::Starting || !status.busy() {
+        } else if limited == Some(false) || !self.thread.status.busy() {
             (self.on, self.from) = (None, next);
         }
     }
 
-    /// Forget what was sent into a turn: nobody will say what became of it. Returns whether the next prompt waited.
-    pub fn cut_off(&mut self) -> bool {
-        std::mem::take(&mut self.joining).iter().any(|j| j.told)
-    }
-
-    /// Go back to the prompt whose turn comes after one that overtook it. Returns what its agent is sent.
-    pub fn overtaken(&mut self, failed: bool) -> Option<String> {
-        let runs = self.thread.status.busy() && self.thread.status != Status::Starting;
-        let out = self
-            .out
-            .as_ref()
-            .filter(|o| runs && !o.joins && !(failed && o.handed))?;
-        (self.on, self.from) = (out.prompt.once.clone(), out.item);
-        Some(out.text.clone().unwrap_or_else(|| out.prompt.text.clone()))
+    /// Have messages wait again that the agent may not have got, until the person sends them.
+    pub fn wait_again(&mut self, lost: Vec<Joining>) {
+        let by_hand = |j: Joining| Held {
+            by_hand: true,
+            ..j.prompt
+        };
+        self.held.splice(0..0, lost.into_iter().map(by_hand));
     }
 
     /// Have a prompt wait again that was on its way when the service stopped.
     pub fn recovered(&mut self) -> Option<Out> {
-        self.out.take_if(|o| o.handed && o.joins);
+        self.out.take_if(|_| self.thread.status != Status::Starting);
         let out = self.out.take_if(|o| !o.handed)?;
-        self.joining.retain(|j| j.item != out.item);
         self.held.insert(0, out.prompt.clone());
         self.doubt = Some(out.clone()).filter(|o| o.text.is_some());
         self.halted = true;
@@ -244,7 +253,7 @@ impl Record {
         if let Some(from) = self.landing.take() {
             (self.thread.status, self.thread.working_since) = (Status::Failed, None);
             let why = format!("This thread did not arrive whole. Look on {from}, and delete it here");
-            self.thread.error = Some(why);
+            (self.thread.error, self.due) = (Some(why), false);
             return true;
         }
         let prepared = !self.unready || self.thread.status != Status::Starting;

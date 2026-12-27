@@ -2,7 +2,7 @@ use crate::db::Record;
 use crate::repos::{Kind, Wish};
 use std::path::Path;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use shed_ui_core::{Status, Thread, Tie};
@@ -113,12 +113,12 @@ impl Hub {
             }
         });
         std::thread::spawn(move || {
-            let mut awake = Awake::default();
+            let (mut awake, born) = (Awake::default(), Instant::now());
             loop {
                 awake.mind(&self);
                 self.tidy(now());
                 self.mind_limits(now());
-                self.mind_late(now());
+                self.mind_open(now(), born.elapsed().as_secs());
                 self.run_due(now());
                 self.mind_shares(now());
                 self.drop_old_secrets();

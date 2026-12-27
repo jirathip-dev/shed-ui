@@ -10,6 +10,11 @@ pub fn steer_name(item: u64) -> String {
     format!("{STEER}{item}")
 }
 
+/// The start of a message, to name it by.
+pub fn short(text: &str) -> String {
+    text.lines().next().unwrap_or_default().chars().take(80).collect()
+}
+
 fn named(id: Option<&str>) -> Option<u64> {
     id?.strip_prefix(STEER)?.parse().ok()
 }
@@ -73,9 +78,9 @@ impl Fold {
                 files: Vec::new(),
             },
             SteerOutcome::Failed => {
-                let short: String = prompt.lines().next().unwrap_or_default().chars().take(80).collect();
-                let why = why.unwrap_or("it gave no reason");
-                let text = format!("The agent did not get your message \u{201c}{short}\u{201d}: {why}");
+                let (short, why) = (short(prompt), why.unwrap_or("it gave no reason"));
+                let waits = ours.map_or("", |_| ". It waits here until you send it again");
+                let text = format!("The agent did not get your message \u{201c}{short}\u{201d}: {why}{waits}");
                 Body::Note { text }
             }
             _ => return,

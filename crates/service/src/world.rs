@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use shed_client::proto::{EventKind, SteerOutcome};
+use shed_client::proto::{EventKind, Phase, SteerOutcome};
 use shed_ui_core::{Body, Detail, Event, Item, Named, Project, Thread};
 
 use crate::db::Record;
@@ -66,7 +66,13 @@ impl World {
             {
                 items = import(Path::new(file), live.record.thread.updated);
             }
-            let mut fold = Fold::new(items, live.record.thread.working_since);
+            let record = &live.record;
+            let since = record.thread.working_since.filter(|_| record.end.is_none());
+            let mut fold = Fold::new(items, since);
+            if let Some(turns) = record.turns {
+                fold.in_turns(turns);
+            }
+            fold.sent = record.joining.iter().find(|j| j.next).map(|j| j.text.clone());
             if let Some(out) = live.record.out.as_ref().filter(|o| o.handed) {
                 fold.awaits(out.text.clone(), out.item);
             }
@@ -200,7 +206,7 @@ impl World {
         );
         if live.outlived(kind) && ends {
             if over(kind) {
-                live.record.cut_off();
+                live.missed = Some(kind.clone());
             }
             live.pass(seq);
             return false;
@@ -216,14 +222,14 @@ impl World {
     }
 
     /// End a turn whose agent is gone. No number of shed's events is used up for it.
-    pub fn bury(&mut self, id: &str, turn: u64, emit: &mut dyn FnMut(Event)) -> bool {
+    pub fn bury(&mut self, id: &str, turn: u64, kind: &EventKind, emit: &mut dyn FnMut(Event)) -> bool {
         if !self.at_work(id, turn) || self.fold(id).is_err() {
             return false;
         }
         if let Some(live) = self.threads.get_mut(id) {
             live.buried = true;
         }
-        self.absorb(id, &EventKind::Killed, emit)
+        self.absorb(id, kind, emit)
     }
 
     fn absorb(&mut self, id: &str, kind: &EventKind, emit: &mut dyn FnMut(Event)) -> bool {
@@ -237,15 +243,22 @@ impl World {
         if let Some(prompt) = heard(kind) {
             live.recognise(id, prompt, &mut items, emit);
         }
-        if let EventKind::Turn { prompt, .. } = kind {
-            live.yields(prompt);
+        live.signs += u64::from(signs(kind));
+        match kind {
+            EventKind::Phase { phase, .. } if *phase == Phase::Spawned => live.record.loading = true,
+            EventKind::Phase { phase, .. } if *phase == Phase::Ready => live.record.loading = false,
+            EventKind::Turn { .. } => live.record.loading = false,
+            _ => {}
         }
-        let lost = over(kind) && live.record.cut_off();
+        let told = over(kind) && live.record.farewell.is_some();
+        let kind = if told { &EventKind::Killed } else { kind };
+        if over(kind) {
+            live.lose(id, &mut items, emit);
+        }
         let Some(fold) = live.fold.as_mut() else { return false };
         for change in fold.apply(kind, now()) {
             next |= live.change(id, change, &mut items, emit);
         }
-        next |= lost && !live.record.thread.status.busy() && live.record.goes_on().is_some();
         let modes = (live.modes != modes).then(|| live.modes.clone());
         live.hush(&before);
         if live.record.thread != before {
@@ -253,7 +266,8 @@ impl World {
                 thread: Box::new(live.record.thread.clone()),
             });
         }
-        if live.fold.as_ref().is_some_and(|f| !f.growing()) {
+        if let Some(turns) = live.fold.as_ref().filter(|f| !f.growing()).map(Fold::turns) {
+            live.record.turns = Some(turns);
             live.record.seq = live.record.seq.max(live.heard);
             live.owe(items);
             if let Err((unsaved, why)) = self.flush()
@@ -295,6 +309,18 @@ impl World {
 
 const fn over(kind: &EventKind) -> bool {
     matches!(kind, EventKind::Exited { .. } | EventKind::Killed)
+}
+
+const fn signs(kind: &EventKind) -> bool {
+    matches!(
+        kind,
+        EventKind::Phase { .. }
+            | EventKind::Account { .. }
+            | EventKind::Session(_)
+            | EventKind::Turn { .. }
+            | EventKind::Reply { .. }
+            | EventKind::Steer { .. }
+    )
 }
 
 fn heard(kind: &EventKind) -> Option<&str> {

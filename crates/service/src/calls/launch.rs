@@ -1,4 +1,5 @@
-use std::sync::{Arc, PoisonError};
+use std::sync::{Arc, MutexGuard, PoisonError};
+use std::time::Instant;
 
 use shed_client::Calls as _;
 use shed_ui_core::{Body, Event, Status};
@@ -10,6 +11,11 @@ use crate::hub::{Hub, World};
 use crate::{Error, fail, now};
 
 pub(super) const GONE: &str = "That message is no longer waiting";
+pub(super) const JITTER: u64 = 2;
+const STOPPED: &str = "The agent was stopped before it said whether it got your message. Work it still had in the \
+    background ended with it";
+const SILENT: &str = "The agent did not say for 2 minutes whether it got your message, so it was stopped. Work it \
+    still had in the background ended with it";
 
 #[derive(Clone, Copy)]
 pub(super) struct Begun {
@@ -19,7 +25,8 @@ pub(super) struct Begun {
 
 fn awaken(record: &mut Record) {
     (record.resumed, record.quiet, record.halted, record.going) = (0, false, false, None);
-    (record.due, record.unstopped) = (false, false);
+    (record.due, record.unstopped, record.farewell) = (false, false, None);
+    (record.end, record.resets, record.parked) = (None, None, false);
     let thread = &mut record.thread;
     thread.status = Status::Starting;
     (thread.updated, thread.working_since) = (now(), Some(now()));
@@ -69,7 +76,7 @@ impl World {
         fold.said = Some(item.id);
         (fold.sent, fold.turn_at) = (Some(prompt.text.clone()), Some(now()));
         let live = self.live(id)?;
-        live.turn += 1;
+        (live.turn, live.missed) = (live.turn + 1, None);
         let begun = Begun {
             turn: live.turn,
             item: item.id,
@@ -87,22 +94,29 @@ impl World {
         Ok(begun)
     }
 
-    pub(super) fn retract(&mut self, id: &str, item: u64, emit: &dyn Fn(Event)) -> Result<(), Error> {
+    pub(super) fn retract(&mut self, id: &str, item: u64, emit: &dyn Fn(Event)) -> Result<Option<bool>, Error> {
         let mut record = self.live(id)?.record.clone();
-        let Some(out) = record.out.take_if(|o| o.item == item && !o.handed) else {
-            return Ok(());
+        let Some(at) = record.joining.iter().position(|j| j.item == item) else {
+            return Ok(None);
         };
-        record.joining.retain(|j| j.item != item);
-        match out.from {
-            Some(at) => record.held.insert(at.min(record.held.len()), out.prompt.clone()),
-            None => record.took.retain(|name| out.prompt.once.as_ref() != Some(name)),
+        let back = record.joining.remove(at);
+        match back.from {
+            Some(at) => record.held.insert(at.min(record.held.len()), back.prompt),
+            None => record.took.retain(|name| back.prompt.once.as_ref() != Some(name)),
         }
-        self.settle(id, record, Some(item))?;
-        if out.from.is_some() {
-            emit(self.live(id)?.waits(id));
-        }
+        self.fold(id)?.take_out(item);
+        let live = self.live(id)?;
+        live.unsaved.retain(|i| i.id != item);
+        live.gone.push(item);
+        live.record = record;
+        let next = live.settled(id, &mut |e| emit(e));
+        emit(live.waits(id));
+        emit(Event::Thread {
+            thread: Box::new(live.record.thread.clone()),
+        });
         emit(Event::Resync);
-        Ok(())
+        self.note(id, |_| {})?;
+        Ok(Some(next))
     }
 
     fn settle(&mut self, id: &str, record: Record, gone: Option<u64>) -> Result<(), Error> {
@@ -128,7 +142,8 @@ impl World {
         (thread.status, thread.error) = (Status::Failed, Some(why.to_owned()));
         (thread.working_since, thread.updated) = (None, now());
         let fold = self.fold(id)?;
-        (fold.turn_at, fold.sent) = (None, None);
+        fold.drop_turn();
+        record.turns = Some(0);
         if gone.is_none() {
             record.close_turn(fold.next.saturating_sub(1), Some(why));
         }
@@ -180,7 +195,7 @@ impl Hub {
         let mut world = self.world();
         may(&world)?;
         let emit = |e| self.emit(e);
-        if world.thread(id)?.status.busy() || world.live(id)?.record.unsettled() {
+        if world.thread(id)?.status.busy() {
             return world.hold(id, prompt, &emit);
         }
         let begun = world.begin(id, &prompt, None, &emit)?;
@@ -193,10 +208,6 @@ impl Hub {
     pub fn send_waiting(self: &Arc<Self>, id: &str, at: usize, which: Option<&Held>) -> Result<bool, Error> {
         let mut world = self.world();
         if world.thread(id)?.status.busy() {
-            return Ok(false);
-        }
-        if world.live(id)?.record.unsettled() {
-            world.keep(id, |r| (r.due, r.halted) = (true, false))?;
             return Ok(false);
         }
         let prompt = world.live(id)?.record.held.get(at).cloned();
@@ -216,7 +227,7 @@ impl Hub {
         let Some((at, prompt)) = next else {
             return Ok(false);
         };
-        if record.thread.status.busy() || record.unsettled() {
+        if record.thread.status.busy() {
             return Ok(false);
         }
         let begun = world.begin(id, &prompt, Some(at), &|e| self.emit(e))?;
@@ -230,7 +241,7 @@ impl Hub {
         let world = self.world();
         let records = world.threads.values().map(|l| &l.record);
         let left = records.filter(|r| {
-            let quiet = r.thread.status == Status::Idle && r.thread.limit.is_none() && r.thread.moved.is_none();
+            let quiet = !r.thread.status.busy() && r.thread.limit.is_none() && r.thread.moved.is_none();
             quiet && r.goes_on().is_some()
         });
         let left: Vec<String> = left.map(|r| r.thread.id.clone()).collect();
@@ -269,12 +280,14 @@ impl Hub {
 
     pub(super) fn arrived(&self, id: &str, item: u64) -> Result<(), Error> {
         self.world().note(id, |r| {
-            let joined = r.thread.status.busy() && r.thread.status != Status::Starting;
-            let Some(out) = r.out.as_mut().filter(|o| o.item == item) else {
-                return;
-            };
-            out.handed = true;
-            r.out.take_if(|o| joined && o.joins);
+            r.out
+                .iter_mut()
+                .filter(|o| o.item == item)
+                .for_each(|o| o.handed = true);
+            r.joining
+                .iter_mut()
+                .filter(|j| j.item == item)
+                .for_each(|j| j.handed = true);
         })
     }
 
@@ -301,6 +314,9 @@ impl Hub {
             (r.thread.watched, r.due, r.halted) = (false, false, !r.held.is_empty());
         })?;
         let starting = world.thread(id)?.status == Status::Starting;
+        if !world.live(id)?.record.joining.is_empty() {
+            return self.cut(world, id);
+        }
         if starting {
             world.live(id)?.turn += 1;
             world.live(id)?.record.unstopped = true;
@@ -319,6 +335,66 @@ impl Hub {
             }
         }
         Ok(())
+    }
+
+    fn cut(self: &Arc<Self>, mut world: MutexGuard<'_, World>, id: &str) -> Result<(), Error> {
+        let turn = world.live(id)?.turn;
+        world.keep(id, |r| (r.farewell, r.parked) = (Some(STOPPED.to_owned()), true))?;
+        drop(world);
+        let ceased = self.cease(id, true);
+        self.parted(id, turn, ceased)
+    }
+
+    fn parted(self: &Arc<Self>, id: &str, turn: u64, gone: Result<bool, Error>) -> Result<(), Error> {
+        match gone {
+            Ok(true) => {}
+            Ok(false) => self.bury(id, turn),
+            Err(e) => {
+                self.world().note(id, |r| (r.farewell, r.parked) = (None, false))?;
+                return Err(e);
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn give_up_on(self: &Arc<Self>, id: &str, signs: u64) -> Result<(), Error> {
+        let stopping = Arc::clone(&self.world().live(id)?.stopping);
+        let Ok(_one) = stopping.try_lock() else {
+            return Ok(());
+        };
+        let (asked, wall) = (Instant::now(), now());
+        let name = self.running(id)?;
+        let slept = now().saturating_sub(wall) > asked.elapsed().as_secs() + JITTER;
+        let mut world = self.world();
+        let (hears, live) = (world.hears, world.live(id)?);
+        if slept || !hears || live.signs != signs || live.record.end.is_none() {
+            return Ok(());
+        }
+        let turn = live.turn;
+        world.keep(id, |r| r.farewell = Some(SILENT.to_owned()))?;
+        drop(world);
+        let gone = name.map_or(Ok(false), |name| Ok(self.shed().kill(&name).map(|_| true)?));
+        self.parted(id, turn, gone)
+    }
+
+    /// End the turn of an agent that went away before shed confirmed its prompt.
+    pub fn catch_exit(self: &Arc<Self>, id: &str) {
+        let mut world = self.world();
+        let lost = world.live(id).ok().filter(|l| l.lost_early());
+        let Some((kind, turn)) = lost.and_then(|l| Some((l.missed.clone()?, l.turn))) else {
+            return;
+        };
+        drop(world);
+        match self.running(id) {
+            Ok(None) => self.bury_as(id, turn, &kind),
+            Ok(Some(_)) => {
+                let mut world = self.world();
+                if let Some(live) = world.live(id).ok().filter(|l| l.turn == turn) {
+                    live.missed = None;
+                }
+            }
+            Err(_) => {}
+        }
     }
 
     pub(super) fn interrupt(&self, id: &str, turn: u64) -> Result<(), Error> {

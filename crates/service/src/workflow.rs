@@ -3,8 +3,9 @@ use std::sync::{Arc, PoisonError};
 
 use serde::{Deserialize, Serialize};
 use shed_ui_core::call::StartThread;
-use shed_ui_core::{Access, Body, Reply, Status};
+use shed_ui_core::{Access, Reply, Status};
 
+use crate::db::{Held, Record, Span};
 use crate::hub::{Hub, Seat};
 use crate::{Error, fail, now};
 
@@ -116,6 +117,10 @@ impl Run {
         text.replace("{{last}}", &self.last).replace("{{answer}}", &self.answer)
     }
 
+    fn order(&self) -> String {
+        format!("written/{}/{}", self.id, self.at)
+    }
+
     pub const fn live(&self) -> bool {
         self.state.live()
     }
@@ -206,20 +211,10 @@ impl Hub {
         if !run.active.is_empty() {
             let mut said = Vec::new();
             for id in &run.active {
-                let mut world = self.world();
-                let thread = world.thread(id)?;
-                if thread.status.busy() {
+                let Some(answer) = self.step_answer(&run, id)? else {
                     return Ok(());
-                }
-                if thread.status == Status::Failed {
-                    let why = thread.error.clone();
-                    return fail(why.unwrap_or_else(|| format!("“{}” failed", thread.title)));
-                }
-                let last = world.fold(id)?.items.iter().rev().find_map(|i| match &i.body {
-                    Body::Assistant { text } => Some(text.clone()),
-                    _ => None,
-                });
-                said.extend(last);
+                };
+                said.extend(Some(answer).filter(|a| !a.is_empty()));
             }
             run.last = said.join("\n\n");
             run.at += run.group().len();
@@ -249,10 +244,45 @@ impl Hub {
         .map(drop)
     }
 
+    fn step_answer(&self, run: &Run, id: &str) -> Result<Option<String>, Error> {
+        let (record, name) = (self.world().live(id)?.record.clone(), run.order());
+        let (thread, ours) = (&record.thread, |given: Option<&String>| given == Some(&name));
+        if record.held.iter().any(|h| ours(h.once.as_ref())) {
+            return Ok(None);
+        }
+        if record.back.contains(&name) {
+            return fail("The message of a step was taken back before the agent had it");
+        }
+        let turn = record.spans.iter().rfind(|s| s.name == name);
+        if (ours(record.on.as_ref()) || turn.is_none()) && (thread.status.busy() || thread.limit.is_some()) {
+            return Ok(None);
+        }
+        let failed = thread.status == Status::Failed;
+        let title = || format!("“{}” failed", thread.title);
+        match turn {
+            Some(Span { why: Some(why), .. }) => {
+                let shown = thread.error.clone().filter(|_| failed);
+                fail(shown.unwrap_or_else(|| why.clone()))
+            }
+            None if failed => fail(thread.error.clone().unwrap_or_else(title)),
+            Some(turn) => self.said_in(id, turn).map(Some),
+            None => {
+                let to = u64::MAX;
+                self.said_in(id, &Span { to, ..Span::default() }).map(Some)
+            }
+        }
+    }
+
     fn start_step(self: &Arc<Self>, run: &Run, step: &Step) -> Result<String, Error> {
         let text = run.fill(&step.text);
         if let (Kind::Say, Some(main)) = (step.kind, &run.main) {
-            self.send(main, &text, Vec::new())?;
+            let prompt = Held {
+                text,
+                once: Some(run.order()),
+                alone: true,
+                ..Held::default()
+            };
+            self.accept(main, prompt)?;
             return Ok(main.clone());
         }
         let flow = &run.workflow;
@@ -273,7 +303,8 @@ impl Hub {
             Some(main) => Seat::Beside(main.clone()),
             None => Seat::New,
         };
-        match self.start_on(start, seat)? {
+        let named = |r: &mut Record| r.took.push(run.order());
+        match self.launch_when(start, seat, true, named, |_| Ok(()))? {
             Reply::Thread { thread } => Ok(thread.id),
             _ => fail("The thread did not start"),
         }

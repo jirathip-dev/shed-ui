@@ -6,7 +6,7 @@ use serde_json::Value;
 use shed_client::proto::{AcpSession, AcpUsage, EventKind, Question, SteerOutcome};
 use shed_ui_core::{Approval, Body, Item, Step};
 
-pub use exchange::steer_name;
+pub use exchange::{short, steer_name};
 use tools::asked;
 
 const LIMITED: &str = "rate_limited";
@@ -65,6 +65,21 @@ impl Fold {
     pub fn awaits(&mut self, text: Option<String>, item: u64) {
         (self.sent, self.said) = (text, Some(item));
         self.unanswered = self.unanswered.saturating_sub(1);
+    }
+
+    /// In how many turns the agent is.
+    pub const fn turns(&self) -> usize {
+        self.unanswered
+    }
+
+    /// Take over in how many turns the agent was when the timeline was saved.
+    pub const fn in_turns(&mut self, turns: usize) {
+        self.unanswered = if self.turn_at.is_some() { turns } else { 0 };
+    }
+
+    /// Forget the turn that was given up.
+    pub fn drop_turn(&mut self) {
+        (self.turn_at, self.sent, self.unanswered) = (None, None, 0);
     }
 
     /// Whether a message is still growing, so the timeline is not saved yet.

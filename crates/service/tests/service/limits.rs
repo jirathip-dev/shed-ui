@@ -7,7 +7,7 @@ use crate::rig::{Rig, rig, texts, until};
 
 const GO_ON: &str = "Continue where you left off.";
 
-fn knows(rig: &Rig, limited_until: Option<u64>) {
+pub fn knows(rig: &Rig, limited_until: Option<u64>) {
     let provider = Provider {
         agent: "claude".into(),
         ..Provider::default()

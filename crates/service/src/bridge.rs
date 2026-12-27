@@ -38,7 +38,9 @@ impl Hub {
             self.sweep_writing();
             let mut from = None;
             loop {
-                if let Err(e) = self.session(&mut from) {
+                let ended = self.session(&mut from);
+                self.world().hears = false;
+                if let Err(e) = ended {
                     let was = self.world().shed.take();
                     if was.is_some() {
                         self.emit(Event::Resync);
@@ -62,13 +64,14 @@ impl Hub {
         let known = self.world().known_to();
         from.take_if(|from| *from >= known);
         self.send_left();
-        self.world().shed = Some(hello.version);
-        self.emit(Event::Resync);
         let live = shed.timeout(None);
-        for item in live.events(&EventsParams {
+        let events = live.events(&EventsParams {
             since,
             ..EventsParams::default()
-        })? {
+        })?;
+        self.hears_again(hello.version);
+        self.emit(Event::Resync);
+        for item in events {
             match item {
                 Streamed::Item(event) => {
                     self.on_event(&event);
@@ -88,6 +91,12 @@ impl Hub {
             }
         }
         self.world().save_seq()
+    }
+
+    fn hears_again(&self, version: String) {
+        let mut world = self.world();
+        (world.shed, world.hears) = (Some(version), true);
+        world.threads.values_mut().for_each(|l| l.signs += 1);
     }
 
     fn on_event(self: &Arc<Self>, event: &shed_client::proto::Event) {

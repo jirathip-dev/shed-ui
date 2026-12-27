@@ -118,7 +118,7 @@ impl Hub {
             "Stop the agent first, or wait until it is done"
         } else if thread.task {
             "This thread works for another one. Move that one"
-        } else if !record.held.is_empty() || record.unsettled() {
+        } else if !record.held.is_empty() {
             "Messages still wait here. Send or remove them first"
         } else if self.tasks(id).iter().any(|t| t.status.busy()) {
             "Agents still work for this thread. Wait for them, or stop them"
@@ -312,7 +312,7 @@ impl Hub {
     fn claim(&self, trip: &Trip, way: &Way, computer: &Computer, waited: bool) -> Result<Record, Error> {
         let mut world = self.world();
         let record = world.live(&trip.thread)?.record.clone();
-        if record.thread.status.busy() || !record.held.is_empty() || record.unsettled() {
+        if record.thread.status.busy() || !record.held.is_empty() {
             return fail("A message came in meanwhile, so the thread stays here");
         }
         if waited && record.going.as_ref() != Some(trip) {

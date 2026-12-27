@@ -28,7 +28,7 @@ pub fn heard(rig: &Rig, id: &str) -> u64 {
     rig.hub.world().live(id).unwrap().heard
 }
 
-fn end(rig: &Rig, id: &str) {
+pub fn end(rig: &Rig, id: &str) {
     rig.emit(id, json!({"event": "reply", "text": "", "stop_reason": "end_turn"}));
 }
 
@@ -127,7 +127,7 @@ fn a_second_try_after_a_restart_hears_everything_the_first_one_was_to_hear() {
     assert_eq!(looks.load(Ordering::SeqCst), AFTER_THE_REPLAY + 2);
 }
 
-fn late_message(rig: &Rig) -> (String, String) {
+pub fn late_message(rig: &Rig) -> (String, String) {
     let id = working(rig);
     steers(rig, &id);
     rig.shed.answer(Method::Send, json!({}));
@@ -135,25 +135,27 @@ fn late_message(rig: &Rig) -> (String, String) {
     let steer = steer_id(rig, "Use the new form");
     send(rig, &id, "second", false);
     send(rig, &id, "third", false);
+    let before = heard(rig, &id);
     end(rig, &id);
-    is(rig, &id, Status::Idle);
+    until("the end", || (heard(rig, &id) > before).then_some(()));
+    is(rig, &id, Status::Working);
     holds(rig, &id);
     (id, steer)
 }
 
-fn is(rig: &Rig, id: &str, status: Status) {
+pub fn is(rig: &Rig, id: &str, status: Status) {
     until("the state", || {
         (rig.hub.world().thread(id).unwrap().status == status).then_some(())
     });
 }
 
-fn holds(rig: &Rig, id: &str) {
+pub fn holds(rig: &Rig, id: &str) {
     assert!(!rig.hub.send_due(id).unwrap());
     assert_eq!(rig.hub.world().live(id).unwrap().record.queued(), ["second", "third"]);
     assert_eq!(sent(rig, "second"), 0);
 }
 
-fn fate(rig: &Rig, id: &str, steer: &str, outcome: &str) {
+pub fn fate(rig: &Rig, id: &str, steer: &str, outcome: &str) {
     let before = heard(rig, id);
     rig.emit(
         id,
@@ -172,7 +174,7 @@ fn overtakes(rig: &Rig) -> String {
     id
 }
 
-fn once_each(rig: &Rig, id: &str) {
+pub fn once_each(rig: &Rig, id: &str) {
     until("the second", || (sent(rig, "second") == 1).then_some(()));
     rig.turn(id, "second", "Done");
     until("the third", || (sent(rig, "third") == 1).then_some(()));
@@ -253,52 +255,15 @@ fn a_late_message_that_meets_the_usage_limit_shows_it() {
 }
 
 #[test]
-fn a_waiting_message_goes_out_when_nobody_says_what_became_of_the_one_before_it() {
-    let rig = rig();
-    let (id, _) = late_message(&rig);
-    let start = shed_ui_service::now();
-    rig.hub.mind_late(start);
-    rig.hub.mind_late(start + 29);
-    holds(&rig, &id);
-    rig.hub.mind_late(start + 30);
-    once_each(&rig, &id);
-}
-
-#[test]
-fn a_waiting_message_is_not_stuck_after_a_restart() {
-    let rig = rig();
-    let (id, _) = late_message(&rig);
-    let (hub, ..) = serve(&rig.shed, &kept(&rig));
-    let start = shed_ui_service::now() + 3_600;
-    hub.mind_late(start);
-    assert!(!hub.send_due(&id).unwrap());
-    assert_eq!(sent(&rig, "second"), 0);
-    rig.hub.edit(&id, |r| r.held.clear()).unwrap();
-    hub.mind_late(start + 30);
-    until("the second", || (sent(&rig, "second") == 1).then_some(()));
-}
-
-#[test]
-fn a_waiting_message_keeps_its_turn_when_the_agent_does_not_tell_what_became_of_an_earlier_one() {
+fn a_message_for_an_agent_that_does_not_tell_what_becomes_of_it_waits_for_the_next_turn() {
     let rig = rig();
     let id = working(&rig);
     send(&rig, &id, "Use the new form", true);
-    until("the message", || (sent(&rig, "Use the new form") == 1).then_some(()));
-    send(&rig, &id, "second", false);
-    send(&rig, &id, "third", false);
+    until("the queue", || (rig.detail(&id).queued.len() == 1).then_some(()));
+    assert_eq!(rig.prompts().len(), 1);
     end(&rig, &id);
-    until("the second", || (sent(&rig, "second") == 1).then_some(()));
-    let before = heard(&rig, &id);
-    rig.turn(&id, "Use the new form", "It is new");
-    until("the overtaking turn", || (heard(&rig, &id) >= before + 3).then_some(()));
-    assert_eq!(rig.hub.world().live(&id).unwrap().record.queued(), ["third"]);
-    assert_eq!(rig.hub.world().thread(&id).unwrap().status, Status::Starting);
-    rig.turn(&id, "second", "Done");
-    until("the third", || (sent(&rig, "third") == 1).then_some(()));
-    let said = texts(&rig.detail(&id));
-    for text in ["Use the new form", "second", "third"] {
-        assert_eq!(said.iter().filter(|t| *t == text).count(), 1, "{said:?}");
-    }
+    until("the message", || (sent(&rig, "Use the new form") == 1).then_some(()));
+    rig.finish(&id, "Use the new form", "It is new");
 }
 
 fn parts(rig: &Rig, id: &str, text: &str) {
@@ -322,7 +287,8 @@ fn a_message_that_died_with_its_agent_takes_no_later_turn() {
     parts(&rig, &id, "Use the new form");
     let status = |status| until("the state", || (rig.detail(&id).thread.status == status).then_some(()));
     rig.shed.with(|w| w.exit(&format!("ui-{id}"), 1)).unwrap();
-    status(Status::Failed);
+    status(Status::Idle);
+    assert_eq!(rig.detail(&id).queued, ["Use the new form"]);
     send(&rig, &id, "second", false);
     until("the second", || (sent(&rig, "second") == 1).then_some(()));
     rig.emit(&id, json!({"event": "turn", "prompt": "second", "agent": []}));
@@ -374,7 +340,9 @@ fn refused_after(news: &dyn Fn(&str) -> Vec<Value>) {
         };
         let hurried = scope.spawn(|| rig.hub.call(hurry, "local"));
         until("the upload", || {
-            rig.hub.world().live(&id).unwrap().record.out.as_ref().map(drop)
+            let world = rig.hub.world();
+            let mut open = world.threads[&id].record.joining.iter();
+            open.any(|j| !j.handed).then_some(())
         });
         let before = heard(&rig, &id);
         let last = news(&first).into_iter().map(|one| rig.emit(&id, one)).count();

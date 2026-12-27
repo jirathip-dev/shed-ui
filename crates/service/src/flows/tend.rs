@@ -283,7 +283,7 @@ impl Hub {
         }
     }
 
-    fn said_in(&self, thread: &str, turn: &Span) -> Result<String, Error> {
+    pub(crate) fn said_in(&self, thread: &str, turn: &Span) -> Result<String, Error> {
         let mut world = self.world();
         let all = world.fold(thread)?.items.iter().rev();
         let mut items = all.filter(|i| (turn.from..=turn.to).contains(&i.id));

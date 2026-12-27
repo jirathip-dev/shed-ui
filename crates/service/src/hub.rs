@@ -10,8 +10,8 @@ use tokio::sync::broadcast;
 
 use crate::auth::{LOCAL, Pairing, hash, local_token};
 use crate::config::{Config, host};
-use crate::db::{DATABASE, Db, Held, Joining, Record};
-use crate::fold::{Change, Fold};
+use crate::db::{DATABASE, Db, End, Held, Joining, Record};
+use crate::fold::{self, Change, Fold};
 use crate::own::{Ask, Asked};
 use crate::{Error, moment, now};
 
@@ -54,10 +54,12 @@ pub struct Live {
     pub heard: u64,
     /// Its last turn was ended because its agent is gone, so news of that turn may still come.
     pub buried: bool,
-    /// The turn that begins is that of a message that was to join the last one.
-    pub parted: bool,
-    /// Since when it is idle and waits to hear what became of a message.
-    pub unsure: Option<u64>,
+    /// How an agent of it ended while its prompt was still being handed over.
+    pub missed: Option<EventKind>,
+    /// Counts what its agent's side did that can bring word about an open message.
+    pub signs: u64,
+    /// How long it was silent since, while a message is open after the turn.
+    pub silence: Option<crate::calls::Silence>,
 }
 
 pub struct World {
@@ -67,6 +69,8 @@ pub struct World {
     pub agents: Vec<Agent>,
     pub defaults: Defaults,
     pub shed: Option<String>,
+    /// Whether shed's events come in right now.
+    pub hears: bool,
     pub screens: BTreeMap<String, Screen>,
     /// The devices that watch each terminal.
     pub watchers: BTreeMap<String, BTreeSet<String>>,
@@ -127,6 +131,7 @@ impl Hub {
             threads,
             agents: Vec::new(),
             shed: None,
+            hears: false,
             screens: BTreeMap::new(),
             watchers: BTreeMap::new(),
         };
@@ -240,24 +245,32 @@ impl Hub {
     /// Take one shed event for a thread.
     pub fn take(self: &Arc<Self>, id: &str, seq: u64, kind: &EventKind, replay: bool) {
         let mut world = self.world();
+        let busy = |w: &World| w.thread(id).is_ok_and(|t| t.status.busy());
+        let ran = busy(&world);
         let next = world.take(id, seq, kind, replay, &mut |e| self.emit(e));
+        let over = ran && !busy(&world);
         drop(world);
         let ended = matches!(
             kind,
             EventKind::Reply { .. } | EventKind::Exited { .. } | EventKind::Killed
         );
-        if next || ended {
+        if next || ended || over {
             self.go_further(id, next);
         }
     }
 
     /// End a turn whose agent is gone.
     pub fn bury(self: &Arc<Self>, id: &str, turn: u64) {
-        let next = self.world().bury(id, turn, &mut |e| self.emit(e));
+        self.bury_as(id, turn, &EventKind::Killed);
+    }
+
+    /// End a turn whose agent is gone in the way that `kind` tells.
+    pub fn bury_as(self: &Arc<Self>, id: &str, turn: u64, kind: &EventKind) {
+        let next = self.world().bury(id, turn, kind, &mut |e| self.emit(e));
         self.go_further(id, next);
     }
 
-    fn go_further(self: &Arc<Self>, id: &str, next: bool) {
+    pub(crate) fn go_further(self: &Arc<Self>, id: &str, next: bool) {
         let (hub, id) = (Arc::clone(self), id.to_owned());
         std::thread::spawn(move || {
             let went = next && hub.send_due(&id).unwrap_or(false);
@@ -303,6 +316,11 @@ impl Live {
         record.thread.status == Status::Starting && (waits || record.unready || record.landing.is_some())
     }
 
+    /// Whether its agent ended before its turn began, and nobody has looked at that yet.
+    pub fn lost_early(&self) -> bool {
+        self.missed.is_some() && self.record.thread.status == Status::Starting && !self.coming()
+    }
+
     /// Show a prompt as sent after all, when the agent speaks of one that nobody knew to have arrived.
     pub fn recognise(&mut self, id: &str, prompt: &str, items: &mut Vec<Item>, emit: &mut dyn FnMut(Event)) {
         let same = |text: Option<&String>| text.is_some_and(|t| t.trim() == prompt.trim());
@@ -323,10 +341,8 @@ impl Live {
         };
         fold.sent = Some(prompt.to_owned());
         record.halted &= !record.held.is_empty();
-        if !out.joins {
-            (record.on, record.from) = (once, item.id);
-            record.thread.status = Status::Starting;
-        }
+        (record.on, record.from) = (once, item.id);
+        record.thread.status = Status::Starting;
         items.push(item.clone());
         emit(Event::Item {
             thread: id.to_owned(),
@@ -335,23 +351,37 @@ impl Live {
         emit(self.waits(id));
     }
 
-    /// Find whose turn begins: a message that came too late for the last turn goes before the prompt just sent.
-    pub fn yields(&mut self, prompt: &str) {
-        let same = |text: &String| text.trim() == prompt.trim();
-        let record = &mut self.record;
-        self.parted = false;
-        if let Some(at) = record.joining.iter().position(|j| j.next) {
-            record.joining.remove(at);
-            self.parted = true;
-            return;
-        }
-        let untold = record.joining.iter().position(|j| !j.told && same(&j.text));
-        let (Some(at), Some(fold)) = (untold, self.fold.as_mut()) else {
+    /// Note that the agent is gone: what it did not answer waits again, for the person to send it.
+    pub fn lose(&mut self, id: &str, items: &mut Vec<Item>, emit: &mut dyn FnMut(Event)) {
+        self.record.loading = false;
+        let lost = std::mem::take(&mut self.record.joining);
+        let unsure = lost.iter().map(|j| {
+            let short = fold::short(&j.prompt.text);
+            format!("The agent may not have got \u{201c}{short}\u{201d}. It waits here until you send it again")
+        });
+        let notes: Vec<String> = self.record.farewell.take().into_iter().chain(unsure).collect();
+        let Some(fold) = self.fold.as_mut().filter(|_| !notes.is_empty()) else {
             return;
         };
-        record.joining.remove(at);
-        let own = fold.sent.replace(prompt.to_owned()).is_some_and(|sent| same(&sent));
-        self.parted = !own && record.thread.status == Status::Starting;
+        items.extend(fold.pause());
+        for text in notes {
+            let Change::Item(item) = fold.add(now(), Body::Note { text }) else {
+                return;
+            };
+            items.push(item.clone());
+            emit(Event::Item {
+                thread: id.to_owned(),
+                item,
+            });
+        }
+        if !lost.is_empty() {
+            if lost.iter().any(|j| !j.handed) {
+                self.record.strays += 1;
+                self.record.terminal = format!("ui-{id}-{}", self.record.strays);
+            }
+            self.record.wait_again(lost);
+            emit(self.waits(id));
+        }
     }
 
     /// Have entries saved with the thread, the newest state of each once.
@@ -393,8 +423,8 @@ impl Live {
                     thread.status = Status::Working;
                 }
             }
-            Change::Steered { item, outcome } => next = self.steered(item, outcome),
-            Change::Ended { failed, limited } => next = self.ended(id, failed, limited, emit),
+            Change::Steered { item, outcome } => next = self.steered(id, item, outcome, emit),
+            Change::Ended { failed, limited } => next = self.ends(id, End { failed, limited }, emit),
             Change::Session(s) => {
                 self.adopt(&s);
                 emit(self.offers(id));
@@ -414,62 +444,73 @@ impl Live {
 
     fn works(&mut self) {
         let next = self.fold.as_ref().map_or(0, |f| f.next);
-        self.record.begins(next, self.parted);
+        let late = self.record.joining.iter().position(|j| j.next);
+        late.map(|at| self.record.joining.remove(at));
+        self.record.begins(next);
         let thread = &mut self.record.thread;
         (thread.status, thread.working_since) = (Status::Working, Some(now()));
         (thread.updated, thread.settled, thread.error) = (now(), false, None);
     }
 
-    fn steered(&mut self, item: u64, outcome: SteerOutcome) -> bool {
-        let record = &mut self.record;
-        record.out.take_if(|o| o.joins && o.item == item);
-        record.joining.retain(|j| j.item != item);
+    fn steered(&mut self, id: &str, item: u64, outcome: SteerOutcome, emit: &mut dyn FnMut(Event)) -> bool {
+        let open = &mut self.record.joining;
         if outcome == SteerOutcome::NewTurn {
-            record.joining.push(Joining {
-                item,
-                told: true,
-                next: true,
-                ..Joining::default()
-            });
+            let late = open.iter_mut().filter(|j| j.item == item);
+            late.for_each(|j| (j.handed, j.next) = (true, true));
+            return false;
         }
-        !record.thread.status.busy() && record.goes_on().is_some()
+        let settled: Vec<Joining> = open.extract_if(.., |j| j.item == item).collect();
+        if settled.is_empty() {
+            return false;
+        }
+        if outcome == SteerOutcome::Failed {
+            self.record.wait_again(settled);
+            emit(self.waits(id));
+        }
+        self.settled(id, emit)
     }
 
-    fn ended(&mut self, id: &str, failed: bool, limited: bool, emit: &mut dyn FnMut(Event)) -> bool {
+    /// End a turn that waited for word about its messages, once nothing is open. Returns whether the next prompt goes.
+    pub fn settled(&mut self, id: &str, emit: &mut dyn FnMut(Event)) -> bool {
+        let end = self.record.end.take_if(|_| self.record.joining.is_empty());
+        end.is_some_and(|end| self.over(id, end, emit))
+    }
+
+    fn ends(&mut self, id: &str, end: End, emit: &mut dyn FnMut(Event)) -> bool {
         let last = self.fold.as_ref().map_or(0, |f| f.next.saturating_sub(1));
-        let mut next = false;
-        if !self.record.thread.status.busy() && self.record.out.take_if(|o| o.handed).is_some() {
-            next = self.record.goes_on().is_some();
+        let busy = self.record.thread.status.busy();
+        if busy && self.record.end.is_none() && !end.limited {
+            self.record.close_turn(last, end.failed.then_some("its agent failed"));
         }
-        if self.record.thread.status.busy() && !limited {
-            self.record.close_turn(last, failed.then_some("its agent failed"));
-        }
-        let free = self.record.first_free().is_some();
-        let coming = self.record.overtaken(failed);
-        let thread = &mut self.record.thread;
-        if let Some(text) = coming {
-            (thread.unread, thread.updated, thread.status) = (true, now(), Status::Starting);
-            self.fold.iter_mut().for_each(|f| f.sent = Some(text.clone()));
+        let end = *self.record.end.get_or_insert(end);
+        if busy && !self.record.joining.is_empty() {
+            self.record.thread.status = Status::Working;
             self.calm(id, emit);
             return false;
         }
+        self.record.end = None;
+        self.over(id, end, emit)
+    }
+
+    fn over(&mut self, id: &str, end: End, emit: &mut dyn FnMut(Event)) -> bool {
+        let mut next = false;
+        let free = self.record.first_free().is_some();
+        let thread = &mut self.record.thread;
         if thread.status.busy() {
             (thread.unread, thread.updated, thread.snoozed) = (true, now(), None);
             thread.rise(moment());
-            next = !std::mem::take(&mut self.record.halted) && !limited && free;
-            self.record.due = next;
-            if self.record.out.take_if(|o| !o.joins).is_none() && self.record.out.is_some() {
-                next = false;
-            }
-            thread.limit = limited.then(|| Limit {
+            next = !std::mem::take(&mut self.record.halted) && !end.limited && free;
+            (self.record.due, self.record.out) = (next, None);
+            thread.limit = end.limited.then(|| Limit {
                 since: now(),
+                resets: self.record.resets,
                 ..Limit::default()
             });
-            if !limited {
+            if !end.limited {
                 self.record.resumed = 0;
             }
         }
-        thread.status = if failed { Status::Failed } else { Status::Idle };
+        thread.status = if end.failed { Status::Failed } else { Status::Idle };
         thread.working_since = None;
         self.calm(id, emit);
         next

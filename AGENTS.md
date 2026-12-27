@@ -62,6 +62,8 @@ For the iPhone app: `scripts/build-apple-ffi.sh`, then `cd apple/App && xcodegen
 ## Keep in mind
 
 - A change a person sees goes in both apps, unless the issue names one.
+- `docs/turn-rule.md` says when a turn is over and what waits for it. Check a change of `queue.rs`, `launch.rs`, `hub.rs`
+  or `world.rs` in the service against its table.
 - A computer that is paired can run commands here. Check every new route, page and tool for who may call it: the token, the
   level of a link or guest, and the access of the thread.
 - `apple/App/Sources` is compiled by no gate. Build it when you touch it, or change what `crates/ffi` exports.

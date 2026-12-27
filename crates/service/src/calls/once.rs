@@ -69,7 +69,7 @@ impl Hub {
             text: question.to_owned(),
             ..Held::default()
         };
-        self.hand_over(name, &question, None)?;
+        self.hand_over(name, &question)?;
         let until = Instant::now() + LIMIT;
         for item in events {
             if let Streamed::Item(event) = item {

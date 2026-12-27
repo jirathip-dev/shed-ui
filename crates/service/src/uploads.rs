@@ -63,12 +63,9 @@ impl Hub {
         }
     }
 
-    pub fn hand_over(&self, terminal: &str, prompt: &Held, steer: Option<u64>) -> Result<(), Error> {
-        let shed = self.shed();
-        if prompt.files.is_empty() && steer.is_none() {
-            return Ok(shed.prompt(terminal, &prompt.text)?);
-        }
-        let mut attachments = Vec::new();
+    /// Give shed the files of a prompt. Returns what it calls them.
+    pub fn attach(&self, terminal: &str, prompt: &Held) -> Result<Vec<String>, Error> {
+        let (shed, mut attachments) = (self.shed(), Vec::new());
         for upload in &prompt.files {
             let bytes = std::fs::read(at(&self.config.data, upload)?)?;
             let mut handle: Option<String> = None;
@@ -85,21 +82,48 @@ impl Hub {
             }
             attachments.extend(handle);
         }
-        if steer.is_none() {
-            let working = Reported {
-                state: "working".into(),
-                ..Reported::default()
-            };
-            shed.state(terminal, &working)?;
+        Ok(attachments)
+    }
+
+    pub fn hand_over(&self, terminal: &str, prompt: &Held) -> Result<(), Error> {
+        let shed = self.shed();
+        if prompt.files.is_empty() {
+            return Ok(shed.prompt(terminal, &prompt.text)?);
         }
+        let attachments = self.attach(terminal, prompt)?;
+        let working = Reported {
+            state: "working".into(),
+            ..Reported::default()
+        };
+        shed.state(terminal, &working)?;
         Ok(shed.send(&SendParams {
-            name: terminal.to_owned(),
-            text: frame(&Input::Prompt(prompt.text.clone())),
             attachments,
-            steer: steer.is_some(),
-            id: steer.map(steer_name),
-            ..SendParams::default()
+            ..carried(terminal, prompt)
         })?)
+    }
+
+    /// Send a prompt into the running turn, under the name of its entry.
+    pub fn steer(
+        &self,
+        terminal: &str,
+        prompt: &Held,
+        files: Vec<String>,
+        item: u64,
+    ) -> Result<(), shed_client::Error> {
+        self.shed().send(&SendParams {
+            attachments: files,
+            steer: true,
+            id: Some(steer_name(item)),
+            ..carried(terminal, prompt)
+        })
+    }
+}
+
+fn carried(terminal: &str, prompt: &Held) -> SendParams {
+    SendParams {
+        name: terminal.to_owned(),
+        text: frame(&Input::Prompt(prompt.text.clone())),
+        ..SendParams::default()
     }
 }
 

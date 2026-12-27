@@ -1,16 +1,36 @@
+use std::io::ErrorKind;
 use std::sync::Arc;
 
 use shed_client::Calls as _;
 use shed_ui_core::{Body, Event, Item, Reply, Status};
 
-use super::launch::GONE;
-use crate::db::{Held, Joining, Out, Record};
+use super::launch::{GONE, JITTER};
+use crate::db::{Held, Joining};
 use crate::fold::Change;
 use crate::hub::{Hub, World};
 use crate::{Error, fail, now};
 
-const STEERED: [&str; 1] = ["claude-acp"];
-const PATIENCE: u64 = 30;
+const PATIENCE: u64 = 120;
+const LOADS: &str = "The agent is still loading the conversation. You can go on waiting, or press Stop";
+
+/// How long the agent's side of an ended turn has said nothing.
+#[derive(Debug, Clone, Copy)]
+pub struct Silence {
+    signs: u64,
+    since: u64,
+    slept: u64,
+    lasted: u64,
+}
+
+fn never_went(e: &shed_client::Error) -> bool {
+    match e {
+        shed_client::Error::Io { source, .. } => {
+            matches!(source.kind(), ErrorKind::NotFound | ErrorKind::ConnectionRefused)
+        }
+        shed_client::Error::Bad(_) => false,
+        _ => true,
+    }
+}
 
 impl World {
     fn join(
@@ -18,12 +38,12 @@ impl World {
         id: &str,
         prompt: &Held,
         (sent, from): (&str, Option<usize>),
-        told: bool,
         emit: &dyn Fn(Event),
     ) -> Result<Option<u64>, Error> {
         let mut record = self.live(id)?.record.clone();
         let status = record.thread.status;
-        if !status.busy() || status == Status::Starting || record.out.is_some() {
+        let giving = record.joining.iter().any(|j| !j.handed);
+        if !status.busy() || status == Status::Starting || record.end.is_some() || giving {
             return Ok(None);
         }
         if let Some(at) = from {
@@ -43,17 +63,10 @@ impl World {
         record.take(prompt);
         record.joining.push(Joining {
             item: item.id,
-            text: sent.to_owned(),
-            told,
-            next: false,
-        });
-        record.out = Some(Out {
             prompt: prompt.clone(),
-            item: item.id,
+            text: sent.to_owned(),
             from,
-            text: Some(sent.to_owned()),
-            joins: true,
-            ..Out::default()
+            ..Joining::default()
         });
         record.seq = record.seq.max(self.live(id)?.heard);
         (record.thread.updated, record.quiet) = (now(), false);
@@ -65,7 +78,6 @@ impl World {
             live.owe(grown.into_iter().collect());
             return Err(e);
         }
-        self.fold(id)?.sent = Some(sent.to_owned());
         let at = item.id;
         emit(Event::Item {
             thread: id.to_owned(),
@@ -112,14 +124,15 @@ impl Hub {
             r.halted &= !prompt.alone;
         })?;
         self.emit(world.live(id)?.waits(id));
-        let turn = world.live(id)?.turn;
+        let live = world.live(id)?;
+        let (turn, open) = (live.turn, !live.record.joining.is_empty());
         drop(world);
         match self.send_waiting(id, 0, Some(&prompt)) {
             Ok(false) => {}
             Err(e) if e.0 != GONE => return Err(e),
             Ok(true) | Err(_) => return Ok(Reply::Done),
         }
-        if !prompt.keeps_out() {
+        if !prompt.keeps_out() && !open {
             self.interrupt(id, turn)?;
         }
         Ok(Reply::Done)
@@ -129,27 +142,59 @@ impl Hub {
         self.send_waiting(id, 0, None).map(|_| Reply::Done)
     }
 
-    /// Let the next prompt go where shed did not say for long what became of a message that went into the last turn.
-    pub fn mind_late(self: &Arc<Self>, now: u64) {
-        let mut world = self.world();
-        let (online, mut late) = (world.shed.is_some(), Vec::new());
+    /// Stop agents that say nothing for 2 minutes while a message is open, but only tell of those that still load. `awake` is a clock that stands still while the computer sleeps. Returns how many it stops.
+    pub fn mind_open(self: &Arc<Self>, now: u64, awake: u64) -> usize {
+        self.catch_exits();
+        let (mut world, mut silent, mut slow) = (self.world(), Vec::new(), Vec::new());
+        let (hears, slept) = (world.hears, now.saturating_sub(awake));
         for (id, live) in &mut world.threads {
-            let record = &live.record;
-            let settling = record.out.as_ref().is_none_or(|o| o.handed && o.joins) && record.unsettled();
-            let waits = online && settling && !record.thread.status.busy();
-            live.unsure = waits.then(|| live.unsure.unwrap_or(now));
-            late.extend(live.unsure.filter(|at| at + PATIENCE <= now).map(|_| id.clone()));
+            let (record, signs) = (&live.record, live.signs);
+            let (status, loads) = (record.thread.status, record.loading);
+            let open = record.end.is_some() && status == Status::Working;
+            if !hears || !(open || (loads && status.busy())) {
+                live.silence = None;
+                continue;
+            }
+            let known = |s: &Silence| s.signs == signs && s.slept.abs_diff(slept) <= JITTER;
+            let last = live.silence.filter(known);
+            let (since, before) = last.map_or((awake, 0), |s| (s.since, s.lasted));
+            let lasted = awake.saturating_sub(since);
+            live.silence = Some(Silence {
+                signs,
+                since,
+                slept,
+                lasted,
+            });
+            if before >= PATIENCE || lasted < PATIENCE {
+                continue;
+            }
+            if loads {
+                slow.push(id.clone());
+            } else {
+                live.silence = None;
+                silent.push((id.clone(), signs));
+            }
         }
-        for id in &late {
-            let cut = |r: &mut Record| {
-                r.cut_off();
-                r.out = None;
-            };
-            world.keep(id, cut).ok();
+        for id in slow {
+            let text = LOADS.to_owned();
+            world.say(&id, &|e| self.emit(e), Body::Note { text }).ok();
         }
         drop(world);
-        for id in late {
-            self.send_due(&id).ok();
+        let stops = silent.len();
+        for (id, signs) in silent {
+            let hub = Arc::clone(self);
+            std::thread::spawn(move || hub.give_up_on(&id, signs).ok());
+        }
+        stops
+    }
+
+    fn catch_exits(self: &Arc<Self>) {
+        let world = self.world();
+        let early = world.threads.iter().filter(|(_, l)| l.lost_early());
+        let early: Vec<String> = early.map(|(id, _)| id.clone()).collect();
+        drop(world);
+        for id in early {
+            self.catch_exit(&id);
         }
     }
 
@@ -157,24 +202,35 @@ impl Hub {
         let Some(name) = self.running(id)?.filter(|_| !prompt.keeps_out()) else {
             return Ok(false);
         };
-        let agent = self.world().thread(id)?.agent.clone();
         let session = self.shed().get(&name)?.session;
-        let stated = session.map(|s| s.capabilities.steer);
-        let steers = stated.is_some_and(|s| s.unwrap_or_else(|| STEERED.contains(&agent.as_str())));
-        if !steers {
+        if session.is_none_or(|s| s.capabilities.steer != Some(true)) {
             return Ok(false);
         }
         let whole = self.brief(prompt)?;
-        let (emit, told) = (|e| self.emit(e), stated == Some(Some(true)));
-        let Some(item) = self.world().join(id, prompt, (&whole.text, from), told, &emit)? else {
+        let emit = |e| self.emit(e);
+        let Some(item) = self.world().join(id, prompt, (&whole.text, from), &emit)? else {
             return Ok(false);
         };
-        if let Err(e) = self.hand_over(&name, &whole, told.then_some(item)) {
-            self.world().retract(id, item, &emit)?;
-            self.send_due(id)?;
-            return Err(e);
+        let refused = |e: Error| {
+            let Some(next) = self.world().retract(id, item, &emit)? else {
+                return Ok(true);
+            };
+            self.go_further(id, next);
+            Err(e)
+        };
+        let files = match self.attach(&name, &whole) {
+            Ok(files) => files,
+            Err(e) => return refused(e),
+        };
+        let open = self.world().live(id)?.record.joining.iter().any(|j| j.item == item);
+        if !open {
+            return Ok(true);
         }
-        self.arrived(id, item)?;
+        match self.steer(&name, &whole, files, item) {
+            Ok(()) => self.arrived(id, item)?,
+            Err(e) if never_went(&e) => return refused(e.into()),
+            Err(_) => {}
+        }
         Ok(true)
     }
 
@@ -187,5 +243,21 @@ impl Hub {
             return Ok(Reply::Done);
         }
         self.accept(id, prompt).map(|()| Reply::Done)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_message_goes_back_only_when_it_surely_never_went() {
+        let io = |kind: ErrorKind| shed_client::Error::Io {
+            socket: "/shed.sock".into(),
+            source: kind.into(),
+        };
+        assert!(never_went(&io(ErrorKind::NotFound)) && never_went(&io(ErrorKind::ConnectionRefused)));
+        assert!(!never_went(&io(ErrorKind::TimedOut)) && !never_went(&io(ErrorKind::BrokenPipe)));
+        assert!(!never_went(&shed_client::Error::Bad("half an answer".into())));
     }
 }

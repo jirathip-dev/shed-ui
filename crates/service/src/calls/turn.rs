@@ -345,7 +345,13 @@ impl Hub {
         self.edit(id, |r| (r.carry, r.tip) = (None, None)).map(drop)
     }
 
-    fn give(&self, id: &str, name: &str, (prompt, item): (&Held, u64), carry: Option<String>) -> Result<(), Error> {
+    fn give(
+        self: &Arc<Self>,
+        id: &str,
+        name: &str,
+        (prompt, item): (&Held, u64),
+        carry: Option<String>,
+    ) -> Result<(), Error> {
         let mut whole = self.brief(prompt)?;
         for carry in [self.views_said(id), carry].into_iter().flatten() {
             whole.text = format!("{carry}\n\n{}", whole.text);
@@ -359,8 +365,10 @@ impl Hub {
                 }
             })?;
         }
-        self.hand_over(name, &whole, None)?;
-        self.arrived(id, item)
+        self.hand_over(name, &whole)?;
+        self.arrived(id, item)?;
+        self.catch_exit(id);
+        Ok(())
     }
 
     pub(super) fn keep_mode(&self, id: &str, name: &str, session: &AcpSession) -> Result<(), Error> {

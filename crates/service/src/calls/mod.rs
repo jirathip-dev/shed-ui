@@ -24,6 +24,7 @@ mod write;
 pub use branch::{spoken, told};
 pub use once::Reader;
 pub use project::expand;
+pub use queue::Silence;
 pub use repeat::Doing;
 
 use shed_ui_core::place::parted;

@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use crate::late::steers;
 use crate::queue::{send, working};
 use crate::rig::{Rig, allow, kept, rig, serve, texts, until};
 use crate::turns::{idle, sent};
@@ -76,6 +77,7 @@ fn a_message_that_arrived_without_a_receipt_does_not_go_out_again() {
 fn nothing_takes_the_place_of_a_message_that_is_still_being_handed_over() {
     let rig = rig();
     let id = working(&rig);
+    steers(&rig, &id);
     send(&rig, &id, "Use the new form", false);
     rig.shed.hold(Method::Send, None);
     std::thread::scope(|scope| {
@@ -85,10 +87,11 @@ fn nothing_takes_the_place_of_a_message_that_is_still_being_handed_over() {
         };
         let hurried = scope.spawn(|| rig.hub.call(hurry, "local"));
         until("the handover", || {
-            rig.hub.world().live(&id).unwrap().record.out.as_ref().map(drop)
+            rig.hub.world().live(&id).unwrap().record.joining.first().map(drop)
         });
         rig.emit(&id, json!({"event": "reply", "text": "", "stop_reason": "end_turn"}));
-        until("the end", || (status(&rig, &id) == Status::Idle).then_some(()));
+        until("the end", || rig.hub.world().live(&id).unwrap().record.end.map(drop));
+        assert_eq!(status(&rig, &id), Status::Working);
         send(&rig, &id, "And the hall", false);
         assert_eq!(rig.hub.world().live(&id).unwrap().record.queued(), ["And the hall"]);
         rig.shed
@@ -109,6 +112,7 @@ fn nothing_takes_the_place_of_a_message_that_is_still_being_handed_over() {
 fn what_an_agent_said_is_there_once_when_the_message_after_it_was_not_saved() {
     let rig = rig();
     let id = working(&rig);
+    steers(&rig, &id);
     let disk = rig.refuse("INSERT ON items WHEN NEW.json LIKE '%the new form%'");
     let now = ThreadCall::Send {
         thread: id.clone(),

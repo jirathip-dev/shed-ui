@@ -273,13 +273,14 @@ fn a_run_waits_for_its_last_reminder_while_a_late_message_is_answered() {
     rig.shed.answer(Method::Send, json!({}));
     send(&rig, &id, "And the hall", true);
     say(&rig, &id, "Still not");
+    outcome(&rig, &id, "And the hall", "new_turn");
+    rig.hub.move_flows();
+    assert_eq!(rig.detail(&id).queued, [""; 0]);
+    begin(&rig, &id, "And the hall");
     until("the last reminder", || {
         rig.hub.move_flows();
         (rig.detail(&id).queued.len() == 1).then_some(())
     });
-    outcome(&rig, &id, "And the hall", "new_turn");
-    begin(&rig, &id, "And the hall");
-    is(&rig, &id, Status::Working);
     assert!(!rig.hub.send_due(&id).unwrap());
     rig.hub.move_flows();
     assert_eq!((rig.prompts().len(), rig.detail(&id).queued.len()), (4, 1));

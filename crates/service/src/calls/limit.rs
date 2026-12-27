@@ -20,15 +20,16 @@ fn free_at(account: &Account, now: u64) -> Option<u64> {
 }
 
 fn planned(record: &mut Record, wishes: &Limits, resets: Option<u64>, now: u64) {
+    let parked = record.parked;
     let Some(limit) = &mut record.thread.limit else { return };
     let tried = usize::try_from(record.resumed).unwrap_or(usize::MAX);
     limit.resets = resets.or(limit.resets);
-    if limit.resume.is_none() && (tried > 0 || wishes.resume) {
+    if !parked && limit.resume.is_none() && (tried > 0 || wishes.resume) {
         let soon = tried.checked_sub(1).and_then(|n| AGAIN.get(n)).map(|wait| now + wait);
         limit.resume = limit.resets.or(soon);
     }
     if wishes.snooze && record.thread.snoozed.is_none() {
-        record.thread.snoozed = resets;
+        record.thread.snoozed = resets.filter(|at| *at > now);
     }
 }
 
@@ -75,13 +76,32 @@ impl Hub {
 
     /// Learn when the limit a thread ran into ends, and plan what comes then.
     pub fn learn_limit(&self, id: &str) {
-        let known = self.world().thread(id).ok().cloned();
-        let Some(thread) = known.filter(|t| t.limit.as_ref().is_some_and(|l| l.resets.is_none())) else {
+        let Ok(record) = self.world().live(id).map(|l| l.record.clone()) else {
             return;
         };
-        let resets = self.resets(&thread).ok().flatten();
+        let (thread, known) = (&record.thread, record.resets);
+        let open = record.end.is_some_and(|e| e.limited);
+        let new = thread
+            .limit
+            .as_ref()
+            .is_some_and(|l| l.resets.is_none() || known.is_some());
+        if !(new || open && known.is_none()) {
+            return;
+        }
+        let resets = known.or_else(|| self.resets(thread).ok().flatten());
         let wishes = self.rules().limits;
-        self.edit(id, |r| planned(r, &wishes, resets, now())).ok();
+        let mut world = self.world();
+        let still = world.live(id).is_ok_and(|l| l.record.end.is_some_and(|e| e.limited));
+        if still {
+            world.keep(id, |r| r.resets = r.resets.or(resets)).ok();
+            return;
+        }
+        let plan = |r: &mut Record| {
+            let found = r.resets.or(resets);
+            planned(r, &wishes, found, now());
+            r.resets = found.filter(|_| r.parked && r.thread.limit.is_some());
+        };
+        world.edit(id, &|e| self.emit(e), plan).ok();
     }
 
     /// Go on with the threads whose limit is over, and look again for the ones that do not know when that is.
@@ -89,6 +109,12 @@ impl Hub {
         let (mut due, mut unknown) = (Vec::new(), Vec::new());
         for (id, live) in &self.world().threads {
             let thread = &live.record.thread;
+            let known = live.record.resets.is_some();
+            let open = live.record.end.is_some_and(|e| e.limited);
+            if (open && !known) || (thread.limit.is_some() && known && !live.record.parked) {
+                unknown.push(id.clone());
+                continue;
+            }
             let Some(limit) = &thread.limit else { continue };
             if thread.status != Status::Idle || thread.archived || thread.settled {
                 continue;

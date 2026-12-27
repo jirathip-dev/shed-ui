@@ -146,7 +146,9 @@ fn question(changed: usize) -> String {
     if changed == 0 {
         return "Remove this worktree? Its branch stays.".to_owned();
     }
-    format!("Remove this worktree? {changed} changed files or unpushed submodules are only here, and go with it.")
+    format!(
+        "Remove this worktree? Only here, and gone with it: {changed} changed files, unpushed submodules or commits on no branch."
+    )
 }
 
 impl Hub {

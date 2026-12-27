@@ -36,6 +36,10 @@ fn kind_of(dir: &Path) -> Option<Kind> {
         return Some(Kind::Inside);
     }
     let text = std::fs::read_to_string(dot).ok()?;
+    let within = Path::new(text.trim_end()).parent().and_then(Path::file_name);
+    if within.is_some_and(|n| n == "worktrees") {
+        return None;
+    }
     if text.contains("/modules/") {
         Some(Kind::Module)
     } else {
@@ -83,6 +87,14 @@ pub fn discover(root: &Path) -> Vec<Found> {
     }
     out.truncate(LIMIT);
     out
+}
+
+/// Repositories in a worktree that are not among the `known` ones, such as one that the project leaves out by now.
+pub fn strangers(cwd: &Path, known: &[PathBuf]) -> Vec<PathBuf> {
+    let near = folders(cwd).into_iter().map(|(_, path)| path);
+    let near = near.flat_map(|at| std::iter::once(at.clone()).chain(folders(&at).into_iter().map(|(_, path)| path)));
+    let odd = |at: &PathBuf| at.join(".git").exists() && !known.contains(at) && kind_of(at) != Some(Kind::Module);
+    near.filter(odd).collect()
 }
 
 /// Every repository of a project that is not left out.

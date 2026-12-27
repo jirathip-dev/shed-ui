@@ -208,7 +208,8 @@ impl Hub {
         match berth {
             (Berth::There, name) => {
                 thread.branch = Some(name.clone());
-                shed_ui_forge::extent::put_back(repo, Folder::new(&at), name, &project.extent())?;
+                let missing = shed_ui_forge::extent::put_back(repo, Folder::new(&at), name, &project.extent())?;
+                notes.extend(missing.map(|why| format!("The submodules are not there: {why}")));
             }
             (kind, name) => {
                 if kind == Berth::New {

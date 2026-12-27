@@ -191,11 +191,10 @@ impl Hub {
     }
 
     fn open_thread(&self, id: &str) -> Result<Reply, Error> {
-        let folder = self.folder(id)?;
-        let branch = git::branch(&self.checkout(id)?.path);
+        let branch = self.still_on(id, git::branch(&self.checkout(id)?.path))?;
         let mut world = self.world();
         let thread = world.thread(id)?;
-        if thread.unread || (thread.branch != branch && folder.exists()) {
+        if thread.unread || thread.branch != branch {
             world.edit(id, &|e| self.emit(e), |r| {
                 (r.thread.unread, r.thread.branch) = (false, branch);
             })?;

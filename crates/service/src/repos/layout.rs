@@ -4,8 +4,9 @@ use shed_ui_core::place::parted;
 use shed_ui_core::{Body, Project, Reply, Thread};
 use shed_ui_forge::{extent, git};
 
+use super::back::{held, straight};
 use super::checkout::{Checkout, beside, of_record};
-use super::find::{Kind, of_project};
+use super::find::{Kind, of_project, strangers};
 use crate::db::Record;
 use crate::hub::Hub;
 use crate::{Error, fail};
@@ -20,14 +21,18 @@ pub enum Wish {
     Anyway,
 }
 
-fn mirror(from: &Path, to: &Path, repos: &[Checkout]) -> Result<(), Error> {
+pub(super) fn mirror(from: &Path, to: &Path, repos: &[Checkout]) -> Result<(), Error> {
+    if to.symlink_metadata().is_ok_and(|m| m.is_symlink()) {
+        return fail(format!("There is a link at {}", to.display()));
+    }
     std::fs::create_dir_all(to)?;
     for entry in std::fs::read_dir(from)?.flatten() {
         let (path, at) = (entry.path(), to.join(entry.file_name()));
+        let there = at.symlink_metadata().is_ok();
         if repos.iter().any(|r| r.source == path) {
         } else if repos.iter().any(|r| r.source.starts_with(&path)) {
             mirror(&path, &at, repos)?;
-        } else {
+        } else if !there {
             std::os::unix::fs::symlink(path, at)?;
         }
     }
@@ -102,21 +107,6 @@ impl Hub {
         self.git(id)
     }
 
-    /// Check out the branch of a thread again whose worktree was cleaned up.
-    pub fn bring_back(&self, id: &str) -> bool {
-        let Ok(record) = self.world().live(id).map(|l| l.record.clone()) else {
-            return false;
-        };
-        let (Some(repo), Some(branch)) = (&record.repo, &record.thread.branch) else {
-            return false;
-        };
-        let at = Path::new(&record.thread.cwd);
-        let project = record.thread.project.as_deref();
-        let extent = project.and_then(|p| self.world().project(p).map(Project::extent).ok());
-        let extent = extent.unwrap_or_default();
-        record.thread.worktree && extent::put_back(Path::new(repo), at, branch, &extent).is_ok()
-    }
-
     /// How many files a thread's worktree holds that no commit has.
     pub fn unsaved(&self, id: &str) -> Result<usize, Error> {
         let record = self.world().live(id)?.record.clone();
@@ -128,6 +118,12 @@ impl Hub {
         } else {
             0
         };
+        let lost = |at: &PathBuf| git::unkept(at, &[]).unwrap_or(1);
+        let own = own
+            + strangers(Path::new(&record.thread.cwd), &known)
+                .iter()
+                .map(lost)
+                .sum::<usize>();
         there
             .iter()
             .try_fold(own, |sum, c| Ok(sum + git::unkept(&c.path, &known)?))
@@ -143,27 +139,60 @@ impl Hub {
     /// Refuse to let a worktree go that holds something only it has.
     pub fn may_go(&self, record: &Record) -> Result<(), Error> {
         if !record.unmade && Path::new(&record.thread.cwd).exists() && self.unsaved(&record.thread.id)? > 0 {
-            return fail("The worktree still has files that are not committed");
+            return fail("The worktree still has files that are not committed, or commits that are on no branch");
         }
         Ok(())
     }
 
     /// Remove a thread's worktree. Nothing goes that no commit has, unless the person wants that anyway.
     pub fn take_down(&self, record: &Record, wish: Wish) -> Result<(), Error> {
-        let force = wish == Wish::Anyway;
         let (cwd, Some(repo)) = (Path::new(&record.thread.cwd), &record.repo) else {
             return Ok(());
         };
         if record.unmade || !cwd.exists() {
             return Ok(());
         }
-        if !force {
+        if wish != Wish::Anyway {
             self.may_go(record)?;
         }
+        if wish == Wish::Rule && self.busy_in(&record.thread.cwd) {
+            return fail("An agent works in that folder");
+        }
+        self.note_trees(record, wish)?;
         self.leave_worktree(&record.thread)?;
         if !cwd.exists() {
             return Ok(());
         }
+        self.note_trees(record, wish)?;
+        let done = self.clear_away(record, repo, wish);
+        if done.is_err() && wish != Wish::Anyway && cwd.exists() {
+            self.bring_back(&record.thread.id).ok();
+        }
+        done
+    }
+
+    fn busy_in(&self, cwd: &str) -> bool {
+        let world = self.world();
+        let mut all = world.threads.values().map(|l| &l.record.thread);
+        all.any(|t| t.cwd == cwd && t.status.busy())
+    }
+
+    fn note_trees(&self, record: &Record, wish: Wish) -> Result<(), Error> {
+        let there = self.trees_of(record);
+        let cwd = Path::new(&record.thread.cwd);
+        let paths = there.iter().map(|c| c.path.as_path());
+        if let Some(at) = paths.chain([cwd]).find(|at| !straight(at, cwd)) {
+            return fail(format!("There is a link at {}, so nothing was removed", at.display()));
+        }
+        let held = held(&there);
+        if wish == Wish::Rule {
+            self.may_return(record, &held)?;
+        }
+        self.world().keep(&record.thread.id, |r| r.trees.extend(held))
+    }
+
+    fn clear_away(&self, record: &Record, repo: &str, wish: Wish) -> Result<(), Error> {
+        let (cwd, force) = (Path::new(&record.thread.cwd), wish == Wish::Anyway);
         let _still = crate::files::still();
         if !force {
             self.may_go(record)?;
@@ -175,7 +204,7 @@ impl Hub {
                 return Ok(git::remove_worktree(source, at)?);
             }
             if !force && git::unkept(at, &known)? > 0 {
-                return fail("The worktree still has files that are not committed");
+                return fail("The worktree still has files that are not committed, or commits that are on no branch");
             }
             Ok(git::drop_worktree(source, at)?)
         };

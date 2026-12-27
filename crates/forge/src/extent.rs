@@ -1,8 +1,8 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use shed_ui_core::shared::{Extent, Modules};
 
-use crate::git::{add_worktree, git, knows, prune};
+use crate::git::{add_worktree, git, git_with, knows, line};
 use crate::{Error, fail};
 
 fn fill_modules(at: &Path, modules: Modules) -> Result<(), Error> {
@@ -17,18 +17,81 @@ fn fill_modules(at: &Path, modules: Modules) -> Result<(), Error> {
     Ok(())
 }
 
-fn narrow(at: &Path, parts: &[String]) -> Result<(), Error> {
-    if parts.iter().any(|p| p.starts_with('-')) {
+/// Refuse what no worktree can be made with.
+pub fn fits(extent: &Extent) -> Result<(), Error> {
+    if extent.parts.iter().any(|p| p.starts_with('-')) {
         return fail("A pattern for the files of a worktree cannot start with -");
     }
+    Ok(())
+}
+
+fn same(one: &Path, other: &Path) -> bool {
+    let whole = |p: &Path| Some(p.parent()?.canonicalize().ok()?.join(p.file_name()?));
+    one == other || whole(one).is_some_and(|one| whole(other) == Some(one))
+}
+
+/// Whether a branch is checked out in another folder than `at`.
+#[must_use]
+pub fn elsewhere(repo: &Path, branch: &str, at: &Path) -> bool {
+    let (all, full) = (
+        git(repo, &["worktree", "list", "--porcelain"]),
+        format!("branch refs/heads/{branch}"),
+    );
+    all.unwrap_or_default().split("\n\n").any(|tree| {
+        let place = tree.lines().find_map(|l| l.strip_prefix("worktree "));
+        tree.lines().any(|l| l == full) && !place.is_some_and(|p| same(Path::new(p), at))
+    })
+}
+
+fn index(at: &Path) -> Option<PathBuf> {
+    line(at, &["rev-parse", "--path-format=absolute", "--git-path", "index"]).map(PathBuf::from)
+}
+
+/// Whether the files of a worktree were all written once.
+#[must_use]
+pub fn filled(at: &Path) -> bool {
+    index(at).is_some_and(|i| i.exists())
+}
+
+/// Write the files that a worktree still misses, when making it was interrupted. What is there stays as it is.
+pub fn finish(at: &Path, extent: &Extent) -> Result<Option<String>, Error> {
+    let Some(index) = index(at).filter(|i| !i.exists()) else {
+        return Ok(None);
+    };
+    let part = index.with_file_name("index.part").display().to_string();
+    let env = [("GIT_INDEX_FILE", part.as_str())];
+    git_with(at, &["read-tree", "HEAD"], &env)?;
+    git_with(at, &["checkout-index", "-a", "-q"], &env).ok();
+    let missing = git_with(at, &["ls-files", "--deleted", "-z"], &env)?;
+    std::fs::remove_file(&part).ok();
+    if let Some(path) = missing.split('\0').find(|p| !p.is_empty()) {
+        return fail(format!("git could not write {path}"));
+    }
+    if !extent.parts.is_empty() {
+        choose(at, &extent.parts)?;
+    }
+    git(at, &["read-tree", "-m", "HEAD"])?;
+    git(at, &["update-index", "-q", "--refresh"]).ok();
+    if !extent.parts.is_empty() {
+        git(at, &["sparse-checkout", "reapply"])?;
+    }
+    Ok(fill_modules(at, extent.modules).err().map(|e| e.0))
+}
+
+fn choose(at: &Path, parts: &[String]) -> Result<(), Error> {
     let set = ["sparse-checkout", "set", "--no-cone"].into_iter();
     let args: Vec<&str> = set.chain(parts.iter().map(String::as_str)).collect();
-    git(at, &args)?;
+    git(at, &args).map(drop)
+}
+
+fn narrow(at: &Path, parts: &[String]) -> Result<(), Error> {
+    choose(at, parts)?;
     git(at, &["read-tree", "-mu", "HEAD"]).map(drop)
 }
 
 /// Make a worktree on a new branch, with the files that `extent` names. What is missing of its submodules comes back.
 pub fn add(repo: &Path, at: &Path, branch: &str, base: Option<&str>, extent: &Extent) -> Result<Option<String>, Error> {
+    fits(extent)?;
     let whole = extent.parts.is_empty();
     add_worktree(repo, at, branch, base, whole)?;
     if !whole && let Err(e) = narrow(at, &extent.parts) {
@@ -39,20 +102,23 @@ pub fn add(repo: &Path, at: &Path, branch: &str, base: Option<&str>, extent: &Ex
     Ok(fill_modules(at, extent.modules).err().map(|e| e.0))
 }
 
-/// Make a worktree for a branch that is there already.
-pub fn put_back(repo: &Path, at: &Path, branch: &str, extent: &Extent) -> Result<(), Error> {
+/// Make a worktree for a branch that is there already. What is missing of its submodules comes back.
+pub fn put_back(repo: &Path, at: &Path, branch: &str, extent: &Extent) -> Result<Option<String>, Error> {
     if !knows(repo, &format!("refs/heads/{branch}")) {
         return fail("That branch is gone");
     }
-    prune(repo);
+    fits(extent)?;
     let place = at.display().to_string();
+    if !at.exists() {
+        git(repo, &["worktree", "remove", "--force", &place]).ok();
+    }
     if extent.parts.is_empty() {
         git(repo, &["worktree", "add", &place, branch])?;
     } else {
         git(repo, &["worktree", "add", "--no-checkout", &place, branch])?;
         narrow(at, &extent.parts)?;
     }
-    fill_modules(at, extent.modules)
+    Ok(fill_modules(at, extent.modules).err().map(|e| e.0))
 }
 
 #[cfg(test)]
@@ -159,5 +225,80 @@ mod tests {
             let (there, refused) = made(name, modules);
             assert_eq!(there, !refused);
         }
+    }
+
+    #[test]
+    fn a_worktree_comes_back_without_touching_one_that_is_away_for_now() {
+        let dir = tempfile::tempdir().unwrap();
+        let [from, one, two, away] = ["shop", "one", "two", "away"].map(|n| dir.path().join(n));
+        repo(&from);
+        for (at, name) in [(&one, "x"), (&two, "y")] {
+            add(&from, at, name, None, &Extent::default()).unwrap();
+        }
+        std::fs::write(two.join("c"), "staged").unwrap();
+        git(&two, &["add", "c"]).unwrap();
+        std::fs::rename(&two, &away).unwrap();
+        std::fs::remove_dir_all(&one).unwrap();
+        let used = |name: &str, at: &Path| elsewhere(&from, name, at);
+        assert_eq!(
+            [used("x", &one), used("x", &two), used("z", &one)],
+            [false, true, false]
+        );
+        put_back(&from, &one, "x", &Extent::default()).unwrap();
+        std::fs::rename(&away, &two).unwrap();
+        let staged = git(&two, &["diff", "--cached", "--name-only"]).unwrap();
+        assert_eq!((branch(&one).as_deref(), staged.trim()), (Some("x"), "c"));
+    }
+
+    #[test]
+    fn a_checkout_that_was_interrupted_is_finished_and_an_edit_in_it_stays() {
+        let dir = tempfile::tempdir().unwrap();
+        let from = dir.path().join("shop");
+        repo(&from);
+        let part = Extent {
+            parts: vec!["/web/".into(), "/c".into()],
+            ..Extent::default()
+        };
+        for (name, extent, whole) in [("all", Extent::default(), true), ("some", part, false)] {
+            let at = dir.path().join(name);
+            add_worktree(&from, &at, name, None, false).unwrap();
+            assert!(!filled(&at) && at.join(".git").exists());
+            std::fs::write(at.join("c"), "mine").unwrap();
+            finish(&at, &extent).unwrap();
+            assert_eq!((filled(&at), at.join("api/b").exists()), (true, whole));
+            assert_eq!(std::fs::read_to_string(at.join("web/a")).unwrap(), "web/a");
+            let changed = status(&at).files.into_iter().map(|f| (f.path, f.code));
+            assert_eq!(changed.collect::<Vec<_>>(), [("c".to_owned(), "M".to_owned())]);
+            assert_eq!(std::fs::read_to_string(at.join("c")).unwrap(), "mine");
+        }
+    }
+
+    #[test]
+    fn a_checkout_is_not_finished_while_a_file_of_it_cannot_be_written() {
+        let dir = tempfile::tempdir().unwrap();
+        let (from, at) = (dir.path().join("shop"), dir.path().join("tree"));
+        repo(&from);
+        let blob = git(&from, &["rev-parse", "HEAD:web/a"]).unwrap();
+        let (folder, name) = blob.trim().split_at(2);
+        let blob = from.join(".git/objects").join(folder).join(name);
+        let away = dir.path().join("blob");
+        std::fs::rename(&blob, &away).unwrap();
+        add_worktree(&from, &at, "x", None, false).unwrap();
+        let extent = Extent {
+            parts: vec!["/web/".into()],
+            ..Extent::default()
+        };
+        for _ in 0..2 {
+            let why = finish(&at, &extent).unwrap_err().0;
+            assert!(why.contains("web/a") && !filled(&at), "{why}");
+        }
+        std::fs::rename(&away, &blob).unwrap();
+        finish(&at, &extent).unwrap();
+        assert!(filled(&at) && at.join("web/a").exists() && status(&at).files.is_empty());
+        let other = dir.path().join("other");
+        add_worktree(&from, &other, "y", None, false).unwrap();
+        std::fs::write(other.join("api"), "in the way").unwrap();
+        assert!(finish(&other, &Extent::default()).unwrap_err().0.contains("api/b"));
+        assert_eq!(std::fs::read_to_string(other.join("api")).unwrap(), "in the way");
     }
 }

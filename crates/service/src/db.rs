@@ -98,6 +98,15 @@ pub struct Tip {
     pub item: u64,
 }
 
+/// One repository of a worktree that was removed.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Tree {
+    pub branch: String,
+    /// The first commit of the repository, which tells it from another one.
+    pub root: String,
+}
+
 /// A thread as it is kept, with what only the service needs.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -177,6 +186,8 @@ pub struct Record {
     pub doubt: Option<Out>,
     /// Its worktree was not made yet, so what lies in its folder is not its own.
     pub unmade: bool,
+    /// Which repositories its worktree has to hold, by name, from before it is removed until it is whole again.
+    pub trees: BTreeMap<String, Tree>,
     /// The names of prompts that the person took back before the agent had them.
     pub back: Vec<String>,
 }

@@ -147,7 +147,8 @@ pub fn unkept(dir: &Path, known: &[PathBuf]) -> Result<usize, Error> {
         let elsewhere = |l: &str| l.ends_with('/') && l.get(3..).is_some_and(|p| known.contains(&at.join(p)));
         Ok(out.split('\0').filter(|l| !l.is_empty() && !elsewhere(l)).count())
     };
-    let mut files = count(dir)?;
+    let adrift = ["rev-list", "-n1", "HEAD", "--not", "--branches", "--tags", "--remotes"];
+    let mut files = count(dir)? + usize::from(line(dir, &adrift).is_some());
     if dir.join(".gitmodules").exists() {
         for module in git(dir, &["submodule", "--quiet", "foreach", "--recursive", "pwd"])?.lines() {
             let module = Path::new(module);

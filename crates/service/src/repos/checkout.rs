@@ -148,11 +148,17 @@ impl Hub {
         found.map_or_else(|_| PathBuf::from(&record.thread.cwd), |c| c.path)
     }
 
+    pub(crate) fn still_on(&self, id: &str, read: Option<String>) -> Result<Option<String>, Error> {
+        let thread = self.world().thread(id)?.clone();
+        let away = !Path::new(&thread.cwd).exists() || (thread.worktree && read.is_none());
+        Ok(if away { thread.branch } else { read })
+    }
+
     pub(crate) fn git(&self, id: &str) -> Result<Reply, Error> {
         let (thread, named) = parted(id);
         let at = self.checkout(id)?;
         let mut git = git::status(&at.path);
-        let branch = Some(git.branch.clone()).filter(|b| !b.is_empty());
+        let branch = self.still_on(thread, Some(git.branch.clone()).filter(|b| !b.is_empty()))?;
         if named.is_none() && self.world().thread(thread)?.branch != branch {
             self.edit(thread, |r| r.thread.branch = branch)?;
         }

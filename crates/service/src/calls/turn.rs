@@ -273,17 +273,27 @@ impl Hub {
         let folder = self.folder(id)?;
         if self.world().live(id)?.record.unmade {
             let there = folder.symlink_metadata().is_ok();
-            if there || !self.bring_back(id) {
+            if there || self.bring_back(id).is_err() {
                 return fail("The worktree of this thread was not made. Send this message in a new thread");
             }
             self.world().keep(id, |r| r.unmade = false)?;
         }
-        if folder.is_dir() || self.bring_back(id) {
+        let whole = self.world().live(id)?.record.trees.is_empty();
+        if folder.is_dir() && whole {
             return Ok(());
         }
+        let Err(why) = self.bring_back(id) else { return Ok(()) };
+        if folder.is_dir() {
+            return fail(format!("The worktree of this thread is not whole: {}", why.0));
+        }
+        let why = if self.world().thread(id)?.worktree {
+            format!(" ({})", why.0)
+        } else {
+            String::new()
+        };
         let at = folder.display();
         fail(format!(
-            "The folder {at} is gone. Bring it back, or move the thread to a project or a new folder from its menu"
+            "The folder {at} is gone{why}. Bring it back, or move the thread to a project or a new folder from its menu"
         ))
     }
 

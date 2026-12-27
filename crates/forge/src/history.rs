@@ -75,6 +75,13 @@ pub fn pull(dir: &Path) -> Result<u32, Error> {
     Ok(behind)
 }
 
+/// The first commit of the history that is checked out.
+#[must_use]
+pub fn root(dir: &Path) -> Option<String> {
+    let all = line(dir, &["rev-list", "--max-parents=0", "HEAD"])?;
+    all.lines().last().map(str::to_owned)
+}
+
 /// Pull a checkout of the default branch that nobody changed; anything else stays as it is.
 pub fn catch_up(dir: &Path) -> Result<bool, Error> {
     let (Some(now), Some(from)) = (branch(dir), upstream(dir)) else {

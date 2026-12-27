@@ -1,9 +1,10 @@
 use gpui::prelude::*;
-use gpui::{Context, Div, div, px};
+use gpui::{Context, Div, ScrollStrategy, Stateful, div, px};
 use shed_ui_core::call::{Commit, DiffScope};
-use shed_ui_core::{GitCall, Reply, Repo, fmt};
+use shed_ui_core::{GitCall, Reply, Repo, diff, fmt};
 use shed_ui_kit::{Icon, Side, Theme, icon, icon_button, item, menu, menu_label, popover, segment};
 
+use super::rows::Spot;
 use super::{Review, Source};
 use crate::base::here::Wish;
 use crate::base::part::Asks;
@@ -145,6 +146,27 @@ impl Review {
             let body = menu(260., cx).children([split, calm, shut, reload]);
             s.child(popover("ways-menu", Side::BelowRight, body, self.closer("ways"), cx))
         })
+    }
+
+    pub(super) fn unshown(&self, cx: &Context<Self>) -> Option<Stateful<Div>> {
+        let files = self.files.as_ref()?;
+        let left: u32 = files.iter().map(|f| u32::from(f.left)).sum();
+        let to_first = cx.listener(|this, _, _, cx| {
+            let files = this.files.clone().unwrap_or_default();
+            let left = |spot: &Spot| matches!(spot, Spot::File(i) if files.get(*i).is_some_and(|f| f.left));
+            if let Some(row) = this.rows().iter().position(left) {
+                this.scroll.scroll_to_item(row, ScrollStrategy::Top);
+                cx.notify();
+            }
+        });
+        let line = div()
+            .id("unshown")
+            .flex_none()
+            .px(px(12.))
+            .pb(px(6.))
+            .text_size(px(12.));
+        let line = line.text_color(Theme::of(cx).warn).cursor_pointer().on_click(to_first);
+        (left > 0).then(|| line.child(format!("{}. Click one to load it", diff::unshown(left))))
     }
 
     pub(super) fn review_bar(&self, cx: &Context<Self>) -> Div {

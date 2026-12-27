@@ -176,11 +176,24 @@ struct DiffLines: View {
     let lines: [Line]
     var saying = "Ask about this line"
     var ask: ((Line) -> Void)?
+    @State private var limit = Self.step
+
+    private static let step = 500
 
     var body: some View {
+        let shown = lines.prefix(limit)
+        VStack(alignment: .leading, spacing: 8) {
+            table(shown)
+            if shown.count < lines.count {
+                Button("Show more lines (\(lines.count - shown.count) left)") { limit += Self.step }.font(.footnote)
+            }
+        }
+    }
+
+    private func table(_ shown: ArraySlice<Line>) -> some View {
         ScrollView(.horizontal) {
             LazyVStack(alignment: .leading, spacing: 0) {
-                ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
+                ForEach(Array(shown.enumerated()), id: \.offset) { _, line in
                     HStack(alignment: .top, spacing: 8) {
                         Text(line.new.map(String.init) ?? line.old.map(String.init) ?? "")
                             .foregroundStyle(Tone.faint)
@@ -205,7 +218,7 @@ struct DiffLines: View {
                     .background(line.kind == .added ? Tone.added : line.kind == .removed ? Tone.removed : .clear)
                 }
             }
-            .modifier(CodeWidth(longest: lines.map(\.text.count).max() ?? 0))
+            .modifier(CodeWidth(longest: shown.map(\.text.count).max() ?? 0))
         }
         .font(.caption.monospaced())
         .background(Tone.code, in: .rect(cornerRadius: 10))

@@ -9,8 +9,8 @@ pub struct Piece {
     pub hunks: Option<String>,
 }
 
-fn quoted(path: &str) -> String {
-    let odd = |c: char| c == '"' || c == '\\' || c.is_control();
+pub(crate) fn quoted(path: &str) -> String {
+    let odd = |c: char| c == '"' || c == '\\' || c.is_ascii_control();
     if !path.contains(odd) {
         return path.to_owned();
     }
@@ -20,7 +20,7 @@ fn quoted(path: &str) -> String {
             '"' | '\\' => out.extend(['\\', c]),
             '\n' => out.push_str("\\n"),
             '\t' => out.push_str("\\t"),
-            c if c.is_control() => write!(out, "\\{:03o}", u32::from(c)).unwrap_or_default(),
+            c if c.is_ascii_control() => write!(out, "\\{:03o}", u32::from(c)).unwrap_or_default(),
             c => out.push(c),
         }
     }

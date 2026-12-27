@@ -94,12 +94,20 @@ fn a_turn_covers_every_repository_and_goes_back_in_all_of_them() {
     let said = |body: &Body| matches!(body, Body::User { .. });
     let item = rig.detail(&thread.id).items.iter().find(|i| said(&i.body)).unwrap().id;
     let id = || thread.id.clone();
-    let Reply::Text { text } = rig.call(GitCall::TurnDiff { thread: id(), item }) else {
-        panic!("no diff")
+    let paths = || {
+        let Reply::Text { text } = rig.call(GitCall::TurnDiff { thread: id(), item }) else {
+            panic!("no diff")
+        };
+        let files = shed_ui_core::diff::parse(&text).into_iter();
+        files.map(|f| f.path).collect::<Vec<_>>()
     };
-    let files = shed_ui_core::diff::parse(&text);
-    let paths: Vec<&str> = files.iter().map(|f| f.path.as_str()).collect();
-    assert_eq!(paths, ["api/a.txt", "apps/web/a.txt"]);
+    assert_eq!(paths(), ["api/a.txt", "apps/web/a.txt"]);
+    for name in ["api", "apps/web"] {
+        let at = at.join(name);
+        std::fs::write(at.join("a.txt"), "one\n").unwrap();
+        std::fs::rename(at.join("a.txt"), at.join("b.txt")).unwrap();
+    }
+    assert_eq!(paths(), ["api/b.txt", "apps/web/b.txt"]);
     rig.call(GitCall::Rewind {
         thread: id(),
         item,

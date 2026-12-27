@@ -346,6 +346,13 @@ pub fn diff_files(text: &str, calm: bool) -> Vec<File> {
     if calm { diff::calm(files) } else { files }
 }
 
+/// How many files the changes only name.
+#[uniffi::export]
+#[must_use]
+pub fn unshown(count: u32) -> String {
+    diff::unshown(count)
+}
+
 /// The lines an edit replaced.
 #[uniffi::export]
 #[must_use]

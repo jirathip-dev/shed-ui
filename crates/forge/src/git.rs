@@ -1,19 +1,27 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use shed_ui_core::call::DiffScope;
 use shed_ui_core::{Changed, Git};
 
 use crate::{Error, fail};
 
 const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
-const DIFF_LIMIT: usize = 4 << 20;
-const UNTRACKED_LIMIT: usize = 200;
 
 pub(crate) fn path_var() -> String {
     let home = std::env::var("HOME").unwrap_or_default();
     let have = std::env::var("PATH").unwrap_or_default();
     format!("{have}:/opt/homebrew/bin:/usr/local/bin:{home}/.local/bin:/usr/bin:/bin")
+}
+
+pub(crate) fn tool(dir: &Path, program: &str, args: &[&str]) -> Command {
+    let mut tool = Command::new(program);
+    tool.args(args)
+        .current_dir(dir)
+        .env("PATH", path_var())
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .stdin(std::process::Stdio::null());
+    tool
 }
 
 pub fn run(dir: &Path, program: &str, args: &[&str]) -> Result<(bool, String, String), Error> {
@@ -26,14 +34,8 @@ pub fn run_with(
     args: &[&str],
     env: &[(&str, &str)],
 ) -> Result<(bool, String, String), Error> {
-    let out = Command::new(program)
-        .args(args)
+    let out = tool(dir, program, args)
         .envs(env.iter().copied())
-        .current_dir(dir)
-        .env("PATH", path_var())
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .env("GIT_OPTIONAL_LOCKS", "0")
-        .stdin(std::process::Stdio::null())
         .output()
         .map_err(|e| Error(format!("{program}: {e}")))?;
     let text = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
@@ -114,7 +116,7 @@ pub fn base(dir: &Path, current: &str) -> Option<String> {
         .map(str::to_owned)
 }
 
-fn head(dir: &Path) -> String {
+pub(crate) fn head(dir: &Path) -> String {
     line(dir, &["rev-parse", "--verify", "-q", "HEAD"]).unwrap_or_else(|| EMPTY_TREE.to_owned())
 }
 
@@ -259,42 +261,6 @@ pub fn status(dir: &Path) -> Git {
     }
 }
 
-pub fn diff(dir: &Path, scope: DiffScope) -> Result<String, Error> {
-    if !is_repo(dir) {
-        return fail("This folder is not a git repository");
-    }
-    let against = match scope {
-        DiffScope::Working => head(dir),
-        DiffScope::Branch => base(dir, &branch(dir).unwrap_or_default())
-            .and_then(|b| line(dir, &["merge-base", &b, "HEAD"]))
-            .unwrap_or_else(|| head(dir)),
-    };
-    let mut text = git(dir, &["diff", "--no-color", "--no-ext-diff", &against])?;
-    for path in untracked(dir).into_iter().take(UNTRACKED_LIMIT) {
-        if text.len() > DIFF_LIMIT {
-            break;
-        }
-        let args = [
-            "diff",
-            "--no-color",
-            "--no-ext-diff",
-            "--no-index",
-            "--",
-            "/dev/null",
-            &path,
-        ];
-        text.push_str(&run(dir, "git", &args)?.1);
-    }
-    if text.len() > DIFF_LIMIT {
-        let mut end = DIFF_LIMIT;
-        while !text.is_char_boundary(end) {
-            end -= 1;
-        }
-        text.truncate(end);
-    }
-    Ok(text)
-}
-
 pub fn branches(dir: &Path) -> Result<Vec<String>, Error> {
     let out = git(
         dir,
@@ -393,9 +359,13 @@ pub fn commit(dir: &Path, message: &str, leave: &[String]) -> Result<(), Error> 
     git(dir, &["commit", "-m", message.trim()]).map(drop)
 }
 
+pub(crate) fn apart(leave: &[String]) -> Vec<String> {
+    leave.iter().map(|l| format!(":(exclude,literal){l}")).collect()
+}
+
 /// Stage everything but the folders in `leave`.
 pub fn add_all(dir: &Path, leave: &[String], env: &[(&str, &str)]) -> Result<(), Error> {
-    let leave: Vec<String> = leave.iter().map(|l| format!(":(exclude,literal){l}")).collect();
+    let leave = apart(leave);
     let leave = leave.iter().map(String::as_str);
     let args: Vec<&str> = ["add", "-A", "--", "."].into_iter().chain(leave).collect();
     git_with(dir, &args, env).map(drop)
@@ -498,7 +468,10 @@ pub fn files(dir: &Path) -> Vec<String> {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    use shed_ui_core::call::DiffScope;
+
     use super::*;
+    use crate::changes::diff;
 
     pub fn repo() -> tempfile::TempDir {
         let dir = tempfile::tempdir().unwrap();
@@ -518,14 +491,14 @@ pub(crate) mod tests {
         let dir = repo();
         let at = dir.path();
         assert_eq!((status(at).branch.as_str(), status(at).files.len()), ("main", 1));
-        assert!(diff(at, DiffScope::Working).unwrap().contains("+two"));
+        assert!(diff(at, DiffScope::Working, &[], None).unwrap().contains("+two"));
         commit(at, "first", &[]).unwrap();
         assert_eq!(status(at).files, []);
         std::fs::write(at.join("a.txt"), "one\n2\n").unwrap();
         std::fs::write(at.join("new file.txt"), "x\n").unwrap();
         let git = status(at);
         assert_eq!((git.additions, git.deletions, git.files.len()), (2, 1, 2));
-        let files = shed_ui_core::diff::parse(&diff(at, DiffScope::Working).unwrap());
+        let files = shed_ui_core::diff::parse(&diff(at, DiffScope::Working, &[], None).unwrap());
         assert_eq!(
             files.iter().map(|f| f.path.as_str()).collect::<Vec<_>>(),
             ["a.txt", "new file.txt"]
@@ -554,7 +527,7 @@ pub(crate) mod tests {
         add_worktree(dir.path(), &at, "ui/x", None, true).unwrap();
         assert_eq!(branch(&at).as_deref(), Some("ui/x"));
         std::fs::write(at.join("b.txt"), "b").unwrap();
-        assert!(diff(&at, DiffScope::Branch).unwrap().contains("b.txt"));
+        assert!(diff(&at, DiffScope::Branch, &[], None).unwrap().contains("b.txt"));
         assert!(remove_worktree(dir.path(), &at).is_err());
         commit(&at, "b", &[]).unwrap();
         assert_eq!(status(&at).files, []);
@@ -573,7 +546,7 @@ pub(crate) mod tests {
     fn a_folder_outside_git_and_a_bad_address_are_refused_plainly() {
         let dir = tempfile::tempdir().unwrap();
         assert!(!status(dir.path()).repo);
-        assert!(diff(dir.path(), DiffScope::Working).is_err());
+        assert!(diff(dir.path(), DiffScope::Working, &[], None).is_err());
         assert!(clone("--upload-pack=x", dir.path()).is_err());
         assert_eq!(plain("https://me:key@github.com/o/r.git"), "https://github.com/o/r.git");
         assert_eq!(plain("git@github.com:o/r.git"), "git@github.com:o/r.git");

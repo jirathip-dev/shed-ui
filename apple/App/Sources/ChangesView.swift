@@ -14,6 +14,8 @@ struct ChangesView: View {
     @State private var repo: String?
     @State private var files: [File]?
     @State private var folded: Set<String> = []
+    @State private var loading: Set<String> = []
+    @State private var round = 0
     @State private var message = ""
     @State private var busy = false
     @State private var writing = false
@@ -44,6 +46,12 @@ struct ChangesView: View {
                     if let files {
                         if files.isEmpty {
                             ContentUnavailableView("No changes", systemImage: "checkmark.circle").padding(.top, 60)
+                        }
+                        let left = files.count { $0.left }
+                        if left > 0 {
+                            Label(unshown(count: UInt32(left)), systemImage: "eye.slash")
+                                .font(.footnote.weight(.medium))
+                                .foregroundStyle(Tone.warn)
                         }
                         ForEach(files, id: \.path) { section($0) }
                     } else {
@@ -150,8 +158,10 @@ struct ChangesView: View {
                     Image(systemName: open ? "chevron.down" : "chevron.right").imageScale(.small)
                     Text(file.path).lineLimit(1).truncationMode(.head)
                     Spacer()
-                    Text("+\(file.additions)").foregroundStyle(Tone.plus)
-                    Text("-\(file.deletions)").foregroundStyle(Tone.minus)
+                    if !file.left {
+                        Text("+\(file.additions)").foregroundStyle(Tone.plus)
+                        Text("-\(file.deletions)").foregroundStyle(Tone.minus)
+                    }
                 }
                 .font(.footnote.weight(.medium))
                 .contentShape(.rect)
@@ -159,6 +169,9 @@ struct ChangesView: View {
             .buttonStyle(.plain)
             if open {
                 if let note = file.note { Text(note).font(.caption).foregroundStyle(Tone.muted) }
+                if file.left {
+                    Button("Load this file") { fetch(file.path) }.font(.footnote).disabled(loading.contains(file.path))
+                }
                 if !file.lines.isEmpty { DiffLines(path: file.path, lines: file.lines) { quote(file.path, $0) } }
             }
         }
@@ -213,16 +226,39 @@ struct ChangesView: View {
 
     private func load() async {
         files = nil
+        round += 1
+        let now = round
         await model.refreshGit(at: repo)
         let own: GitCall = switch source {
-        case let .scope(scope): .diff(thread: place, scope: scope)
+        case let .scope(scope): .diff(thread: place, scope: scope, path: nil)
         case let .commit(commit): .commitDiff(thread: place, commit: commit.id)
         }
         let command = Command.git(item.map { .turnDiff(thread: thread, item: $0) } ?? own)
-        if case let .text(text)? = await model.ask(command), !Task.isCancelled {
+        if case let .text(text)? = await model.ask(command), !Task.isCancelled, now == round {
             files = diffFiles(text: text, calm: calm)
-        } else if !Task.isCancelled {
+        } else if !Task.isCancelled, now == round {
             files = []
+        }
+    }
+
+    private func fetch(_ path: String) {
+        guard case let .scope(scope) = source else { return }
+        let (asked, from, now) = (place, source, round)
+        loading.insert(path)
+        Task {
+            defer { loading.remove(path) }
+            guard case let .text(text)? = await model.ask(.git(.diff(thread: asked, scope: scope, path: path))),
+                  asked == place, from == source, now == round,
+                  let at = files?.firstIndex(where: { $0.path == path }) else { return }
+            let found = [calm, false].lazy.compactMap { calm in
+                diffFiles(text: text, calm: calm).first { $0.path == path }
+            }.first
+            if let found {
+                files?[at] = found
+            } else {
+                files?.remove(at: at)
+                model.notice = "\(path) has no changes any more"
+            }
         }
     }
 

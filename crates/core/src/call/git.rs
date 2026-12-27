@@ -10,6 +10,8 @@ pub enum GitCall {
     Diff {
         thread: String,
         scope: DiffScope,
+        #[serde(default)]
+        path: Option<String>,
     },
     TurnDiff {
         thread: String,

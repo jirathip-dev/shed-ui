@@ -10,6 +10,7 @@ pub enum GitCall {
     Diff {
         thread: String,
         scope: DiffScope,
+        path: Option<String>,
     },
     TurnDiff {
         thread: String,
@@ -120,6 +121,7 @@ pub struct Changed {
 pub struct File {
     pub path: String,
     pub note: Option<String>,
+    pub left: bool,
     pub additions: u32,
     pub deletions: u32,
     pub lines: Vec<Line>,

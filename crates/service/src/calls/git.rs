@@ -8,7 +8,7 @@ use super::branch::told;
 use crate::hub::Hub;
 use crate::repos::{Kind, inner};
 use crate::{Error, fail};
-use shed_ui_forge::{git, history};
+use shed_ui_forge::{changes, git, history};
 
 fn pulled(count: u32) -> String {
     match count {
@@ -23,7 +23,15 @@ impl Hub {
         let text = |text| Reply::Text { text };
         match call {
             GitCall::Status { thread } => self.git(&thread),
-            GitCall::Diff { thread, scope } => Ok(text(git::diff(&self.checkout(&thread)?.path, scope)?)),
+            GitCall::Diff { thread, scope, path } => {
+                let (all, at) = (self.checkouts(&thread)?, self.checkout(&thread)?);
+                Ok(text(changes::diff(
+                    &at.path,
+                    scope,
+                    &inner(&all, &at),
+                    path.as_deref(),
+                )?))
+            }
             GitCall::TurnDiff { thread, item } => {
                 let all = self.each_mark(&thread, |m, name| m.diff(item, name))?;
                 Ok(text(all.join("\n")))

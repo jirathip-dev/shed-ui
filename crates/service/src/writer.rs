@@ -1,11 +1,11 @@
-use crate::repos::Checkout;
+use crate::repos::{Checkout, inner};
 use shed_ui_core::place::parted;
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 use shed_ui_core::call::DiffScope;
 use shed_ui_core::{Body, Project, Reply, Thread, fmt};
-use shed_ui_forge::git;
+use shed_ui_forge::{changes, git};
 
 use crate::auth::new_id;
 use crate::calls::Reader;
@@ -222,10 +222,11 @@ impl Hub {
     /// A commit message for what is not committed, or a pull request text for what is.
     pub fn draft(&self, id: &str) -> Result<Reply, Error> {
         let (project, _, asked) = self.asked_in(id)?;
-        let folder = self.checkout(id)?.path;
-        let mut change = git::diff(&folder, DiffScope::Working)?;
+        let (all, at) = (self.checkouts(id)?, self.checkout(id)?);
+        let (leave, folder) = (inner(&all, &at), at.path);
+        let mut change = changes::diff(&folder, DiffScope::Working, &leave, None)?;
         if change.trim().is_empty() {
-            change = git::diff(&folder, DiffScope::Branch)?;
+            change = changes::diff(&folder, DiffScope::Branch, &leave, None)?;
         }
         if change.trim().is_empty() {
             return fail("Nothing changed yet");

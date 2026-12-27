@@ -1,5 +1,7 @@
 use crate::rig::{rig, texts, until};
-use shed_ui_core::{Body, GitCall, Reply, ThreadCall};
+use serde_json::json;
+use shed_ui_core::diff::parse;
+use shed_ui_core::{Body, Command, GitCall, Reply, ThreadCall};
 use std::path::Path;
 use std::process::Command as Shell;
 
@@ -120,4 +122,32 @@ fn a_conversation_goes_back_and_a_new_session_hears_what_is_left() {
         1,
         "{after:?}"
     );
+}
+
+#[test]
+fn the_changes_name_every_file_that_a_commit_takes() {
+    let rig = rig();
+    let project = rig.project(true);
+    let thread = rig.start(&project, true);
+    until("the prompt", || rig.prompts().first().cloned());
+    let thread = rig.detail(&thread.id).thread;
+    for n in 0..203 {
+        std::fs::write(Path::new(&thread.cwd).join(format!("n{n:03}")), "x\n").unwrap();
+    }
+    let changes = |path: Option<&str>| {
+        let mut call = json!({"area": "git", "do": "diff", "thread": thread.id, "scope": "working"});
+        if let Some(path) = path {
+            call["path"] = path.into();
+        }
+        let call: Command = serde_json::from_value(call).unwrap();
+        match rig.session.call(call).unwrap() {
+            Reply::Text { text } => parse(&text),
+            other => panic!("{other:?}"),
+        }
+    };
+    let all = changes(None);
+    let left: Vec<_> = all.iter().filter(|f| f.left).map(|f| f.path.as_str()).collect();
+    assert_eq!((all.len(), left), (203, vec!["n200", "n201", "n202"]));
+    let one = changes(Some("n202"));
+    assert_eq!((one.len(), one[0].left, one[0].additions), (1, false, 1));
 }

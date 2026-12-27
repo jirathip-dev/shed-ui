@@ -3,6 +3,7 @@ mod anvil;
 mod azure;
 mod bitbucket;
 mod borrow;
+pub mod changes;
 mod cursor;
 mod datacenter;
 pub mod extent;

@@ -1,10 +1,21 @@
+use std::collections::HashMap;
+
 const ALIKE_LIMIT: usize = 4_000_000;
+const UNSEEN: &str = "Not shown";
+const BEGUN: &str = "Only the start is shown";
+const BINARY: &str = "Binary file";
+/// The line under the name of a file whose changes were not sent.
+pub const LEFT: &str = "not shown";
+/// The line after the changes of a file that were too long to send whole.
+pub const CUT: &str = "cut short";
 
 /// One file of a unified diff.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct File {
     pub path: String,
     pub note: Option<String>,
+    /// The service did not send what changed in it.
+    pub left: bool,
     pub additions: u32,
     pub deletions: u32,
     pub lines: Vec<Line>,
@@ -37,31 +48,154 @@ fn start(range: &str) -> u32 {
     digits.parse().unwrap_or(1)
 }
 
+fn unquoted(name: &str) -> String {
+    let Some(body) = name.strip_prefix('"').and_then(|n| n.strip_suffix('"')) else {
+        return name.to_owned();
+    };
+    let (mut out, mut rest) = (Vec::new(), body.bytes().peekable());
+    while let Some(byte) = rest.next() {
+        let next = if byte == b'\\' { rest.next() } else { None };
+        out.push(match next {
+            None => byte,
+            Some(b'a') => 7,
+            Some(b'b') => 8,
+            Some(b'v') => 11,
+            Some(b'f') => 12,
+            Some(b'n') => b'\n',
+            Some(b't') => b'\t',
+            Some(b'r') => b'\r',
+            Some(first @ b'0'..=b'7') => {
+                let digit = |rest: &mut std::iter::Peekable<_>| rest.next_if(|b| matches!(b, b'0'..=b'7'));
+                let more = [digit(&mut rest), digit(&mut rest)].into_iter().flatten();
+                more.fold(first - b'0', |sum, d: u8| sum.wrapping_mul(8).wrapping_add(d - b'0'))
+            }
+            Some(other) => other,
+        });
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
 fn header_path(rest: &str) -> String {
+    let half = rest.len() / 2;
+    let [old, new] = [rest.get(..half), rest.get(half + 1..)].map(|n| unquoted(n.unwrap_or_default()));
+    if let (Some(old), Some(new)) = (old.strip_prefix("a/"), new.strip_prefix("b/"))
+        && old == new
+    {
+        return new.to_owned();
+    }
+    if let Some((_, new)) = rest.rsplit_once(" \"b/") {
+        return unquoted(&format!("\"{new}"));
+    }
     rest.rsplit_once(" b/")
         .map_or(rest, |(_, b)| b)
         .trim_matches('"')
         .to_owned()
 }
 
+fn moved_path(header: &str, from: &str, to: &str) -> Option<String> {
+    header.match_indices(' ').find_map(|(at, _)| {
+        let (old, new) = header.split_at_checked(at)?;
+        let (old, new) = (unquoted(old), unquoted(new.trim_start_matches(' ')));
+        let (old, new) = (old.strip_prefix("a/")?, new.strip_prefix("b/")?);
+        (old.strip_suffix(from)? == new.strip_suffix(to)?).then(|| new.to_owned())
+    })
+}
+
 fn note(raw: &str) -> Option<String> {
     if let Some(from) = raw.strip_prefix("rename from ") {
-        return Some(format!("Renamed from {from}"));
+        return Some(format!("Renamed from {}", unquoted(from)));
     }
     let known = [
         ("new file", "New file"),
         ("deleted file", "Deleted"),
-        ("Binary files", "Binary file"),
+        ("Binary files", BINARY),
     ];
     let found = known.iter().find(|(start, _)| raw.starts_with(start));
     found.map(|(_, note)| (*note).to_owned())
 }
 
-/// Split `git diff` output into files.
+impl File {
+    fn marked(&mut self, raw: &str) -> bool {
+        let (alone, after) = match raw {
+            LEFT => (UNSEEN, "not shown"),
+            CUT => (BEGUN, "only the start is shown"),
+            _ => return false,
+        };
+        let from = self.note.take().filter(|n| n.starts_with("Renamed"));
+        self.note = Some(from.map_or_else(|| alone.to_owned(), |from| format!("{from}, {after}")));
+        self.left = raw == LEFT;
+        true
+    }
+
+    fn join(&mut self, more: Self) {
+        let either = |note: &str| [&self.note, &more.note].iter().any(|n| n.as_deref() == Some(note));
+        let note = if self.left || more.left {
+            UNSEEN
+        } else if either(BEGUN) {
+            BEGUN
+        } else if either(BINARY) {
+            "Replaced, binary file"
+        } else {
+            "Replaced"
+        };
+        self.note = Some(note.to_owned());
+        self.left |= more.left;
+        self.additions = self.additions.saturating_add(more.additions);
+        self.deletions = self.deletions.saturating_add(more.deletions);
+        self.lines.extend(more.lines);
+    }
+
+    fn told(&mut self, header: &str, from: &mut String, raw: &str) {
+        let name = |words: [&str; 2]| words.into_iter().find_map(|w| raw.strip_prefix(w)).map(unquoted);
+        if let Some(was) = name(["rename from ", "copy from "]) {
+            *from = was;
+        }
+        if let Some(to) = name(["rename to ", "copy to "]) {
+            self.path = moved_path(header, from, &to).unwrap_or(to);
+        }
+        self.note = note(raw).or(self.note.take());
+    }
+
+    fn take(&mut self, kind: Kind, text: &str, old: &mut u32, new: &mut u32) {
+        let line = Line {
+            kind,
+            old: (kind != Kind::Added).then_some(*old),
+            new: (kind != Kind::Removed).then_some(*new),
+            text: text.to_owned(),
+        };
+        if line.old.is_some() {
+            *old = old.saturating_add(1);
+        }
+        if line.new.is_some() {
+            *new = new.saturating_add(1);
+        }
+        match kind {
+            Kind::Added => self.additions = self.additions.saturating_add(1),
+            Kind::Removed => self.deletions = self.deletions.saturating_add(1),
+            Kind::Same | Kind::Hunk => {}
+        }
+        self.lines.push(line);
+    }
+}
+
+fn joined(all: Vec<File>) -> Vec<File> {
+    let (mut files, mut places): (Vec<File>, HashMap<String, usize>) = (Vec::new(), HashMap::new());
+    for file in all {
+        let place = *places.entry(file.path.clone()).or_insert(files.len());
+        match files.get_mut(place) {
+            Some(had) => had.join(file),
+            None => files.push(file),
+        }
+    }
+    files
+}
+
+/// Split `git diff` output into files. Each file is there once, also when git wrote it in two halves.
 #[must_use]
 pub fn parse(text: &str) -> Vec<File> {
     let mut files: Vec<File> = Vec::new();
     let (mut old, mut new) = (0_u32, 0_u32);
+    let (mut header, mut from) = ("", String::new());
     let mut in_hunk = false;
     for raw in text.lines() {
         if let Some(rest) = raw.strip_prefix("diff --git ") {
@@ -69,10 +203,13 @@ pub fn parse(text: &str) -> Vec<File> {
                 path: header_path(rest),
                 ..File::default()
             });
-            in_hunk = false;
+            (header, in_hunk) = (rest, false);
             continue;
         }
         let Some(file) = files.last_mut() else { continue };
+        if file.marked(raw) {
+            continue;
+        }
         if raw.starts_with("@@ ") {
             let mut words = raw.split(' ').skip(1);
             old = start(words.next().unwrap_or_default());
@@ -87,9 +224,7 @@ pub fn parse(text: &str) -> Vec<File> {
             continue;
         }
         if !in_hunk {
-            if let Some(note) = note(raw) {
-                file.note = Some(note);
-            }
+            file.told(header, &mut from, raw);
             continue;
         }
         let (kind, body) = match raw.split_at_checked(1) {
@@ -99,26 +234,9 @@ pub fn parse(text: &str) -> Vec<File> {
             None => (Kind::Same, ""),
             Some(_) => continue,
         };
-        let line = Line {
-            kind,
-            old: (kind != Kind::Added).then_some(old),
-            new: (kind != Kind::Removed).then_some(new),
-            text: body.to_owned(),
-        };
-        if line.old.is_some() {
-            old = old.saturating_add(1);
-        }
-        if line.new.is_some() {
-            new = new.saturating_add(1);
-        }
-        match kind {
-            Kind::Added => file.additions = file.additions.saturating_add(1),
-            Kind::Removed => file.deletions = file.deletions.saturating_add(1),
-            Kind::Same | Kind::Hunk => {}
-        }
-        file.lines.push(line);
+        file.take(kind, body, &mut old, &mut new);
     }
-    files
+    joined(files)
 }
 
 fn bare(line: &Line) -> String {
@@ -203,7 +321,26 @@ fn calm_file(mut file: File) -> Option<File> {
 /// The same changes without those that only move white space.
 #[must_use]
 pub fn calm(files: Vec<File>) -> Vec<File> {
-    files.into_iter().filter_map(calm_file).collect()
+    calm_but(files, |_| false)
+}
+
+/// The same as [`calm`], but a file to `keep` stays as it is when nothing else changed in it.
+#[must_use]
+pub fn calm_but(files: Vec<File>, keep: impl Fn(&str) -> bool) -> Vec<File> {
+    let one = |file: File| {
+        let kept = keep(&file.path).then(|| file.clone());
+        calm_file(file).or(kept)
+    };
+    files.into_iter().filter_map(one).collect()
+}
+
+/// How many files a view of changes only names.
+#[must_use]
+pub fn unshown(count: u32) -> String {
+    match count {
+        1 => "1 file is not shown".into(),
+        n => format!("{n} files are not shown"),
+    }
 }
 
 /// The lines of a replaced text: what both share at the ends, then the removed and added middle.
@@ -260,6 +397,73 @@ mod tests {
     }
 
     #[test]
+    fn a_name_is_read_as_the_file_has_it() {
+        for (header, path) in [
+            ("a/x b/y b/x b/y", "x b/y"),
+            ("a/old b/new", "new"),
+            (r#""a/say \"\303\251\"\t" "b/say \"\303\251\"\t""#, "say \"\u{e9}\"\t"),
+            (r#"a/old "b/a\\b""#, "a\\b"),
+            (r#""a/\a\b\v\f\177" "b/\a\b\v\f\177""#, "\u{7}\u{8}\u{b}\u{c}\u{7f}"),
+            ("a/\u{e9} b/\u{e9}", "\u{e9}"),
+        ] {
+            assert_eq!(header_path(header), path);
+        }
+    }
+
+    #[test]
+    fn a_file_that_was_left_out_or_cut_says_so() {
+        let text =
+            format!("diff --git a/a b/a\n{LEFT}\ndiff --git a/b b/b\nnew file mode 1\n@@ -0,0 +1 @@\n+x\n{CUT}\n");
+        let files = calm(parse(&text));
+        assert_eq!([files[0].left, files[1].left], [true, false]);
+        assert_eq!([1, 2].map(unshown), ["1 file is not shown", "2 files are not shown"]);
+        assert_eq!(files[1].note.as_deref(), Some("Only the start is shown"));
+        assert_eq!(files[1].lines.len(), 2);
+    }
+
+    #[test]
+    fn a_renamed_file_has_the_name_that_git_gives_it() {
+        let text = "diff --git a/z b/z\n@@ -1 +1 @@\n-a\n+b\ndiff --git a/old b/new b/z\nsimilarity index 100%\n\
+                    rename from old\nrename to new b/z\nnot shown\n";
+        let files = parse(text);
+        let seen: Vec<_> = files.iter().map(|f| (f.path.as_str(), f.left)).collect();
+        assert_eq!(seen, [("z", false), ("new b/z", true)]);
+        assert_eq!(files[1].note.as_deref(), Some("Renamed from old, not shown"));
+        for (header, from, to, path) in [
+            ("a/api/old b/api/new", "old", "new", "api/new"),
+            ("a/x b/old b/x b/b/new", "old", "b/new", "x b/b/new"),
+            (
+                r#""a/api/\303\251 b/x" b/api/new"#,
+                r#""\303\251 b/x""#,
+                "new",
+                "api/new",
+            ),
+            (r#"a/api/old "b/api/\tz""#, "old", r#""\tz""#, "api/\tz"),
+            ("old new", "old", "new", "new"),
+        ] {
+            let text = format!("diff --git {header}\nrename from {from}\nrename to {to}\n");
+            assert_eq!(parse(&text)[0].path, path, "{header}");
+        }
+    }
+
+    #[test]
+    fn a_file_in_two_halves_is_there_once() {
+        let gone = "diff --git a/q b/q\ndeleted file mode 100644\n@@ -1 +0,0 @@\n-old\n";
+        let new = "diff --git a/q b/q\nnew file mode 120000\n@@ -0,0 +1 @@\n+new\n";
+        for (end, note, left) in [("", "Replaced", false), (LEFT, UNSEEN, true), (CUT, BEGUN, false)] {
+            let files = parse(&format!("{gone}{new}{end}\n"));
+            assert_eq!((files.len(), files[0].additions, files[0].deletions), (1, 1, 1));
+            assert_eq!((files[0].note.as_deref(), files[0].left), (Some(note), left));
+        }
+        let binary = "diff --git a/q b/q\nnew file mode 100644\nBinary files /dev/null and b/q differ\n";
+        let files = parse(&format!("{gone}{binary}"));
+        assert_eq!(
+            (files.len(), files[0].note.as_deref()),
+            (1, Some("Replaced, binary file"))
+        );
+    }
+
+    #[test]
     fn changes_of_white_space_can_be_left_out() {
         let text = "diff --git a/a b/a\n@@ -1,3 +1,4 @@\n-if x {\n-go()\n+if x {\n+  go()\n+  stop()\n }\n\
                     @@ -9 +10 @@\n-end\n+end \ndiff --git a/b b/b\n@@ -1 +1 @@\n-\tz\n+  z\n";
@@ -269,6 +473,8 @@ mod tests {
         assert_eq!((a.additions, a.deletions, a.lines.len()), (1, 0, 5));
         assert_eq!((a.lines[2].old, a.lines[2].new), (Some(2), Some(2)));
         assert_eq!((a.lines[3].kind, a.lines[3].text.as_str()), (Kind::Added, "  stop()"));
+        let kept = calm_but(parse(text), |path| path == "b");
+        assert_eq!((kept.len(), kept[1].additions, &kept[0]), (2, 1, a));
     }
 
     #[test]

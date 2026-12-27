@@ -61,6 +61,7 @@ impl Review {
             .flex_col()
             .size_full()
             .child(self.review_bar(cx))
+            .children(self.unshown(cx))
             .children(seeking)
             .child(Passage::new("diff-text", body))
             .child(self.note.clone())
@@ -115,8 +116,14 @@ impl Review {
         match spot {
             Spot::File(i) => {
                 let file = files.get(i)?;
+                let line = file_line(file, self.is_open(file), cx);
+                if file.left {
+                    let file = file.clone();
+                    let load = cx.listener(move |this, _, window, cx| this.show_left(&file, window, cx));
+                    return Some(line.tooltip(tip("Load this file")).on_click(load).into_any_element());
+                }
                 let path = file.path.clone();
-                let line = file_line(file, self.is_open(file), cx).on_click(cx.listener(move |this, _, _, cx| {
+                let line = line.on_click(cx.listener(move |this, _, _, cx| {
                     this.sought.remove(&path);
                     if !this.turned.remove(&path) {
                         this.turned.insert(path.clone());

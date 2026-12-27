@@ -34,8 +34,10 @@ pub(crate) fn file_line(file: &File, open: bool, cx: &App) -> Stateful<Div> {
                 .child(file.path.clone()),
         )
         .children(file.note.clone().map(|n| div().text_color(t.faint).child(n)))
-        .child(div().text_color(t.plus).child(format!("+{}", file.additions)))
-        .child(div().text_color(t.minus).child(format!("-{}", file.deletions)))
+        .when(!file.left, |s| {
+            s.child(div().text_color(t.plus).child(format!("+{}", file.additions)))
+                .child(div().text_color(t.minus).child(format!("-{}", file.deletions)))
+        })
 }
 
 pub(crate) fn code_line(file: &File, line: &Line, cx: &App) -> AnyElement {

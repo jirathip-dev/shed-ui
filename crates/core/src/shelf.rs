@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::home::plain;
 use crate::model::Thread;
-use crate::needs::{standing, step};
+use crate::needs::{sort, standing, step};
 
 const SECOND: u64 = 1_000_000;
 const LONGEST: usize = 60;
@@ -77,51 +77,94 @@ pub fn top<'a>(of: &'a Thread, known: impl Fn(&str) -> Option<&'a Thread>) -> &'
     std::iter::successors(Some(of), above).last().unwrap_or(of)
 }
 
-/// [`top`] of each of these threads, by its id. Every line of ancestors is walked once.
-#[must_use]
-pub fn tops<'a>(threads: &[&'a Thread]) -> BTreeMap<&'a str, &'a Thread> {
-    let known: BTreeMap<&str, &Thread> = threads.iter().map(|t| (t.id.as_str(), *t)).collect();
-    let mut out: BTreeMap<&str, &Thread> = BTreeMap::new();
-    for thread in threads {
-        let (mut line, mut seen, mut at) = (Vec::new(), BTreeSet::new(), *thread);
+/// Finds [`top`] for many threads. Every line of ancestors is walked once.
+#[derive(Debug, Clone)]
+pub struct Tops<'a> {
+    known: Vec<&'a Thread>,
+    found: BTreeMap<&'a str, &'a Thread>,
+}
+
+impl<'a> Tops<'a> {
+    #[must_use]
+    pub fn new(threads: &[&'a Thread]) -> Self {
+        let mut known = threads.to_vec();
+        known.sort_unstable_by_key(|t| t.id.as_str());
+        Self {
+            known,
+            found: BTreeMap::new(),
+        }
+    }
+
+    fn above(&self, thread: &'a Thread) -> Option<&'a Thread> {
+        let id = thread.parent.as_deref()?;
+        let at = self.known.binary_search_by(|t| t.id.as_str().cmp(id)).ok()?;
+        self.known.get(at).copied()
+    }
+
+    /// The thread in the lists that this one belongs to; itself when it is one.
+    pub fn of(&mut self, thread: &'a Thread) -> &'a Thread {
+        let (mut line, mut seen, mut at) = (Vec::new(), BTreeSet::new(), thread);
         let top = loop {
-            if let Some(top) = out.get(step(at.id.as_str())) {
+            if let Some(top) = self.found.get(step(at.id.as_str())) {
                 break *top;
             }
             if !seen.insert(at.id.as_str()) {
                 break line.last().copied().unwrap_or(at);
             }
             line.push(at);
-            match at.parent.as_deref().and_then(|p| known.get(p)) {
+            match self.above(at) {
                 Some(above) => at = above,
                 None => break at,
             }
         };
-        out.extend(line.iter().map(|t| (t.id.as_str(), top)));
+        if line.len() > 1 {
+            self.found.extend(line.iter().map(|t| (t.id.as_str(), top)));
+        }
+        top
     }
-    out
 }
 
-/// Order a list: what is pinned first, then groups whole, then the rest.
-pub fn arrange(threads: &mut [&Thread]) {
-    let mut tops: BTreeMap<(bool, String), u64> = BTreeMap::new();
-    for thread in threads.iter() {
-        if let Some(group) = &thread.group {
-            let top = tops.entry((thread.pinned, group.clone())).or_default();
-            *top = thread.height().max(*top);
+/// Which place each group of a list has: what is pinned first, then groups by their highest thread, then what has no group.
+#[derive(Debug, Clone)]
+pub struct Heights<'a> {
+    places: BTreeMap<(bool, &'a str), usize>,
+    pinned: usize,
+}
+
+impl<'a> Heights<'a> {
+    pub fn new(threads: impl Iterator<Item = &'a Thread>) -> Self {
+        let mut tops: BTreeMap<(bool, &str), u64> = BTreeMap::new();
+        for thread in threads {
+            if let Some(group) = &thread.group {
+                let top = tops.entry((thread.pinned, group)).or_default();
+                *top = thread.height().max(*top);
+            }
+        }
+        let mut all: Vec<((bool, &str), u64)> = tops.into_iter().collect();
+        all.sort_unstable_by_key(|((pinned, group), top)| (Reverse(*pinned), Reverse(*top), *group));
+        let pinned = all.iter().filter(|((pinned, _), _)| *pinned).count();
+        let place = |(at, (group, _)): (usize, _)| (group, at);
+        Self {
+            places: all.into_iter().enumerate().map(place).collect(),
+            pinned,
         }
     }
-    threads.sort_by_cached_key(|t| {
-        let group = t.group.clone().unwrap_or_default();
-        let top = tops.get(&(t.pinned, group.clone())).copied();
-        (
-            Reverse(t.pinned),
-            Reverse(top),
-            group,
-            Reverse(t.height()),
-            t.id.clone(),
-        )
-    });
+
+    /// What a thread is sorted by. Mostly the two numbers decide.
+    #[must_use]
+    pub fn key(&self, thread: &'a Thread) -> (usize, usize, Reverse<u64>, &'a str) {
+        let last = if thread.pinned { self.pinned } else { self.places.len() };
+        let group = thread.group.as_deref();
+        let place = group.and_then(|group| self.places.get(&(thread.pinned, group)).copied());
+        let part = usize::from(!thread.pinned);
+        (part, place.unwrap_or(last), Reverse(sort(thread).height()), &thread.id)
+    }
+}
+
+/// Order a list as [`Heights::key`] says.
+pub fn arrange(threads: &mut [&Thread]) {
+    let heights = Heights::new(threads.iter().copied());
+    threads.sort_by_cached_key(|t| heights.key(t));
 }
 
 /// A list in order, cut where the group changes.
@@ -261,10 +304,11 @@ mod tests {
         assert_eq!(["0", "7", "39"].map(of), ["0", "0", "0"]);
         assert_eq!(["50", "51", "60", "70"].map(of), ["51", "50", "60", "70"]);
         for all in [all.iter().collect::<Vec<_>>(), all.iter().rev().collect()] {
-            let tops = tops(&all);
-            assert!((0..40).all(|n| tops[n.to_string().as_str()].id == "0"));
-            assert_eq!(["60", "70"].map(|id| tops[id].id.as_str()), ["60", "70"]);
-            assert!(["50", "51"].iter().all(|id| tops[id].parent.is_some()));
+            let mut tops = Tops::new(&all);
+            let mut of = |id: &str| tops.of(find(id).unwrap());
+            assert!((0..40).all(|n| of(&n.to_string()).id == "0"));
+            assert_eq!(["60", "70"].map(|id| of(id).id.as_str()), ["60", "70"]);
+            assert!(["50", "51"].iter().all(|id| of(id).parent.is_some()));
         }
     }
 

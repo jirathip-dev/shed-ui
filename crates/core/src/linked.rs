@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use crate::model::Thread;
+use crate::model::{Thread, unset};
 use crate::place::pull_place;
 
 /// What kind of thing a thread is linked to.
@@ -19,12 +19,15 @@ pub enum Tie {
 pub struct Linked {
     pub link: String,
     /// The page here that shows it.
+    #[serde(skip_serializing_if = "unset")]
     pub place: Option<String>,
     pub kind: Tie,
     pub title: String,
     /// `open`, `merged` or `closed`, as it was last looked up.
+    #[serde(skip_serializing_if = "unset")]
     pub state: Option<String>,
     /// When it was merged, as far as that was seen here.
+    #[serde(skip_serializing_if = "unset")]
     pub merged: Option<u64>,
 }
 
@@ -89,6 +92,10 @@ fn bare(link: &str) -> &str {
 #[must_use]
 pub fn same_item(one: &str, other: &str) -> bool {
     bare(one).eq_ignore_ascii_case(bare(other))
+}
+
+pub(crate) fn item(link: &str) -> String {
+    bare(link).to_ascii_lowercase()
 }
 
 fn number(link: &str) -> String {

@@ -26,10 +26,10 @@ enum Fate {
 }
 
 #[derive(Default)]
-struct Road {
+pub struct Road {
     fates: Mutex<Vec<(&'static str, Fate)>>,
     lost: Mutex<Vec<Vec<u8>>>,
-    old: AtomicBool,
+    pub old: AtomicBool,
 }
 
 fn without(bytes: &[u8], word: &str) -> Vec<u8> {
@@ -81,7 +81,8 @@ impl Road {
             far.write_all(&last).unwrap();
             let mut answer = Vec::new();
             far.read_to_end(&mut answer).unwrap();
-            near.write_all(&without(&answer, "repeats")).unwrap();
+            near.write_all(&without(&without(&answer, "repeats"), "turn\":"))
+                .unwrap();
             return;
         }
         far.write_all(&asked).unwrap();
@@ -98,7 +99,7 @@ impl Road {
         near.shutdown(Shutdown::Both).ok();
     }
 
-    fn to(there: &Rig) -> (Arc<Self>, String) {
+    pub fn to(there: &Rig) -> (Arc<Self>, String) {
         let door = TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}", door.local_addr().unwrap());
         let to = there.url.strip_prefix("http://").unwrap().to_owned();
@@ -246,6 +247,38 @@ fn a_planned_move_waits_until_a_message_for_the_last_turn_is_settled() {
     assert_eq!(trip.arrived().len(), 1);
     let said = texts(&rig.detail(id));
     assert!(!said.iter().any(|t| t.contains("still wait here")), "{said:?}");
+}
+
+#[test]
+fn a_stop_without_an_answer_is_settled_when_a_thread_that_arrives_is_ready() {
+    let trip = ready();
+    let copy = trip.there.hub.snapshot().projects[0].id.clone();
+    let door = crate::helped::slow_file(&trip.there.dir.path().join("door"));
+    let setup = format!("cat '{}'", door.display());
+    trip.there
+        .act("project.setup", &[("id", &copy), ("setup", &setup)])
+        .unwrap();
+    trip.wait_with("Run the slow tests");
+    let new = std::thread::scope(|scope| {
+        scope.spawn(|| trip.here.hub.mind_moves());
+        crate::helped::while_read(&door, || {
+            let new = until("the thread", || trip.arrived().first().cloned());
+            let mut world = trip.there.hub.world();
+            let record = &mut world.live(&new).unwrap().record;
+            record.asked.resize_with(1, Default::default);
+            new
+        })
+    });
+    is(&trip.there, &new, Status::Idle);
+    let record = trip.there.hub.world().live(&new).unwrap().record.clone();
+    assert_eq!(
+        (record.queued(), record.asked),
+        (vec!["Run the slow tests".into()], vec![])
+    );
+    trip.there.hub.send_left();
+    assert_eq!(trip.there.prompts(), [""; 0]);
+    trip.there.call(ThreadCall::Resume { thread: new });
+    until("the prompt", || (trip.there.prompts().len() == 1).then_some(()));
 }
 
 #[test]
@@ -453,7 +486,7 @@ fn a_planned_move_waits_for_a_message_that_is_about_to_go() {
     let mut planned = false;
     asks(&trip.here, &trip.id, false, Refused, || {
         hub.send_itself(&trip.id, "Look for news").unwrap();
-        hub.edit(&trip.id, |r| r.asked = None).unwrap();
+        hub.edit(&trip.id, |r| r.asked.clear()).unwrap();
         hub.mind_moves();
         planned = record().going.is_some();
     });

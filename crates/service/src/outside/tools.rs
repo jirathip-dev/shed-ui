@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 use shed_ui_core::call::StartThread;
 use shed_ui_core::place::{parted, within};
 use shed_ui_core::shelf::group_name;
-use shed_ui_core::{Access, Project, Reply, Status, Thread};
+use shed_ui_core::{Access, Project, Status, Thread};
 
 use super::{Level, Outsider};
 use crate::calls::spoken;
@@ -129,12 +129,19 @@ pub const TOOLS: &[Tool] = &[
     Tool {
         name: "thread_stop",
         about: "Stop the agent of a thread.",
-        takes: || json!({"thread": {"type": "string", "description": "Its id"}}),
+        takes: || {
+            json!({"thread": {"type": "string", "description": "Its id"},
+                "turn": {"type": "integer", "description": "The turn that thread_start named. Any other goes on"}})
+        },
         needs: &["thread"],
         level: Level::Ask,
         run: |hub, who, given| {
             let id = text(given, "thread");
-            let left = hub.stop_when(id, &|world, id| who.reach(world, id).map(drop))?;
+            let turn = turn(given)?;
+            let left = hub.stop_when(id, &|world, one| {
+                who.reach(world, one)?;
+                turn.filter(|_| one == id).map_or(Ok(()), |turn| world.runs(id, turn))
+            })?;
             Ok(short(&stopped(left), id))
         },
     },
@@ -185,6 +192,16 @@ fn short(done: &str, thread: &str) -> Said {
 fn number(given: &Value, key: &str) -> Option<u64> {
     let value = given.get(key)?;
     value.as_u64().or_else(|| value.as_str()?.parse().ok())
+}
+
+fn turn(given: &Value) -> Result<Option<u64>, Error> {
+    let Some(named) = given.get("turn") else {
+        return Ok(None);
+    };
+    match named.as_u64() {
+        Some(turn) if turn > 0 => Ok(Some(turn)),
+        _ => fail("turn has to be the number that thread_start gave. Nothing was stopped"),
+    }
 }
 
 fn told(thread: &Thread) -> Value {
@@ -348,10 +365,12 @@ fn start_as(hub: &Arc<Hub>, who: &Outsider, given: &Value, name: Option<String>)
         (record.by, record.review) = (by, review);
         record.took.extend(name);
     };
-    match hub.launch_with(start, Seat::New, named)? {
-        Reply::Thread { thread } => Ok(begun(&thread)),
-        _ => fail("The thread did not start"),
+    let (thread, turn) = hub.launch_as(start, Seat::New, named, |_| Ok(()))?;
+    let mut said = begun(&thread);
+    if let Some(data) = said.data.as_object_mut() {
+        data.insert("turn".into(), turn.into());
     }
+    Ok(said)
 }
 
 impl Outsider {

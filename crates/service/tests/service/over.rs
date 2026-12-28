@@ -6,9 +6,11 @@ use shed_client::proto::Method;
 use shed_ui_core::{LimitCall, Status, ThreadCall};
 use shed_ui_service::{Hub, now};
 
+use crate::answers::Answer;
 use crate::late::{deaf, end, fate, heard, holds, is, kills, late_message, once_each, steer_id, steers};
 use crate::queue::{cancelled, send, working};
 use crate::rig::{Rig, kept, rig, serve, texts, until};
+use crate::stops::asks;
 use crate::turns::sent;
 
 pub const B: &str = "Use the new form";
@@ -200,7 +202,8 @@ fn a_silent_agent_that_shed_could_not_stop_is_stopped_two_minutes_later() {
     until("the refusal", || {
         let mut world = rig.hub.world();
         let live = world.live(&id).unwrap();
-        (live.awaits.is_none() && live.record.asked.is_none()).then_some(())
+        let settled = live.flying.is_empty() && live.record.asked.is_empty();
+        (settled && live.stopping.try_lock().is_ok()).then_some(())
     });
     deaf.store(false, Ordering::SeqCst);
     let at = passes(&rig.hub, at + 5, NEARLY);
@@ -208,6 +211,35 @@ fn a_silent_agent_that_shed_could_not_stop_is_stopped_two_minutes_later() {
     assert_eq!(rig.hub.mind_open(at + 5, at + 5), 1);
     until("the second", || (sent(&rig, "second") == 1).then_some(()));
     assert_eq!(kills(&rig), 2);
+}
+
+#[test]
+fn stops_for_silence_never_make_the_service_forget_that_the_person_pressed_stop() {
+    let rig = rig();
+    let (id, steer) = late_message(&rig);
+    assert!(!asks(&rig, &id, true, Answer::Nothing, || ()));
+    let mut at = now();
+    for tries in 2..6 {
+        at = passes(&rig.hub, at, NEARLY) + 5;
+        rig.shed.hold(Method::Kill, None);
+        assert_eq!(rig.hub.mind_open(at, at), 1);
+        until("the kill", || (kills(&rig) == tries).then_some(()));
+        rig.shed.hang_up(Method::Kill);
+        rig.shed.release(Method::Kill, None);
+        until("the end of that stop", || {
+            let mut world = rig.hub.world();
+            let live = world.live(&id).unwrap();
+            (live.flying.is_empty() && live.stopping.try_lock().is_ok()).then_some(())
+        });
+    }
+    assert_eq!(rig.hub.world().live(&id).unwrap().record.asked.len(), 2);
+    fate(&rig, &id, &steer, "joined");
+    is(&rig, &id, Status::Idle);
+    rig.hub.send_left();
+    assert_eq!(
+        (sent(&rig, "second"), queued(&rig, &id)),
+        (0, vec!["second".into(), "third".into()])
+    );
 }
 
 #[test]

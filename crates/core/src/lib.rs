@@ -32,6 +32,7 @@ pub mod patch;
 pub mod place;
 pub mod repos;
 pub mod rich;
+mod row;
 pub mod said;
 pub mod screen;
 pub mod shared;

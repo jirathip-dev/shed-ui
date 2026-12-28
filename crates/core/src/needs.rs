@@ -2,7 +2,8 @@ use std::collections::BTreeMap;
 
 use crate::deed::Stand;
 use crate::model::{Status, Thread};
-use crate::shelf::tops;
+use crate::row::{Row, Section};
+use crate::shelf::Tops;
 
 /// Something for which the person has to do something: a question, a failure, or work that does not go on by itself.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -27,26 +28,20 @@ const fn away(thread: &Thread) -> bool {
 /// Everything that needs the person, for Home and for every list. A question always counts. The rest ends when the thread is settled, snoozed or works again.
 #[must_use]
 pub fn needs<'a>(threads: &[&'a Thread]) -> Vec<Need<'a>> {
-    let tops = tops(threads);
+    let mut tops = Tops::new(threads);
     let need = |of: &'a Thread| {
-        let (at, (stand, since)) = (*tops.get(of.id.as_str())?, of.stand());
+        let (stand, since) = of.stand();
+        if !matches!(stand, Stand::NeedsYou | Stand::Failed) || !listed(of) {
+            return None;
+        }
+        let at = tops.of(of);
         let counts = match stand {
             Stand::NeedsYou => of.held_up().is_none() || !away(at),
-            Stand::Failed => !away(of) && !away(at),
-            _ => false,
+            _ => !away(of) && !away(at),
         };
-        (counts && listed(of) && listed(at)).then_some(Need { of, at, stand, since })
+        (counts && listed(at)).then_some(Need { of, at, stand, since })
     };
-    threads.iter().filter_map(|t| need(t)).collect()
-}
-
-/// Where a thread of the lists stands in them: `Open` is what a person orders, `Working` has no place of its own.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Section {
-    Open,
-    Working,
-    Settled,
-    Snoozed,
+    threads.iter().copied().filter_map(need).collect()
 }
 
 /// The threads that stand open in the lists, also one that was settled or snoozed and needs the person again. The apps show these and the service orders them.
@@ -55,7 +50,7 @@ pub fn standing<'a>(threads: &[&'a Thread]) -> Vec<&'a Thread> {
     let calls = Raised::new(threads);
     let open = |t: &&&Thread| {
         let listed = !t.archived && t.parent.is_none();
-        listed && matches!(calls.section(t).1, Section::Open | Section::Working)
+        listed && matches!(calls.row(t).section(), Section::Open | Section::Working)
     };
     threads.iter().filter(open).copied().collect()
 }
@@ -92,46 +87,63 @@ impl<'a> Raised<'a> {
         self.0.contains_key(step(thread.id.as_str()))
     }
 
-    /// The thread as a list shows it, and the section it is in.
+    /// How a list shows a thread that something else than its own work needs the person for: what needs them wins over what it does itself.
     #[must_use]
-    pub fn section(&self, thread: &Thread) -> (Thread, Section) {
-        let thread = self.raise(thread);
-        let held = thread.status == Status::Approval;
-        let section = if thread.snoozed.is_some() && !held {
-            Section::Snoozed
-        } else if thread.status.busy() && !held && !thread.pinned && thread.group.is_none() {
-            Section::Working
-        } else if thread.settled && !held {
-            Section::Settled
-        } else {
-            Section::Open
-        };
-        (thread, section)
+    pub fn over(&self, thread: &Thread) -> Option<(Status, u64)> {
+        let call = self.0.get(step(thread.id.as_str()))?;
+        if thread.status != Status::Approval
+            && let Some(since) = call.asks
+        {
+            return Some((Status::Approval, since));
+        }
+        let own = matches!(thread.stand().0, Stand::NeedsYou | Stand::Failed);
+        call.failed.filter(|_| !own).map(|since| (Status::Failed, since))
     }
 
-    /// The thread as a list shows it: what needs the person wins over what it does itself.
+    pub(crate) fn row<'t>(&self, thread: &'t Thread) -> Row<'t> {
+        Row {
+            thread,
+            over: self.over(thread),
+        }
+    }
+
+    /// The thread as a list shows it.
     #[must_use]
     pub fn raise(&self, thread: &Thread) -> Thread {
-        let mut out = thread.clone();
-        let call = self.0.get(step(thread.id.as_str())).copied().unwrap_or_default();
-        let own = matches!(thread.stand().0, Stand::NeedsYou | Stand::Failed);
-        if let Some(since) = call.asks.filter(|_| thread.status != Status::Approval) {
-            (out.status, out.stood) = (Status::Approval, Some(since));
-        } else if let Some(since) = call.failed.filter(|_| !own) {
-            (out.status, out.stood) = (Status::Failed, Some(since));
-        }
-        out
+        shown(thread, self.over(thread))
     }
+}
+
+pub(crate) fn shown(thread: &Thread, over: Option<(Status, u64)>) -> Thread {
+    let mut out = copy(thread).clone();
+    if let Some((status, since)) = over {
+        (out.status, out.stood) = (status, Some(since));
+    }
+    out
 }
 
 #[cfg(test)]
 thread_local! {
     pub static STEPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub static COPIES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub static KEYS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 pub(crate) fn step<T>(it: T) -> T {
     #[cfg(test)]
     STEPS.set(STEPS.get() + 1);
+    it
+}
+
+pub(crate) fn copy<T>(it: T) -> T {
+    #[cfg(test)]
+    COPIES.set(COPIES.get() + 1);
+    it
+}
+
+pub(crate) fn sort<T>(it: T) -> T {
+    #[cfg(test)]
+    KEYS.set(KEYS.get() + 1);
     it
 }
 
@@ -195,8 +207,7 @@ mod tests {
         assert_eq!(told(store.raised()), want);
     }
 
-    #[test]
-    fn a_long_list_looks_a_few_times_at_each_thread_and_not_at_all_of_them() {
+    fn thousand() -> Store {
         let status = [Status::Idle, Status::Working, Status::Approval, Status::Failed];
         let one = |n: usize| Thread {
             id: n.to_string(),
@@ -214,11 +225,36 @@ mod tests {
                 ..Project::default()
             })
             .collect();
+        store
+    }
+
+    #[test]
+    fn a_long_list_copies_and_sorts_each_thread_once() {
+        let store = thousand();
+        for order in ListOrder::ALL {
+            COPIES.set(0);
+            KEYS.set(0);
+            let shown: usize = store.parts("", None, order).iter().map(|p| p.threads.len()).sum();
+            assert_eq!((shown, COPIES.get(), KEYS.get()), (500, 500, 500), "{order:?}");
+        }
+        COPIES.set(0);
+        KEYS.set(0);
+        let all = store.sections("", None);
+        let shown = all.open.len() + all.working.len() + all.settled.len() + all.snoozed.len();
+        assert_eq!((shown, COPIES.get(), KEYS.get()), (500, 500, 500));
+        COPIES.set(0);
+        let all: Vec<&Thread> = store.snapshot.threads.iter().collect();
+        assert_eq!((standing(&all).len(), COPIES.get()), (500, 0));
+    }
+
+    #[test]
+    fn a_long_list_looks_a_few_times_at_each_thread_and_not_at_all_of_them() {
+        let store = thousand();
         for order in ListOrder::ALL {
             STEPS.set(0);
             assert!(store.parts("", None, order).len() > 1);
             let steps = STEPS.get();
-            assert!((1_000..20_000).contains(&steps), "{order:?}: {steps}");
+            assert!((1_000..8_000).contains(&steps), "{order:?}: {steps}");
         }
     }
 }

@@ -9,6 +9,7 @@ use shed_ui_core::shelf::group_name;
 use shed_ui_core::{Access, Agent, Body, Reply, Status, Thread};
 
 use super::{Tool, flag, text};
+use crate::calls::Since;
 use crate::db::{Held, Record};
 use crate::hub::{Hub, Seat, World};
 use crate::{Error, fail};
@@ -237,7 +238,9 @@ fn send(hub: &Arc<Hub>, own: &str, given: &Value) -> Result<String, Error> {
         text(given, "thread"),
         Held::new(text(given, "text").to_owned(), Vec::new()),
     );
+    let since = hub.world().live(own)?.since();
     hub.accept_itself(id, prompt, |world| {
+        world.still(own, since)?;
         world.reach(own, id)?;
         world.has_room(id)
     })?;
@@ -339,7 +342,8 @@ impl World {
         mine.cloned().collect()
     }
 
-    fn may_begin(&self, own: &str, access: Access, task: bool) -> Result<(), Error> {
+    fn may_begin(&self, own: &str, access: Access, task: bool, since: Since) -> Result<(), Error> {
+        self.still(own, since)?;
         if self.thread(own)?.access < access {
             return fail("The person changed what this thread may do. Try again");
         }
@@ -378,13 +382,12 @@ impl Hub {
         seat: Seat,
     ) -> Result<Thread, Error> {
         let (title, task) = (text(given, "title"), project.is_none());
-        let (start, mode, by) = {
+        let (start, mode, by, since) = {
             let world = self.world();
-            let record = &world
-                .threads
-                .get(own)
-                .ok_or_else(|| Error("This thread is gone".into()))?
-                .record;
+            let live = world.threads.get(own);
+            let live = live.ok_or_else(|| Error("This thread is gone".into()))?;
+            let (record, since) = (&live.record, live.since());
+            world.still(own, since)?;
             let me = &record.thread;
             if me.task {
                 return fail("You already work for another agent. Do this yourself");
@@ -406,10 +409,10 @@ impl Hub {
                 group: me.group.clone().filter(|_| !task),
                 ..StartThread::default()
             };
-            (start, record.mode.clone().filter(|_| same), record.by.clone())
+            (start, record.mode.clone().filter(|_| same), record.by.clone(), since)
         };
         let access = start.access;
-        let may = |world: &World| world.may_begin(own, access, task);
+        let may = |world: &World| world.may_begin(own, access, task, since);
         let change = |record: &mut Record| {
             if !title.is_empty() {
                 title.clone_into(&mut record.thread.title);

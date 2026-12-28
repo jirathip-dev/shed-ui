@@ -207,24 +207,50 @@ impl World {
         rule: impl FnOnce(&mut Ledger),
     ) -> Result<(), Error> {
         self.catch_up()?;
-        let live = self.live(id)?;
-        let (was, fresh) = (live.record.thread.clone(), live.fresh.clone());
-        record.line_up(&was, now());
         let mut ledger = self.ledger.clone();
         rule(&mut ledger);
-        ledger.sees(&was, &mut record.thread);
-        let news = self.notice(&was, &mut record);
-        fresh.into_iter().chain(news).for_each(|l| ledger.add(l));
+        self.lined_up(id, &mut record, &mut ledger)?;
         let change = Change {
             record: &record,
             items,
             gone: &[],
         };
         self.write(&[change], ledger)?;
+        self.saved(id, record)
+    }
+
+    fn lined_up(&mut self, id: &str, record: &mut Record, ledger: &mut Ledger) -> Result<(), Error> {
+        let live = self.live(id)?;
+        let (was, fresh) = (live.record.thread.clone(), live.fresh.clone());
+        record.line_up(&was, now());
+        ledger.sees(&was, &mut record.thread);
+        let news = self.notice(&was, record);
+        fresh.into_iter().chain(news).for_each(|l| ledger.add(l));
+        Ok(())
+    }
+
+    fn saved(&mut self, id: &str, record: Record) -> Result<(), Error> {
         let live = self.live(id)?;
         live.record = record;
         live.fresh.clear();
         Ok(())
+    }
+
+    /// Change several threads and save them in one go. When the disk refuses, none of them changes.
+    pub fn store_all(&mut self, ids: &[String], change: impl Fn(&mut Record)) -> Result<(), Error> {
+        self.catch_up()?;
+        let (mut ledger, mut records) = (self.ledger.clone(), Vec::new());
+        for id in ids {
+            let mut record = self.live(id)?.record.clone();
+            change(&mut record);
+            self.lined_up(id, &mut record, &mut ledger)?;
+            records.push(record);
+        }
+        let changes: Vec<Change<'_>> = records.iter().map(Change::of).collect();
+        self.write(&changes, ledger)?;
+        ids.iter()
+            .zip(records)
+            .try_for_each(|(id, record)| self.saved(id, record))
     }
 
     /// Save what the disk refused before, so that nothing newer is ever saved without it.
@@ -345,9 +371,9 @@ impl World {
         }
         live.heard = seq;
         let early = live.record.thread.status == Status::Starting && matches!(kind, EventKind::Killed);
-        if let Some(by) = live.record.asked.filter(|_| early) {
+        if early && !live.record.asked.is_empty() {
             let emit = RefCell::new(emit);
-            self.stopped(id, by, &|e| (*emit.borrow_mut())(e))?;
+            self.stopped(id, &|e| (*emit.borrow_mut())(e))?;
             return Ok(false);
         }
         Ok(self.absorb(id, kind, emit))
@@ -389,8 +415,8 @@ impl World {
         live.signs += u64::from(signs(kind));
         live.record.loading = loads(kind).unwrap_or(live.record.loading);
         live.moded &= !(over(kind) || loads(kind) == Some(true));
-        if let (EventKind::Killed, Some(asked)) = (kind, live.record.asked) {
-            live.why = Some(asked.why());
+        if matches!(kind, EventKind::Killed) && !live.record.asked.is_empty() {
+            live.why = Some(live.why_stopped());
         }
         if over(kind) {
             live.lose(id, &mut items, emit);

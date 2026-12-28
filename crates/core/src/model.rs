@@ -82,81 +82,116 @@ pub enum Access {
 /// Snoozed until this time means until the person wakes it.
 pub const FOREVER: u64 = 253_402_300_799;
 
+pub(crate) fn unset<T: Default + PartialEq>(value: &T) -> bool {
+    *value == T::default()
+}
+
 /// One conversation with an agent, as every list shows it.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 #[expect(clippy::struct_excessive_bools, reason = "each flag is set on its own")]
 pub struct Thread {
     pub id: String,
+    #[serde(skip_serializing_if = "unset")]
     pub project: Option<String>,
     pub title: String,
     pub agent: String,
+    #[serde(skip_serializing_if = "unset")]
     pub model: Option<String>,
+    #[serde(skip_serializing_if = "unset")]
     pub effort: Option<String>,
     pub access: Access,
     pub cwd: String,
+    #[serde(skip_serializing_if = "unset")]
     pub branch: Option<String>,
+    #[serde(skip_serializing_if = "unset")]
     pub worktree: bool,
     pub status: Status,
     pub created: u64,
     pub updated: u64,
+    #[serde(skip_serializing_if = "unset")]
     pub working_since: Option<u64>,
+    #[serde(skip_serializing_if = "unset")]
     pub settled: bool,
+    #[serde(skip_serializing_if = "unset")]
     pub pinned: bool,
     /// It keeps an eye on the others for the person; there is at most one.
+    #[serde(skip_serializing_if = "unset")]
     pub control: bool,
     /// Finished since it was last opened.
+    #[serde(skip_serializing_if = "unset")]
     pub unread: bool,
+    #[serde(skip_serializing_if = "unset")]
     pub error: Option<String>,
     /// The agent's own session, kept so a stopped thread can resume.
+    #[serde(skip_serializing_if = "unset")]
     pub session: Option<String>,
     pub used: u64,
     pub window: u64,
+    #[serde(skip_serializing_if = "unset")]
     pub pull_request: Option<String>,
     /// `open`, `merged` or `closed`, once it was looked up.
+    #[serde(skip_serializing_if = "unset")]
     pub pull_state: Option<String>,
     /// The repository of the project it is in, by name; none: the project's own.
+    #[serde(skip_serializing_if = "unset")]
     pub pull_repo: Option<String>,
     /// Its agent hears what happens to the pull request.
+    #[serde(skip_serializing_if = "unset")]
     pub watched: bool,
     /// What else its work has to do with.
+    #[serde(skip_serializing_if = "unset")]
     pub linked: Vec<Linked>,
     /// Out of the way until this time, or until it asks for something.
+    #[serde(skip_serializing_if = "unset")]
     pub snoozed: Option<u64>,
     /// Kept, but in no list.
+    #[serde(skip_serializing_if = "unset")]
     pub archived: bool,
     /// The thread this is a side chat of.
+    #[serde(skip_serializing_if = "unset")]
     pub parent: Option<String>,
     /// The agent of the parent handed it this work.
+    #[serde(skip_serializing_if = "unset")]
     pub task: bool,
     /// The name it shares with the threads it is listed with.
+    #[serde(skip_serializing_if = "unset")]
     pub group: Option<String>,
     /// Its place in the list, in microseconds like [`Thread::height`]: when it last came up, or where a person put it.
+    #[serde(skip_serializing_if = "unset")]
     pub rank: Option<u64>,
     /// What the person may say next, written by a small model.
+    #[serde(skip_serializing_if = "unset")]
     pub next: Option<String>,
     /// Since when a message lies here that goes out only when the person sends it.
+    #[serde(skip_serializing_if = "unset")]
     pub unsent: Option<u64>,
     /// Its agent stopped at a usage limit.
+    #[serde(skip_serializing_if = "unset")]
     pub limit: Option<Limit>,
     /// Where it went on; the one here is only for reading then.
-    #[serde(default)]
+    #[serde(skip_serializing_if = "unset")]
     pub moved: Option<Moved>,
     /// The name of the live picture its agent has open.
-    #[serde(default)]
+    #[serde(skip_serializing_if = "unset")]
     pub glass: Option<String>,
     /// What its agent does while it works.
-    #[serde(default)]
+    #[serde(skip_serializing_if = "unset")]
     pub doing: Option<Doing>,
     /// When it came to stand as it does; none: not since the service knows of this.
+    #[serde(skip_serializing_if = "unset")]
     pub stood: Option<u64>,
     /// When its agent came to the end of its work, unless its last turn was stopped or failed.
+    #[serde(skip_serializing_if = "unset")]
     pub finished: Option<u64>,
     /// When its pull request was merged, as far as that was seen here.
+    #[serde(skip_serializing_if = "unset")]
     pub merged: Option<u64>,
     /// The agents it had, in order, the current one last; [`Thread::crew`] reads them.
+    #[serde(skip_serializing_if = "unset")]
     pub agents: Vec<Hand>,
     /// Where it changed files or opened a pull request, the latest first; [`Thread::repositories`] reads them.
+    #[serde(skip_serializing_if = "unset")]
     pub repos: Vec<WorkedIn>,
 }
 
@@ -480,7 +515,30 @@ pub enum Event {
 
 #[cfg(test)]
 mod tests {
-    use super::{Approval, Choice, Status, Thread};
+    use super::{Approval, Choice, Linked, Status, Thread};
+
+    #[test]
+    fn a_thread_says_nothing_of_what_it_does_not_have_and_reads_the_same() {
+        let read = |json: &str| serde_json::from_str::<Thread>(json).unwrap();
+        let none = serde_json::to_string(&Thread::default()).unwrap();
+        assert_eq!(read(&none), Thread::default());
+        assert_eq!(read("{}"), Thread::default());
+        assert!(
+            none.len() < 130 && !none.contains("null") && !none.contains("[]"),
+            "{none}"
+        );
+        let full = Thread {
+            id: "t".into(),
+            project: Some("p".into()),
+            settled: true,
+            snoozed: Some(0),
+            group: Some(String::new()),
+            linked: vec![Linked::default()],
+            stood: Some(7),
+            ..Thread::default()
+        };
+        assert_eq!(read(&serde_json::to_string(&full).unwrap()), full);
+    }
 
     #[test]
     fn only_a_change_is_news() {

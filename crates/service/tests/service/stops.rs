@@ -172,7 +172,7 @@ impl Stop {
         let left: Vec<&str> = left.iter().filter(|(is, _)| *is).map(|(_, t)| *t).collect();
         assert_eq!(queued(rig, id), left, "{self:?}");
         assert_eq!(given(rig, C), usize::from(goes), "{self:?}");
-        assert_eq!(rig.hub.world().live(id).unwrap().record.asked, None, "{self:?}");
+        assert_eq!(rig.hub.world().live(id).unwrap().record.asked, [], "{self:?}");
     }
 }
 
@@ -575,6 +575,6 @@ fn a_stop_that_had_no_answer_is_kept_over_a_restart() {
         assert!(!again.send_due(&id).unwrap());
         assert_eq!(given(&rig, C), 0);
         let record = again.world().live(&id).unwrap().record.clone();
-        assert_eq!((record.queued(), record.asked), (vec![C.into()], None));
+        assert_eq!((record.queued(), record.asked), (vec![C.into()], vec![]));
     }
 }

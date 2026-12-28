@@ -16,7 +16,9 @@ impl Record {
 
     /// The same for a message that the person sends into the turn or first, so the thread stays here too. Unless shed's answer is still awaited, no stop is asked any more.
     pub fn go_on_with(&mut self, awaits: bool) {
-        self.asked = self.asked.filter(|_| awaits);
+        if !awaits {
+            self.asked.clear();
+        }
         self.going = None;
         self.go_on();
     }
@@ -26,7 +28,8 @@ impl Record {
         let words = |h: &Held| (h.text.clone(), h.files.clone(), h.once.clone());
         let sent = self.out.iter().chain(&self.doubt).map(|o| &o.prompt);
         let all = sent.chain(self.joining.iter().map(|j| &j.prompt)).chain(&self.held);
-        LAST.fetch_max(all.map(|p| p.key).max().unwrap_or(0), Ordering::SeqCst);
+        let marks = self.asked.iter().map(|a| a.n);
+        LAST.fetch_max(all.map(|p| p.key).chain(marks).max().unwrap_or(0), Ordering::SeqCst);
         let held = self.held.iter_mut();
         let new = held.filter(|h| h.key == 0).map(|h| h.key = super::new_key()).count() > 0;
         if let Some(doubt) = self.doubt.as_mut().filter(|o| o.prompt.key == 0) {
@@ -59,23 +62,11 @@ impl Record {
 
     /// Settle the thread like a stop, since the turn was stopped or nobody knows whether it was.
     pub fn rest(&mut self) {
-        self.asked = None;
         self.hold_all();
         (self.due, self.parked, self.thread.watched) = (false, true, false);
         if let Some(limit) = &mut self.thread.limit {
             limit.resume = None;
         }
-    }
-
-    /// Settle a stop that had no answer as the service stopped, in a turn that is over. Returns whether there was one.
-    pub fn unanswered(&mut self) -> bool {
-        let Some(asked) = self.asked.take_if(|_| !self.thread.status.busy()) else {
-            return false;
-        };
-        if !asked.silence {
-            self.rest();
-        }
-        true
     }
 
     /// Have the words wait here that its agent was to go on with elsewhere, until the person sends them.

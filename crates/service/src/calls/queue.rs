@@ -7,6 +7,7 @@ use shed_client::proto::ErrorCode;
 use shed_ui_core::{Body, Event, Item, Reply, Status};
 
 use super::launch::{By, GONE, JITTER};
+use super::stop::Since;
 use crate::db::{Held, Joining};
 use crate::fold::Change;
 use crate::hub::{Hub, World};
@@ -39,7 +40,7 @@ struct Entering<'a> {
     hub: &'a Arc<Hub>,
     id: &'a str,
     looks: Cell<bool>,
-    presses: u64,
+    since: Since,
     turn: u64,
     by: By,
 }
@@ -79,8 +80,8 @@ impl World {
     ) -> Result<Option<u64>, Error> {
         self.fold(id)?;
         let live = self.live(id)?;
-        let (mut record, awaits) = (live.record.clone(), live.awaits.is_some());
-        if live.stands > way.presses || (way.by == By::Itself && record.asked.is_some()) {
+        let (mut record, awaits) = (live.record.clone(), !live.flying.is_empty());
+        if live.overtaken(way.since) || (way.by == By::Itself && !record.asked.is_empty()) {
             return Ok(None);
         }
         let status = record.thread.status;
@@ -190,8 +191,8 @@ impl Hub {
         };
         (prompt.by_hand, prompt.rests) = (false, false);
         let live = world.live(id)?;
-        let awaits = live.awaits.is_some();
-        if live.stands > way.presses {
+        let awaits = !live.flying.is_empty();
+        if live.overtaken(way.since) {
             return world.waits_first(id, prompt, Some(at), &|e| self.emit(e));
         }
         world.keep(id, |r| {
@@ -277,15 +278,15 @@ impl Hub {
     fn entering<'a>(self: &'a Arc<Self>, id: &'a str, by: By) -> Result<Option<Entering<'a>>, Error> {
         let mut world = self.world();
         let live = world.live(id)?;
-        let (record, presses, turn) = (&live.record, live.presses, live.turn);
-        if !record.thread.status.busy() || (by == By::Itself && record.asked.is_some()) {
+        let (record, since, turn) = (&live.record, live.since(), live.turn);
+        if !record.thread.status.busy() || (by == By::Itself && !record.asked.is_empty()) {
             return Ok(None);
         }
         let way = Entering {
             hub: self,
             id,
             looks: Cell::new(false),
-            presses,
+            since,
             turn,
             by,
         };
@@ -296,7 +297,7 @@ impl Hub {
     fn after_a_stop(&self, way: &Entering<'_>) -> Result<(), Error> {
         let mut world = self.world();
         let live = world.live(way.id)?;
-        let stopping = (live.stands > way.presses).then(|| Arc::clone(&live.stopping));
+        let stopping = (live.overtaken(way.since)).then(|| Arc::clone(&live.stopping));
         drop(world);
         drop(
             stopping
@@ -401,7 +402,7 @@ impl Hub {
             Joined::No => {}
             Joined::Gone => drop(self.found_gone(id, way.turn)?),
         }
-        let way = (by, Some(way.presses));
+        let way = (by, Some(way.since));
         self.take_up(id, prompt, way, |w| may(w)).map(|()| Reply::Done)
     }
 }

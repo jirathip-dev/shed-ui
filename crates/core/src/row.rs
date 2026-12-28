@@ -1,0 +1,60 @@
+use std::cmp::Reverse;
+
+use crate::deed::Stand;
+use crate::needs::shown;
+use crate::{Status, Thread};
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Row<'a> {
+    pub thread: &'a Thread,
+    pub over: Option<(Status, u64)>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Section {
+    Open,
+    Working,
+    Settled,
+    Snoozed,
+}
+
+impl Row<'_> {
+    pub fn status(&self) -> Status {
+        self.over.map_or(self.thread.status, |(status, _)| status)
+    }
+
+    pub fn section(&self) -> Section {
+        let (thread, held) = (self.thread, self.status() == Status::Approval);
+        if thread.snoozed.is_some() && !held {
+            Section::Snoozed
+        } else if self.status().busy() && !held && !thread.pinned && thread.group.is_none() {
+            Section::Working
+        } else if thread.settled && !held {
+            Section::Settled
+        } else {
+            Section::Open
+        }
+    }
+
+    pub fn shown(&self) -> Thread {
+        shown(self.thread, self.over)
+    }
+
+    pub fn works(&self) -> bool {
+        matches!(self.status(), Status::Starting | Status::Working)
+    }
+
+    pub fn unseen(&self) -> bool {
+        self.thread.unread && self.thread.finished.is_some()
+    }
+
+    pub fn urgent(&self) -> (bool, Reverse<u64>, &str) {
+        let own = || {
+            let (stand, since) = self.thread.stand();
+            (stand == Stand::NeedsYou, since)
+        };
+        let over = self.over.map(|(status, since)| (status == Status::Approval, since));
+        let (asks, since) = over.unwrap_or_else(own);
+        (asks, Reverse(since), &self.thread.id)
+    }
+}

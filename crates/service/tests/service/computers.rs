@@ -21,7 +21,7 @@ pub fn link_at(here: &Rig, there: &Rig, url: &str, level: &str) -> String {
     place.strip_prefix("computer/").unwrap().to_owned()
 }
 
-fn project(rig: &Rig) -> shed_ui_core::Project {
+pub fn project(rig: &Rig) -> shed_ui_core::Project {
     let project = rig.project(true);
     let add = ["remote", "add", "origin", "ssh://git@127.0.0.1:1/Team/App.git"];
     assert!(

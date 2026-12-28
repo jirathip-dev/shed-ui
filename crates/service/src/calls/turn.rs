@@ -204,6 +204,19 @@ impl Hub {
         change: impl FnOnce(&mut Record),
         may: impl FnOnce(&World) -> Result<(), Error>,
     ) -> Result<Reply, Error> {
+        let (thread, _) = self.launch_as(start, seat, change, may)?;
+        let thread = Box::new(thread);
+        Ok(Reply::Thread { thread })
+    }
+
+    /// The same, for whoever has to know its first turn too, by the name for [`World::runs`].
+    pub fn launch_as(
+        self: &Arc<Self>,
+        start: StartThread,
+        seat: Seat,
+        change: impl FnOnce(&mut Record),
+        may: impl FnOnce(&World) -> Result<(), Error>,
+    ) -> Result<(Thread, u64), Error> {
         if start.text.trim().is_empty() && start.files.is_empty() {
             return fail("Write a message first");
         }
@@ -242,7 +255,8 @@ impl Hub {
                 return Err(e);
             }
         };
-        let thread = world.thread(&id)?.clone();
+        let live = world.live(&id)?;
+        let (thread, turn) = (live.record.thread.clone(), live.began);
         drop(world);
         let group = start.group.clone();
         if !matches!(seat, Seat::Pull { .. }) {
@@ -255,9 +269,7 @@ impl Hub {
         if group.is_some() {
             self.group_up(std::slice::from_ref(&id), group.as_deref()).ok();
         }
-        Ok(Reply::Thread {
-            thread: Box::new(thread),
-        })
+        Ok((thread, turn))
     }
 
     fn mark(&self, id: &str) {

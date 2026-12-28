@@ -158,11 +158,11 @@ fn news_comes_in_one_message_while_it_rests_and_never_twice() {
     stays_quiet(&rig, &id, at, "the person writes");
     rig.hub
         .edit(&id, |r| {
-            r.asked.get_or_insert_default();
+            r.asked.resize_with(1, Default::default);
         })
         .unwrap();
     stays_quiet(&rig, &id, at + LATER, "a stop is not settled");
-    rig.hub.edit(&id, |r| r.asked = None).unwrap();
+    rig.hub.edit(&id, |r| r.asked.clear()).unwrap();
     let said = hears(&rig, &id, at + LATER);
     let line = |id: &str, what: &str| format!("{}: {what}", of(&rig, id).link());
     assert!(said.contains(&line(&one, "failed: The disk is full")), "{said}");

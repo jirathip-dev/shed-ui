@@ -2,6 +2,7 @@ use crate::rig::{Rig, kept, rig, serve, until};
 use serde_json::{Value, json};
 use shed_client::proto::Method;
 use shed_ui_core::{Access, Body, BrowserCall, Did, InputKind, Reply, Status, ThreadCall, Work, WriteCall};
+use std::collections::BTreeSet;
 use std::io::{Read as _, Write as _};
 use std::net::TcpStream;
 use std::os::unix::fs::PermissionsExt as _;
@@ -249,8 +250,8 @@ fn an_agent_hands_work_over_and_hears_the_answer_while_the_person_can_follow_it(
     assert_eq!(halted, (false, "The person stopped this turn".into()));
     let sent = rig.shed.seen().into_iter().filter(|(m, _)| *m == Method::Send);
     let cancelled = sent.filter(|(_, p)| p["text"].as_str().unwrap().contains("cancel"));
-    let names: Vec<_> = cancelled.map(|(_, p)| p["name"].as_str().unwrap().to_owned()).collect();
-    assert_eq!(names, [format!("ui-{task}"), format!("ui-{id}")]);
+    let names: BTreeSet<_> = cancelled.map(|(_, p)| p["name"].as_str().unwrap().to_owned()).collect();
+    assert_eq!(names, BTreeSet::from([format!("ui-{task}"), format!("ui-{id}")]));
 }
 
 #[test]

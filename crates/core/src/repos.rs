@@ -44,16 +44,25 @@ impl Thread {
     /// The repositories it works in, the latest first; its project while it changed nothing.
     #[must_use]
     pub fn repositories(&self, projects: &[Project]) -> Vec<RepoTag> {
+        let at = |path: &str| projects.iter().find(|p| p.path == path);
+        self.tagged(at, |id| projects.iter().find(|p| p.id == id))
+    }
+
+    pub(crate) fn tagged<'a>(
+        &self,
+        at: impl Fn(&str) -> Option<&'a Project>,
+        named: impl Fn(&str) -> Option<&'a Project>,
+    ) -> Vec<RepoTag> {
         let mut out: Vec<RepoTag> = Vec::new();
         for worked in &self.repos {
-            let project = projects.iter().find(|p| p.path == worked.path);
+            let project = at(&worked.path);
             let tag = RepoTag::new(project.map_or(&worked.name, |p| &p.name));
             if !out.contains(&tag) {
                 out.push(tag);
             }
         }
         if out.is_empty() {
-            let project = projects.iter().find(|p| Some(&p.id) == self.project.as_ref());
+            let project = self.project.as_deref().and_then(named);
             out.push(RepoTag::new(
                 project.map_or_else(|| fmt::folder_name(&self.cwd), |p| &p.name),
             ));

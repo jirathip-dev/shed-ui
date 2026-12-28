@@ -368,8 +368,8 @@ fn a_task_that_joins_while_a_stop_is_refused_goes_after_the_turn_and_runs_once()
             });
         });
         let record = rig.hub.world().live(&id).unwrap().record.clone();
-        let stands = (record.thread.status, record.halted, record.parked, record.asked);
-        assert_eq!((stopped, stands), (false, (Status::Working, false, false, None)));
+        let stands = (record.thread.status, record.halted, record.parked, record.asked.len());
+        assert_eq!((stopped, stands), (false, (Status::Working, false, false, 0)));
         assert_eq!((record.joining.len(), record.held.len()), (usize::from(open), 1));
         if open {
             fate(&rig, &id, &steer_id(&rig, B), "joined");

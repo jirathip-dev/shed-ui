@@ -391,3 +391,49 @@ fn a_hurried_message_goes_although_one_before_it_is_taken_away_meanwhile() {
         }
     }
 }
+
+#[test]
+fn a_turn_that_fails_after_a_stop_without_an_answer_settles_it() {
+    let rig = rig();
+    let id = idle(&rig);
+    let file = rig.hub.keep_upload("notes.txt", b"x").unwrap();
+    rig.shed.answer(Method::Send, json!({}));
+    rig.shed.hold(Method::Upload, None);
+    rig.hub.send(&id, B, vec![file]).unwrap();
+    let uploads = || rig.shed.seen().iter().any(|(m, _)| *m == Method::Upload);
+    until("the upload", || uploads().then_some(()));
+    send(&rig, &id, C, false);
+    let task = joining(&rig, &id);
+    assert!(!asks(&rig, &id, true, Nothing, || ()));
+    rig.shed.fail(Method::Upload, error(Refused));
+    rig.shed.release(Method::Upload, None);
+    is(&rig, &id, Status::Failed);
+    let record = rig.hub.world().live(&id).unwrap().record.clone();
+    assert_eq!((record.first_free(), record.asked), (None, vec![]));
+    rig.act("schedule.run", &[("id", &task)]).unwrap();
+    until("the task", || (given(&rig, "Look for news") == 1).then_some(()));
+    assert_eq!((given(&rig, C), queued(&rig, &id)), (0, vec![C.into()]));
+}
+
+#[test]
+fn stops_that_overlap_leave_one_mark_when_they_are_answered() {
+    for (open, method) in [(true, Method::Kill), (false, Method::Send)] {
+        let rig = rig();
+        let id = if open { late_message(&rig).0 } else { working(&rig) };
+        let marks = || rig.hub.world().live(&id).unwrap().record.asked.len();
+        rig.shed.answer(Method::Send, json!({}));
+        rig.shed.hold(method, None);
+        std::thread::scope(|scope| {
+            let stops: Vec<_> = (0..6).map(|_| scope.spawn(|| rig.hub.stop(&id))).collect();
+            until("the taps", || (marks() == 6).then_some(()));
+            if open {
+                rig.shed.hang_up(method);
+            }
+            rig.shed.release(method, None);
+            for stop in stops {
+                assert_eq!(stop.join().unwrap().is_ok(), !open);
+            }
+        });
+        assert_eq!(marks(), 1);
+    }
+}

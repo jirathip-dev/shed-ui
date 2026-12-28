@@ -2,8 +2,9 @@ use std::sync::{Arc, PoisonError};
 
 use shed_ui_core::{Body, Event, Status};
 
+use super::stop::Since;
 use crate::control::Ledger;
-use crate::db::{Held, Out, Record};
+use crate::db::{Held, Out, Record, new_key};
 use crate::early::Start;
 use crate::fold::Change;
 use crate::health::Level;
@@ -30,7 +31,8 @@ fn awaken(record: &mut Record, by: By) {
     (record.end, record.resets) = (None, None);
     if by == By::Person {
         record.go_on();
-        (record.asked, record.going) = (None, None);
+        record.asked.clear();
+        record.going = None;
     }
     let thread = &mut record.thread;
     thread.status = Status::Starting;
@@ -41,12 +43,12 @@ fn awaken(record: &mut Record, by: By) {
 
 impl Live {
     /// Whether nothing may start by itself: a stop is not settled, or a message still looks for its place.
-    pub const fn held_back(&self) -> bool {
+    pub fn held_back(&self) -> bool {
         self.held_back_by(0)
     }
 
-    const fn held_back_by(&self, own: usize) -> bool {
-        self.entering > own || self.record.asked.is_some()
+    fn held_back_by(&self, own: usize) -> bool {
+        self.entering > own || !self.record.asked.is_empty()
     }
 
     /// Whether its agent did not get the prompt of its turn yet.
@@ -105,7 +107,8 @@ impl World {
         fold.said = Some(item.id);
         (fold.sent, fold.turn_at) = (Some(prompt.text.clone()), Some(now()));
         let live = self.live(id)?;
-        (live.turn, live.missed) = (live.turn + 1, None);
+        (live.turn, live.began, live.missed) = (live.turn + 1, new_key(), None);
+        live.flying.clear();
         let begun = Begun {
             turn: live.turn,
             item: item.id,
@@ -177,9 +180,9 @@ impl World {
         });
         record.due = false;
         record.hold_all();
-        let thread = &mut record.thread;
-        (thread.status, thread.error) = (Status::Failed, Some(why.to_owned()));
-        (thread.working_since, thread.updated) = (None, now());
+        let awaits = !self.live(id)?.flying.is_empty();
+        record.ends(Status::Failed, awaits);
+        (record.thread.error, record.thread.updated) = (Some(why.to_owned()), now());
         let fold = self.fold(id)?;
         fold.drop_turn();
         record.turns = Some(0);
@@ -207,7 +210,7 @@ impl World {
                 Some(at) => drop(r.held.remove(at)),
                 None => r.take(&prompt),
             }
-            let rests = r.asked.is_none();
+            let rests = !r.stop_open();
             r.held.insert(0, Held { rests, ..prompt });
             r.due |= !rests && !r.thread.status.busy();
         })?;
@@ -259,7 +262,7 @@ impl Hub {
         self: &Arc<Self>,
         id: &str,
         prompt: Held,
-        (by, way): (By, Option<u64>),
+        (by, way): (By, Option<Since>),
         may: impl FnOnce(&mut World) -> Result<(), Error>,
     ) -> Result<(), Error> {
         if prompt.text.trim().is_empty() && prompt.files.is_empty() {
@@ -269,7 +272,7 @@ impl Hub {
         may(&mut world)?;
         let emit = |e| self.emit(e);
         let live = world.live(id)?;
-        if way.is_some_and(|presses| live.stands > presses) {
+        if way.is_some_and(|since| live.overtaken(since)) {
             return world.waits_first(id, prompt, None, &emit);
         }
         let held_back = by == By::Itself && live.held_back_by(usize::from(way.is_some()));

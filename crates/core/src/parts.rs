@@ -3,13 +3,13 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
-use crate::deed::Stand;
-use crate::folders::folders;
-use crate::model::{Project, Status, Thread};
-use crate::needs::{Raised, step};
+use crate::fmt;
+use crate::folders::sorted;
+use crate::model::{Project, Thread};
+use crate::needs::{Raised, sort, step};
 use crate::repos::RepoTag;
-use crate::shelf::arrange;
-use crate::store::Sections;
+use crate::row::{Row, Section};
+use crate::shelf::Heights;
 
 /// How the list of threads is ordered. Each app keeps its own choice; one it does not know reads as by state.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -91,42 +91,30 @@ pub struct ListPart {
     pub repos: Vec<RepoTag>,
 }
 
-const fn works(thread: &Thread) -> bool {
-    matches!(thread.status, Status::Starting | Status::Working)
-}
-
-const fn unseen(thread: &Thread) -> bool {
-    thread.unread && thread.finished.is_some()
-}
-
-fn urgent(thread: &Thread) -> (bool, Reverse<u64>, String) {
-    let (stand, since) = thread.stand();
-    (stand == Stand::NeedsYou, Reverse(since), thread.id.clone())
-}
-
 fn many(count: usize) -> u32 {
     u32::try_from(count).unwrap_or(u32::MAX)
 }
 
-fn part(kind: ListKind, threads: Vec<Thread>) -> Option<ListPart> {
-    (!threads.is_empty()).then(|| ListPart {
+fn part(kind: ListKind, rows: &[Row<'_>]) -> Option<ListPart> {
+    (!rows.is_empty()).then(|| ListPart {
         name: kind.heading().to_owned(),
-        count: many(threads.len()),
-        working: many(threads.iter().filter(|t| works(t)).count()),
+        count: many(rows.len()),
+        working: many(rows.iter().filter(|r| r.works()).count()),
         kind,
-        threads,
+        threads: rows.iter().map(Row::shown).collect(),
         ..ListPart::default()
     })
 }
 
-fn split(from: &mut Vec<Thread>, takes: impl Fn(&Thread) -> bool) -> Vec<Thread> {
-    from.extract_if(.., |t| takes(step(t))).collect()
+fn split<'a>(from: &mut Vec<Row<'a>>, takes: impl Fn(&Row<'a>) -> bool) -> Vec<Row<'a>> {
+    from.extract_if(.., |row| takes(step(row))).collect()
 }
 
-fn grouped(open: &[Thread], left: &mut Vec<Thread>, projects: &[Project]) -> Vec<ListPart> {
+fn grouped(open: &[Row<'_>], left: &mut Vec<Row<'_>>, projects: &[Project]) -> Vec<ListPart> {
     let mut out: Vec<ListPart> = Vec::new();
     let mut places: BTreeMap<&str, usize> = BTreeMap::new();
-    for name in open.iter().filter(|t| !t.pinned).filter_map(|t| t.group.as_deref()) {
+    let threads = open.iter().map(|r| r.thread);
+    for name in threads.filter(|t| !t.pinned).filter_map(|t| t.group.as_deref()) {
         places.entry(step(name)).or_insert_with(|| {
             out.push(ListPart {
                 kind: ListKind::Group,
@@ -136,76 +124,98 @@ fn grouped(open: &[Thread], left: &mut Vec<Thread>, projects: &[Project]) -> Vec
             out.len() - 1
         });
     }
-    let place = |t: &Thread| places.get(t.group.as_deref()?).copied();
+    let paths: BTreeMap<&str, &Project> = projects.iter().rev().map(|p| (p.path.as_str(), p)).collect();
+    let ids: BTreeMap<&str, &Project> = projects.iter().rev().map(|p| (p.id.as_str(), p)).collect();
+    let place = |row: &Row<'_>| places.get(row.thread.group.as_deref()?).copied();
     let mut seen = BTreeSet::new();
-    for thread in open {
-        if let Some(at) = place(step(thread))
+    for row in open {
+        if let Some(at) = place(step(row))
             && let Some(part) = out.get_mut(at)
         {
             part.count += 1;
-            part.working += u32::from(works(thread));
-            let repos = thread.repositories(projects).into_iter();
+            part.working += u32::from(row.works());
+            let (at_path, by_id) = (|p: &str| paths.get(p).copied(), |id: &str| ids.get(id).copied());
+            let repos = row.thread.tagged(at_path, by_id).into_iter();
             part.repos.extend(repos.filter(|r| seen.insert((at, r.name.clone()))));
         }
     }
-    for thread in split(left, |t| t.group.is_some()) {
-        if let Some(part) = place(&thread).and_then(|at| out.get_mut(at)) {
-            part.threads.push(thread);
+    for row in split(left, |r| r.thread.group.is_some()) {
+        if let Some(part) = place(&row).and_then(|at| out.get_mut(at)) {
+            part.threads.push(row.shown());
         }
     }
     out
 }
 
-/// The parts of the list, from the top down. Every thread of the sections is in exactly one of them.
-#[must_use]
-pub fn parts(sections: &Sections, calls: &Raised<'_>, projects: &[Project], order: ListOrder) -> Vec<ListPart> {
-    let mut sections = sections.clone();
-    let mut control = split(&mut sections.open, |t| t.control);
-    control.extend(split(&mut sections.working, |t| t.control));
-    let mut ordered: Vec<&Thread> = sections.open.iter().chain(&sections.working).collect();
-    arrange(&mut ordered);
-    let open: Vec<Thread> = ordered.into_iter().cloned().collect();
+fn ordered(rows: &mut [Row<'_>], heights: &Heights<'_>) {
+    rows.sort_by_cached_key(|r| heights.key(r.thread));
+}
+
+pub(crate) fn parts(rows: &[Row<'_>], calls: &Raised<'_>, projects: &[Project], order: ListOrder) -> Vec<ListPart> {
+    let all = Heights::new(rows.iter().map(|r| r.thread));
+    let of = |section: Section| {
+        let mut own: Vec<Row<'_>> = rows.iter().filter(|r| r.section() == section).copied().collect();
+        ordered(&mut own, &all);
+        own
+    };
+    let (snoozed, settled) = (of(Section::Snoozed), of(Section::Settled));
+    let open = rows
+        .iter()
+        .filter(|r| matches!(r.section(), Section::Open | Section::Working));
+    let mut open: Vec<Row<'_>> = open.copied().collect();
+    let control: Vec<Row<'_>> = open.extract_if(.., |r| r.thread.control).collect();
+    let heights = Heights::new(open.iter().map(|r| r.thread));
+    if order == ListOrder::State {
+        ordered(&mut open, &heights);
+    }
     let mut left = open.clone();
-    let mut out: Vec<ListPart> = part(ListKind::Control, control).into_iter().collect();
-    out.extend(part(ListKind::Pinned, split(&mut left, |t| t.pinned)));
+    let mut pinned = split(&mut left, |r| r.thread.pinned);
+    if order != ListOrder::State {
+        ordered(&mut pinned, &heights);
+    }
+    let mut out: Vec<ListPart> = part(ListKind::Control, &control).into_iter().collect();
+    out.extend(part(ListKind::Pinned, &pinned));
     match order {
         ListOrder::State => {
-            let mut waits = split(&mut left, |t| calls.holds(t));
-            waits.sort_by_cached_key(urgent);
-            out.extend(part(ListKind::NeedsYou, waits));
+            let mut waits = split(&mut left, |r| calls.holds(r.thread));
+            waits.sort_by(|a, b| a.urgent().cmp(&b.urgent()));
+            out.extend(part(ListKind::NeedsYou, &waits));
             out.extend(grouped(&open, &mut left, projects));
-            out.extend(part(ListKind::Working, split(&mut left, works)));
-            out.extend(part(ListKind::Unseen, split(&mut left, unseen)));
-            out.extend(part(ListKind::Quiet, left));
+            out.extend(part(ListKind::Working, &split(&mut left, Row::works)));
+            out.extend(part(ListKind::Unseen, &split(&mut left, Row::unseen)));
+            out.extend(part(ListKind::Quiet, &left));
         }
         ListOrder::Project => {
-            let own = |f: crate::folders::Folder| {
-                Some(ListPart {
-                    name: f.name,
-                    project: f.project,
-                    ..part(ListKind::Project, f.threads)?
-                })
-            };
-            out.extend(folders(&sections, projects).into_iter().filter_map(own));
+            for (project, rows) in sorted(left, |r| r.thread, projects) {
+                out.extend(part(ListKind::Project, &rows).map(|part| ListPart {
+                    name: project.map_or(fmt::NO_PROJECT, |p| &p.name).to_owned(),
+                    project: project.map(|p| p.id.clone()),
+                    ..part
+                }));
+            }
         }
         ListOrder::Newest => {
-            left.sort_by_cached_key(|t| (Reverse(t.updated), t.id.clone()));
-            out.extend(part(ListKind::Newest, left));
+            left.sort_by_cached_key(|r| (Reverse(sort(r.thread).updated), &r.thread.id));
+            out.extend(part(ListKind::Newest, &left));
         }
     }
-    out.extend(part(ListKind::Snoozed, sections.snoozed.clone()));
-    out.extend(part(ListKind::Settled, sections.settled.clone()));
+    out.extend(part(ListKind::Snoozed, &snoozed));
+    out.extend(part(ListKind::Settled, &settled));
     out
 }
 
 #[cfg(test)]
+mod charge;
+
+#[cfg(test)]
 mod tests {
     use super::*;
+    use crate::deed::Stand;
     use crate::home::{Given, Subject, Written, home};
-    use crate::model::Limit;
+    use crate::model::{Limit, Status};
     use crate::{Store, WorkedIn};
 
-    fn store(threads: Vec<Thread>) -> Store {
+    pub fn store(threads: Vec<Thread>) -> Store {
         let project = |id: &str| Project {
             id: id.into(),
             name: id.to_uppercase(),
@@ -218,7 +228,7 @@ mod tests {
         store
     }
 
-    fn thread(id: &str, project: &str, status: Status, group: &str) -> Thread {
+    pub fn thread(id: &str, project: &str, status: Status, group: &str) -> Thread {
         Thread {
             id: id.into(),
             title: id.into(),
@@ -230,7 +240,7 @@ mod tests {
         }
     }
 
-    fn shown(store: &Store, order: ListOrder) -> Vec<String> {
+    pub fn shown(store: &Store, order: ListOrder) -> Vec<String> {
         let ids = |p: &ListPart| p.threads.iter().map(|t| t.id.as_str()).collect::<Vec<_>>().join(" ");
         let all = store.parts("", None, order);
         all.iter().map(|p| format!("{}: {}", p.name, ids(p))).collect()
@@ -422,28 +432,6 @@ mod tests {
         assert_eq!(shown(&store, ListOrder::State), ["Needs you: t2 t3 t1", "Quiet: t4"]);
         let since = |p: &ListPart| p.threads.iter().map(|t| t.stand().1).collect::<Vec<_>>();
         assert_eq!(since(&store.parts("", None, ListOrder::State)[0]), [500, 400, 300]);
-    }
-
-    #[test]
-    fn the_control_thread_is_above_everything_in_every_order_and_nowhere_else() {
-        for status in [Status::Working, Status::Idle, Status::Approval, Status::Failed] {
-            let control = Thread {
-                control: true,
-                ..thread("c1", "a", status, "Launch")
-            };
-            let pinned = Thread {
-                pinned: true,
-                ..thread("p1", "a", Status::Idle, "")
-            };
-            let store = store(vec![pinned, control, thread("g1", "a", Status::Idle, "Launch")]);
-            for order in ListOrder::ALL {
-                let all = store.parts("", None, order);
-                assert_eq!((all[0].kind, all[1].kind), (ListKind::Control, ListKind::Pinned));
-                let ids: Vec<&str> = all.iter().flat_map(|p| &p.threads).map(|t| t.id.as_str()).collect();
-                assert_eq!(ids, ["c1", "p1", "g1"], "{order:?} {status:?}");
-                assert_eq!(all[2].count, 1);
-            }
-        }
     }
 
     #[test]

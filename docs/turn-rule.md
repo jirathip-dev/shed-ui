@@ -46,7 +46,9 @@ There is one state for this, not a second kind of "idle". Everything that asks w
 
 ## Stop
 
-**Pressing Stop writes one thing: a stop is asked for this turn. The answer of shed settles it. Until then nothing in this thread starts by itself: no C, no going on after a usage limit, no news of a pull request.** What the agent does meanwhile is taken in as it is.
+**The tap on Stop writes one mark, in one save, on the thread and on every helper of it that works: this stop is meant for the turn that runs now. While a thread has a mark, nothing in it starts by itself and nothing joins by itself: no C, no task, no going on after a usage limit, no news of a pull request. Its agent gets no new helper, here or on another computer.** What the agent does meanwhile is taken in as it is.
+
+The mark goes in three ways only: shed refuses that stop, the turn is over by the rule above, also when its agent was killed or is gone, or the person goes on. They do that with a new turn, or, when no answer is awaited any more, with a message into the turn or "Send now". When the turn is over, the answer decides about the queue by the table below. A mark is saved, so it is there after a restart. One without an answer then counts as a stop that had none.
 
 shed is asked to cancel the turn, or to end the agent when B is open or the agent is starting.
 
@@ -56,6 +58,10 @@ shed is asked to cancel the turn, or to end the agent when B is open or the agen
 | Refused, or shed was not reached, or could not say whether the agent is there | it goes on, as if nobody had pressed Stop | goes | goes |
 | None | it goes on, and the stop stays asked | waits for the person | waits for the person as well, also a message of the person. Only what is queued after the end of the turn goes |
 
+- **Two stops never mix:** each tap has a mark of its own. A mark whose answer is still awaited stays. Of the others the last one of each kind is enough, so many stops for silence never push out the one of the person. A refusal takes only its own mark away, and a stop that finds its mark gone asks shed nothing. So a turn that the person begins after the tap is never hit.
+- **The agent has helpers:** shed is asked for it and for each helper at the same time, and each answer settles only the thread it is for. A helper that shed does not stop goes on, and the person is told which one.
+- **An agent wants to start or message another one:** the service looks for a mark when that begins and again right before it happens, since preparing a folder or asking another computer takes time. When the turn was stopped in between, it does not happen, also when the mark is gone again because the agent was killed. Work that had just started on another computer is stopped there, but only in the turn that was started: `thread_start` names that turn, and `thread_stop` with that name does nothing to a later one. When that turn is over, the stop fails, or the other computer is older and names no turn, nothing is stopped there and the agent hears which thread it is. `thread_stop` refuses a name that is no number above 0, and takes only a missing one for "whatever runs".
+- **Every end of a turn settles its marks,** when no answer is awaited any more: a turn that ran, one that failed before its agent had the prompt, a thread that has arrived from another computer, and what a restart cut short. `Record::ends` is the only place that ends a turn.
 - **The turn ends by itself while the answer is awaited:** how it ended is kept: done, failed or at its usage limit. The answer only decides what goes on, by the same table.
 - **The turn ends after a stop that had no answer:** the stop is settled as if it was taken. What waits goes only when the person says so.
 - **The person presses Stop again:** shed is asked again, and the new answer settles it. When that is a refusal and the stop before had no answer, that one stays asked.
@@ -69,7 +75,7 @@ shed is asked to cancel the turn, or to end the agent when B is open or the agen
 
 ## Who may start a turn
 
-What a person sends starts at once when no turn runs. **Everything that starts by itself asks first whether the thread is held back, and whether its reason still holds, under the same lock that takes the prompt.** The thread is held back while a stop is asked or a message is on its way.
+What a person sends starts at once when no turn runs. **Everything that starts by itself asks first whether the thread is held back, and whether its reason still holds, under the same lock that takes the prompt.** The thread is held back while it has the mark of a stop or a message is on its way. All of them ask `held_back`, and what an agent does for itself asks `still`.
 
 | What starts by itself | Its door | While the thread is held back |
 |---|---|---|
@@ -93,7 +99,7 @@ A new thread has nothing to hold back: a side chat, the work an agent hands to a
 | `rests` on a waiting prompt: it was queued when the thread was stopped | a stop that was taken or had no answer; shed not taking a prompt; the service stopping while a prompt was on its way | the person goes on |
 | `by_hand` on a waiting prompt: the agent may have it already, or it was meant for another computer | the agent being gone with B open; shed saying that B did not get into the turn (`failed`); a move that did not happen | "Send now" or Resume on that prompt |
 | `parked` on the thread: it neither moves nor goes on after a usage limit | a stop that was taken or had no answer | the person goes on, or plans a move |
-| `asked`: a stop is not settled | Stop, and the 2 minutes | shed's answer; the end of the turn or a restart when there was no answer; a message of the person that goes into the turn or starts one, or "Send now", unless the answer is still awaited |
+| `asked`: the marks of the stops that are meant for the turn | Stop, and the 2 minutes | a refusal, only its own; the end of the turn; a turn that the person begins; a message of the person that goes into the turn, or "Send now", unless an answer is still awaited |
 | `going`: a move is planned | the person | a message of the person, also one that goes into the turn; "stay here"; the move itself. When it can't move, its words stay in the queue and a note says why |
 
 `due` is no hold. It only says that the last turn ended in a way that lets the next prompt go. An older service wrote one hold for the whole thread, `halted`. It is read as `rests` on everything that waits, and so is a queue that such a service left without any sign of why it waits. A time that the person chose for going on after a usage limit still counts.

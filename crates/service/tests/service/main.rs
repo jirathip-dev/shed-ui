@@ -32,6 +32,7 @@ mod groups;
 mod guides;
 mod health;
 mod heard;
+mod helped;
 mod holds;
 mod home;
 mod hooks;

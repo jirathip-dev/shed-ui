@@ -2,6 +2,7 @@ mod devices;
 mod held;
 mod holds;
 mod kept;
+mod marks;
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -17,8 +18,8 @@ use crate::early::{ROOM, Start};
 use crate::far::{Trip, Way};
 use crate::watch::Watch;
 use crate::{Error, fail, now};
-pub use held::{Held, News};
-use held::{LAST, new_key};
+use held::LAST;
+pub use held::{Held, News, new_key};
 
 /// A prompt on its way to the agent, with its entry in the timeline.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -52,11 +53,15 @@ pub struct Joining {
     pub next: bool,
 }
 
-/// A stop that was asked for the running turn, until it is known what became of it.
+/// The mark that a stop leaves on a thread at the tap. It goes when shed refuses that stop or the turn it is for is over.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Asked {
+    /// What tells it from every other one. A later one has a higher number.
+    pub n: u64,
     pub at: u64,
+    /// shed took it, so the turn ends as soon as the agent knows.
+    pub taken: bool,
     /// The agent was silent for too long; otherwise the person asked.
     pub silence: bool,
 }
@@ -156,8 +161,12 @@ pub struct Record {
     pub why: Option<String>,
     /// Its agent is starting or reading its conversation, and says nothing until that is done.
     pub loading: bool,
-    /// The stop that was asked for its turn. Nothing starts by itself until it is settled.
-    pub asked: Option<Asked>,
+    /// The stops that are meant for its turn. Nothing starts by itself and nothing joins by itself while there is one.
+    #[serde(deserialize_with = "marks::read")]
+    pub asked: Vec<Asked>,
+    /// The numbers of the last stops that ended a turn since the service started: of the person, and of any.
+    #[serde(skip)]
+    pub ended: [u64; 2],
     /// In how many turns its agent is, as of `seq`.
     pub turns: Option<usize>,
     /// When the usage limit resets that ended a turn which is not over yet.
@@ -242,7 +251,7 @@ impl Record {
         self.doubt = Some(out.clone()).filter(|o| o.text.is_some());
         if out.prompt.news.is_some() {
             if self.thread.status == Status::Starting {
-                (self.thread.status, self.thread.working_since) = (Status::Idle, None);
+                self.ends(Status::Idle, false);
             }
             self.thread.updated = now();
             return Some(out);
@@ -250,7 +259,7 @@ impl Record {
         self.held.insert(0, out.prompt.clone());
         self.hold_all();
         if self.thread.status == Status::Starting {
-            (self.thread.status, self.thread.working_since) = (Status::Failed, None);
+            self.ends(Status::Failed, false);
             let why = "The service stopped while your message was on its way. The message waits: go on to send it";
             self.thread.error = Some(why.into());
         }
@@ -260,15 +269,15 @@ impl Record {
     /// Settle a thread that was arriving or being prepared as the service stopped. Returns whether it was.
     pub fn cut_short(&mut self) -> bool {
         if let Some(from) = self.landing.take() {
-            (self.thread.status, self.thread.working_since) = (Status::Failed, None);
+            self.ends(Status::Failed, false);
             let why = format!("This thread did not arrive whole. Look on {from}, and delete it here");
             (self.thread.error, self.due) = (Some(why), false);
             return true;
         }
         let prepared = !self.unready || self.thread.status != Status::Starting;
         if !prepared {
-            (self.thread.status, self.thread.working_since, self.thread.unread) = (Status::Idle, None, true);
-            self.due = self.first_free().is_some();
+            (self.thread.unread, self.due) = (true, self.first_free().is_some());
+            self.ends(Status::Idle, false);
         }
         !prepared
     }

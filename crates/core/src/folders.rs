@@ -1,9 +1,9 @@
 use std::cmp::Reverse;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use crate::fmt;
 use crate::model::{Project, Snapshot, Thread};
-use crate::needs::step;
+use crate::needs::{sort, step};
 use crate::store::Sections;
 
 /// The threads of one project, for a list that is grouped by project.
@@ -52,32 +52,38 @@ impl Snapshot {
     }
 }
 
+pub(crate) fn sorted<'a, T>(
+    mut threads: Vec<T>,
+    of: impl Fn(&T) -> &'a Thread,
+    projects: &'a [Project],
+) -> Vec<(Option<&'a Project>, Vec<T>)> {
+    threads.sort_by_cached_key(|t| Reverse((sort(of(t)).height(), &of(t).id)));
+    let mut out: Vec<(Option<&Project>, Vec<T>)> = projects.iter().map(|p| (Some(p), Vec::new())).collect();
+    out.push((None, Vec::new()));
+    let places: BTreeMap<&str, usize> = (0..).zip(projects).map(|(n, p)| (p.id.as_str(), n)).collect();
+    for thread in threads {
+        let project = step(of(&thread)).project.as_deref();
+        let place = project.and_then(|p| places.get(p).copied());
+        if let Some((_, all)) = out.get_mut(place.unwrap_or(projects.len())) {
+            all.push(thread);
+        }
+    }
+    out.retain(|(_, all)| !all.is_empty());
+    out
+}
+
 /// The open and working threads by project. Pinned ones and those of the other sections stay out.
 #[must_use]
 pub fn folders(sections: &Sections, projects: &[Project]) -> Vec<Folder> {
-    let mut threads: Vec<&Thread> = sections.open.iter().filter(|t| !t.pinned).collect();
-    threads.extend(&sections.working);
-    threads.sort_by_key(|t| Reverse((t.height(), &t.id)));
-    let known: BTreeSet<&str> = projects.iter().map(|p| p.id.as_str()).collect();
-    let mut by: BTreeMap<Option<&str>, Vec<Thread>> = BTreeMap::new();
-    for thread in threads {
-        let project = step(thread).project.as_deref().filter(|p| known.contains(p));
-        by.entry(project).or_default().push(thread.clone());
-    }
-    let own = projects.iter().map(|p| Folder {
-        project: Some(p.id.clone()),
-        name: p.name.clone(),
-        pinned: p.pinned,
-        threads: by.remove(&Some(p.id.as_str())).unwrap_or_default(),
-    });
-    let mut all: Vec<Folder> = own.collect();
-    all.push(Folder {
-        name: fmt::NO_PROJECT.to_owned(),
-        threads: by.remove(&None).unwrap_or_default(),
-        ..Folder::default()
-    });
-    all.retain(|f| !f.threads.is_empty());
-    all
+    let open = sections.open.iter().filter(|t| !t.pinned);
+    let all = sorted(open.chain(&sections.working).collect(), |t| *t, projects);
+    let folder = |(project, threads): (Option<&Project>, Vec<&Thread>)| Folder {
+        project: project.map(|p| p.id.clone()),
+        name: project.map_or(fmt::NO_PROJECT, |p| &p.name).to_owned(),
+        pinned: project.is_some_and(|p| p.pinned),
+        threads: threads.into_iter().cloned().collect(),
+    };
+    all.into_iter().map(folder).collect()
 }
 
 #[cfg(test)]

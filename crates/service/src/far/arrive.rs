@@ -379,9 +379,10 @@ impl Hub {
             return;
         }
         let up = done.and_then(|()| {
+            let awaits = !world.live(id)?.flying.is_empty();
             world.edit(id, &|e| self.emit(e), |r| {
-                (r.thread.status, r.thread.unread) = (Status::Idle, true);
-                r.due = r.first_free().is_some();
+                (r.thread.unread, r.due) = (true, r.first_free().is_some());
+                r.ends(Status::Idle, awaits);
             })
         });
         drop(world);

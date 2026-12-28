@@ -1,7 +1,10 @@
-use crate::rig::{Rig, rig, rows, until};
+use crate::late::is;
+use crate::queue::cancelled;
+use crate::rig::{Rig, kept, rig, rows, serve, until};
 use reqwest::blocking::{Client, Response};
 use reqwest::redirect::Policy;
 use serde_json::{Value, json};
+use shed_ui_core::Status;
 use std::process::{Command as Shell, Output};
 
 const PROOF: &str = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
@@ -198,6 +201,40 @@ fn an_app_does_only_what_it_was_let_in_for() {
         all.iter()
             .any(|t| t.title == "Lamps" && Some(t.id.as_str()) == mine.as_str())
     );
+}
+
+#[test]
+fn a_stop_that_names_no_real_turn_is_refused() {
+    let rig = rig();
+    let project = rig.project(false);
+    let full = enter(&rig, "full");
+    let start = json!({"prompt": "Fix it", "project": project.name});
+    let begun = call(&rig, &full, "thread_start", &start).unwrap();
+    let (id, turn) = (begun["thread"].as_str().unwrap(), begun["turn"].as_u64().unwrap());
+    until("the agent", || (!rig.prompts().is_empty()).then_some(()));
+    rig.emit(id, json!({"event": "turn", "prompt": "Fix it", "agent": []}));
+    is(&rig, id, Status::Working);
+    let (again, ..) = serve(&rig.shed, &kept(&rig));
+    assert!(turn > 0 && again.world().live(id).unwrap().began == 0);
+
+    let stop = |turn: Value| call(&rig, &full, "thread_stop", &json!({"thread": id, "turn": turn}));
+    let odd = [
+        json!(0),
+        json!(-1),
+        json!(1.5),
+        json!("x"),
+        json!(turn.to_string()),
+        Value::Null,
+    ];
+    for odd in odd {
+        let no = stop(odd.clone()).unwrap_err();
+        assert!(no.contains("has to be the number that thread_start gave"), "{odd} {no}");
+    }
+    assert!(stop(json!(turn + 1)).unwrap_err().contains("That turn is over"));
+    assert!(!cancelled(&rig));
+    assert_eq!(rig.hub.world().live(id).unwrap().record.asked, []);
+    stop(json!(turn)).unwrap();
+    assert!(cancelled(&rig));
 }
 
 fn terminal(rig: &Rig, words: &[&str]) -> Output {

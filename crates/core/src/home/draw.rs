@@ -5,9 +5,9 @@ use super::{Card, Happening, Headline, Home, Own, Saying, Tally, Who, Written, p
 use crate::board::Board;
 use crate::deed::Stand;
 use crate::fmt;
-use crate::linked::{Pull, same_item};
+use crate::linked::{Pull, item};
 use crate::model::{Project, Status, Thread};
-use crate::needs::{Need, needs};
+use crate::needs::{Need, copy, needs, step};
 use crate::page::{Action, Tone};
 
 pub(super) const LISTED: usize = 50;
@@ -75,7 +75,7 @@ impl Given<'_> {
         let (said, own) = (self.said(thread, stood), plain(line, LINE));
         let wrong = matches!(stood.0, Stand::NeedsYou | Stand::Failed);
         Happening {
-            id: format!("thread/{}", thread.id),
+            id: format!("thread/{}", copy(thread).id),
             stand: stood.0,
             word: word.to_owned(),
             project: self.project(thread),
@@ -145,16 +145,18 @@ impl Given<'_> {
         }
     }
 
-    fn finished(&self, thread: &Thread, pulls: &[(Pull, u64)]) -> Option<Happening> {
+    fn ended(&self, thread: &Thread, pulls: &[(Pull, u64)]) -> Option<u64> {
         let rests = thread.status == Status::Idle && thread.limit.is_none();
         let ended = thread.finished.filter(|at| rests && *at >= self.today);
-        let last = pulls.iter().map(|(_, at)| *at).max();
-        let since = ended.max(last)?;
+        ended.max(pulls.iter().map(|(_, at)| *at).max())
+    }
+
+    fn finished(&self, thread: &Thread, pulls: &[(Pull, u64)], since: u64) -> Happening {
         let names: Vec<&str> = pulls.iter().map(|(p, _)| p.name.as_str()).collect();
         let word = if names.is_empty() { "Done" } else { "Merged" };
         let mut entry = self.entry(thread, (Stand::Done, since), word, &names.join(", "));
         entry.place = pulls.first().and_then(|(p, _)| p.place.clone());
-        Some(entry)
+        entry
     }
 
     fn headline(&self, home: &Home) -> Headline {
@@ -232,92 +234,137 @@ fn wrong<'a>(given: &Given<'a>) -> (Vec<Happening>, BTreeSet<&'a str>) {
     (all.iter().map(told).collect(), shown)
 }
 
-fn rest(given: &Given<'_>, taken: &BTreeSet<&str>) -> (Vec<Happening>, Vec<Happening>) {
+enum Late<'a> {
+    Works(&'a Thread),
+    Done(&'a Thread, Vec<(Pull, u64)>),
+    Merged(&'a Thread, Pull),
+}
+
+impl Late<'_> {
+    fn id(&self) -> String {
+        match self {
+            Self::Works(thread) | Self::Done(thread, _) => format!("thread/{}", thread.id),
+            Self::Merged(_, pull) => format!("pull/{}", pull.link),
+        }
+    }
+
+    fn written(&self, given: &Given<'_>, at: u64) -> Happening {
+        match self {
+            Self::Works(thread) => {
+                let stood = thread.stand();
+                given.entry(thread, stood, stood.0.word(), "")
+            }
+            Self::Done(thread, pulls) => given.finished(thread, pulls, at),
+            Self::Merged(thread, pull) => given.merged(thread, pull, at),
+        }
+    }
+}
+
+type Found<'a> = Vec<(u64, String, Late<'a>)>;
+
+fn found<'a>(all: &mut Found<'a>, at: u64, late: Late<'a>) {
+    all.push((at, late.id(), late));
+}
+
+fn rest<'a>(given: &Given<'a>, taken: &BTreeSet<&str>) -> (Found<'a>, Found<'a>) {
     let threads = given.subjects.iter().map(|s| s.thread);
     let threads = threads.filter(|t| listed(t) && t.parent.is_none() && !t.control);
     let (idle, busy): (Vec<_>, Vec<_>) = threads.partition(|t| !taken.contains(t.id.as_str()) && !t.status.busy());
-    let mut links: Vec<String> = Vec::new();
+    let mut links: BTreeSet<String> = BTreeSet::new();
     let mut fresh = |thread: &Thread| -> Vec<(Pull, u64)> {
-        let new = |p: Pull| {
-            let at = p.merged.filter(|at| *at >= given.today)?;
-            let seen = links.iter().any(|l| same_item(l, &p.link));
-            links.push(p.link.clone());
-            (!seen).then_some((p, at))
-        };
-        thread.pulls().into_iter().filter_map(new).collect()
+        let new = |merged: Option<u64>| merged.is_some_and(|at| at >= given.today);
+        if !new(thread.merged) && !thread.linked.iter().any(|l| new(l.merged)) {
+            return Vec::new();
+        }
+        let pulls = thread.pulls().into_iter().filter(|p| new(p.merged));
+        let pulls = pulls.filter(|p| links.insert(step(item(&p.link))));
+        pulls
+            .filter_map(|p| Some((p.merged?, p)))
+            .map(|(at, p)| (p, at))
+            .collect()
     };
-    let mut done: Vec<Happening> = Vec::new();
+    let (mut now, mut done) = (Found::new(), Found::new());
     for thread in idle {
-        done.extend(given.finished(thread, &fresh(thread)));
+        let pulls = fresh(thread);
+        if let Some(at) = given.ended(thread, &pulls) {
+            found(&mut done, at, Late::Done(thread, pulls));
+        }
     }
-    let mut now = Vec::new();
     for thread in busy {
-        done.extend(fresh(thread).iter().map(|(p, at)| given.merged(thread, p, *at)));
+        for (pull, at) in fresh(thread) {
+            found(&mut done, at, Late::Merged(thread, pull));
+        }
         if !taken.contains(thread.id.as_str()) {
-            let stood = thread.stand();
-            let begun = thread.working_since.unwrap_or(stood.1);
-            now.push((begun, given.entry(thread, stood, stood.0.word(), "")));
+            let begun = thread.working_since.unwrap_or_else(|| thread.stand().1);
+            found(&mut now, begun, Late::Works(thread));
         }
     }
-    now.sort_by_key(|(begun, e): &(u64, Happening)| (*begun, e.id.clone()));
-    (now.into_iter().map(|(_, e)| e).collect(), done)
+    now.sort_unstable_by(|a, b| (a.0, &a.1).cmp(&(b.0, &b.1)));
+    done.sort_unstable_by(|a, b| (Reverse(a.0), &a.1).cmp(&(Reverse(b.0), &b.1)));
+    (now, done)
 }
 
-fn whole(given: &Given<'_>) -> Home {
-    let mut out = Home::default();
-    let (troubles, taken) = wrong(given);
-    out.wrong = troubles;
-    (out.now, out.done) = rest(given, &taken);
+fn listing(given: &Given<'_>, all: &Found<'_>) -> Vec<Happening> {
+    let first = all.iter().take(LISTED);
+    first.map(|(at, _, late)| late.written(given, *at)).collect()
+}
+
+fn own<'a>(given: &'a Given<'_>, wrong: bool) -> impl Iterator<Item = &'a Own> {
     let live = given.written.entries.iter().filter(|e| e.until > given.now);
-    for own in live {
-        if own.wrong {
-            out.wrong.push(given.own(own));
-        } else if own.at >= given.today {
-            out.done.push(given.own(own));
-        }
-    }
-    let kind = |e: &Happening| (e.by.is_some(), e.stand != Stand::Failed);
-    out.wrong.sort_by_key(|e| (kind(e), Reverse(e.since), e.id.clone()));
-    out.done.sort_by_key(|e| (Reverse(e.since), e.id.clone()));
-    let failed = out.wrong.iter().filter(|e| e.stand == Stand::Failed).count();
-    out.count = Tally {
-        failed: short(failed),
-        asking: short(out.wrong.len() - failed),
-        now: short(out.now.len()),
-        done: short(out.done.len()),
-    };
-    out.headline = given.headline(&out);
-    out.cards = given.cards();
-    out
+    live.filter(move |e| e.wrong == wrong)
 }
 
-fn cut(all: &mut Vec<Happening>) -> usize {
-    let (before, mut seen) = (all.len(), BTreeMap::new());
+fn all_wrong<'a>(given: &Given<'a>) -> (Vec<Happening>, BTreeSet<&'a str>) {
+    let (mut all, taken) = wrong(given);
+    all.extend(own(given, true).map(|e| given.own(e)));
+    let kind = |e: &Happening| (e.by.is_some(), e.stand != Stand::Failed);
+    all.sort_by_cached_key(|e| (kind(e), Reverse(e.since), e.id.clone()));
+    (all, taken)
+}
+
+fn cut(all: &mut Vec<Happening>) {
+    let mut seen = BTreeMap::new();
     all.retain(|e| {
         let count: &mut usize = seen.entry((e.by.is_some(), e.stand == Stand::Failed)).or_default();
         *count += 1;
         *count <= LISTED
     });
-    before - all.len()
 }
 
 /// The ids of everything that is wrong, also of what is not listed.
 #[must_use]
 pub fn troubles(given: &Given<'_>) -> Vec<String> {
-    whole(given).wrong.into_iter().map(|e| e.id).collect()
+    all_wrong(given).0.into_iter().map(|e| e.id).collect()
 }
 
 /// What Home shows. The states come from the threads and pull requests; what was written only adds to them. What a helper or a side chat needs shows at the thread it belongs to.
 #[must_use]
 pub fn home(given: &Given<'_>) -> Home {
-    let mut out = whole(given);
-    let failed = |all: &[Happening]| short(all.iter().filter(|e| e.stand == Stand::Failed).count());
+    let mut out = Home::default();
+    let (wrong, taken) = all_wrong(given);
+    out.wrong = wrong;
+    let (now, done) = rest(given, &taken);
+    (out.now, out.done) = (listing(given, &now), listing(given, &done));
+    let own = own(given, false).filter(|e| e.at >= given.today);
+    let own: Vec<Happening> = own.map(|e| given.own(e)).collect();
+    let failed = |all: &[Happening]| all.iter().filter(|e| e.stand == Stand::Failed).count();
+    out.count = Tally {
+        failed: short(failed(&out.wrong)),
+        asking: short(out.wrong.len() - failed(&out.wrong)),
+        now: short(now.len()),
+        done: short(done.len() + own.len()),
+    };
+    out.headline = given.headline(&out);
+    out.cards = given.cards();
+    out.done.extend(own);
+    out.done.sort_by_cached_key(|e| (Reverse(e.since), e.id.clone()));
     cut(&mut out.wrong);
+    cut(&mut out.done);
     out.more = Tally {
-        failed: out.count.failed - failed(&out.wrong),
-        asking: out.count.asking - (short(out.wrong.len()) - failed(&out.wrong)),
-        now: short(cut(&mut out.now)),
-        done: short(cut(&mut out.done)),
+        failed: out.count.failed - short(failed(&out.wrong)),
+        asking: out.count.asking - short(out.wrong.len() - failed(&out.wrong)),
+        now: out.count.now - short(out.now.len()),
+        done: out.count.done - short(out.done.len()),
     };
     out
 }

@@ -2,6 +2,7 @@ use super::draw::LISTED;
 use super::*;
 use crate::linked::{Linked, Tie};
 use crate::model::{Limit, Status, Thread};
+use crate::needs::{COPIES, STEPS};
 
 const TODAY: u64 = 1_000;
 const NOW: u64 = 9_000;
@@ -449,6 +450,25 @@ fn a_headline_knows_of_everything_that_is_wrong_also_of_what_is_not_listed() {
         ..Written::default()
     };
     assert_eq!(shown(&all, &written).headline.text, "All are being fixed");
+}
+
+#[test]
+fn a_long_day_writes_out_only_what_it_shows_and_looks_once_at_each_pull_request() {
+    let merged = |n: u64| Thread {
+        pull_request: Some(format!("https://github.com/o/r/pull/{}", n / 2)),
+        merged: Some(TODAY + n),
+        ..done(&n.to_string(), TODAY + n)
+    };
+    let all: Vec<Thread> = (0..2_000).map(merged).collect();
+    COPIES.set(0);
+    STEPS.set(0);
+    let home = shown(&all, &Written::default());
+    assert_eq!(
+        (home.done.len(), home.count.done, home.more.done),
+        (LISTED, 2_000, 1_950)
+    );
+    assert_eq!((COPIES.get(), STEPS.get()), (LISTED, 2_000));
+    assert_eq!(home.done[0].id, "thread/1999");
 }
 
 #[test]

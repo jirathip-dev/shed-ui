@@ -10,7 +10,7 @@ use tokio::sync::broadcast;
 
 use crate::auth::{LOCAL, Pairing, hash, local_token};
 use crate::config::{Config, host};
-use crate::db::{DATABASE, Db, End, Held, Joining, Record};
+use crate::db::{DATABASE, Db, End, Held, Joining, Record, new_key};
 use crate::fold::{self, Change, Fold};
 use crate::own::{Ask, Asked};
 use crate::terminals::App;
@@ -45,6 +45,8 @@ pub struct Live {
     pub shells: Vec<String>,
     /// Counts its turns and the stops of turns that had not begun, so that work for an earlier one ends itself.
     pub turn: u64,
+    /// Names the turn it is in, or was in last, unlike any other of any run of the service.
+    pub began: u64,
     /// Lets one turn at a time prepare and start the agent.
     pub launching: Arc<Mutex<()>>,
     /// Held while its agent is told to stop, so that no later turn is stopped instead.
@@ -63,14 +65,10 @@ pub struct Live {
     pub missed: Option<EventKind>,
     /// Counts what its agent's side did that can bring word about an open message.
     pub signs: u64,
-    /// The turn that shed was asked to stop and has not answered yet.
-    pub awaits: Option<u64>,
+    /// The stops of which the answer is still awaited, by the numbers of their marks.
+    pub flying: BTreeSet<u64>,
     /// How many messages of a person look for a place, in its turn or in front of its queue.
     pub entering: usize,
-    /// How many stops the person asked for.
-    pub presses: u64,
-    /// The number of the last one that shed did not refuse.
-    pub stands: u64,
     /// What the thread says when messages get lost with its agent.
     pub why: Option<&'static str>,
     /// How long it was silent since, while a message is open after the turn.
@@ -479,6 +477,9 @@ impl Live {
         late.map(|at| self.record.joining.remove(at));
         self.record.begins();
         let thread = &mut self.record.thread;
+        if thread.status != Status::Starting {
+            self.began = new_key();
+        }
         (thread.status, thread.working_since) = (Status::Working, Some(now()));
         (thread.updated, thread.settled, thread.error) = (now(), false, None);
     }
@@ -544,16 +545,12 @@ impl Live {
         }
         let why = self.record.why.take().filter(|_| end.failed);
         thread.error = thread.error.take().or(why);
-        thread.status = match thread.status {
+        let status = match thread.status {
             _ if end.failed => Status::Failed,
             Status::Failed => Status::Failed,
             _ => Status::Idle,
         };
-        thread.working_since = None;
-        if let Some(asked) = self.record.asked.take_if(|_| self.awaits.is_none())
-            && !asked.silence
-        {
-            self.record.rest();
+        if self.record.ends(status, !self.flying.is_empty()) {
             next = false;
         }
         self.calm(id, emit);

@@ -80,7 +80,8 @@ impl Default for Held {
 
 pub(super) static LAST: AtomicU64 = AtomicU64::new(0);
 
-pub(super) fn new_key() -> u64 {
+/// A number higher than every one before, also than those of another run of the service. Never 0.
+pub fn new_key() -> u64 {
     LAST.fetch_max(crate::moment(), Ordering::SeqCst);
     LAST.fetch_add(1, Ordering::SeqCst) + 1
 }

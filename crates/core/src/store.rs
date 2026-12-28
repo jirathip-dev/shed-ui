@@ -2,9 +2,11 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use crate::job::Job;
 use crate::model::{Body, Detail, Event, Item, Project, Snapshot, Thread};
-use crate::needs::{Raised, Section, standing};
+use crate::needs::{Raised, standing};
 use crate::parts::{ListOrder, ListPart, parts};
+use crate::row::{Row, Section};
 use crate::screen::Screen;
+use crate::shelf::Heights;
 
 /// What a client knows, kept current by [`Store::apply`].
 #[derive(Debug, Clone, Default)]
@@ -350,8 +352,8 @@ impl Store {
     #[must_use]
     pub fn parts(&self, query: &str, project: Option<&str>, order: ListOrder) -> Vec<ListPart> {
         let calls = self.calls();
-        let sections = self.sorted(query, project, &calls);
-        parts(&sections, &calls, &self.snapshot.projects, order)
+        let rows = self.rows(&calls, query, project);
+        parts(&rows, &calls, &self.snapshot.projects, order)
     }
 
     /// Every thread as the lists show it. What shows how a thread stands outside of a list, such as a widget, takes it from here.
@@ -365,40 +367,38 @@ impl Store {
         Raised::new(&self.snapshot.threads.iter().collect::<Vec<_>>())
     }
 
+    fn rows<'a>(&'a self, calls: &Raised<'_>, query: &str, project: Option<&str>) -> Vec<Row<'a>> {
+        let query = query.trim().to_lowercase();
+        let has = |text: &str| text.to_lowercase().contains(&query);
+        let named = self.snapshot.projects.iter().filter(|p| has(&p.name));
+        let named: BTreeSet<&str> = named.map(|p| p.id.as_str()).collect();
+        let found = |t: &Thread| {
+            has(&t.title)
+                || t.project.as_deref().is_some_and(|p| named.contains(p))
+                || t.branch.as_deref().is_some_and(has)
+        };
+        let hit = |t: &&Thread| {
+            let own = project.is_none() || t.project.as_deref() == project;
+            !t.archived && t.parent.is_none() && own && (query.is_empty() || found(t))
+        };
+        self.snapshot.threads.iter().filter(hit).map(|t| calls.row(t)).collect()
+    }
+
     /// The threads that match `query`, in `project` when one is given, sorted into the sidebar's sections.
     #[must_use]
     pub fn sections(&self, query: &str, project: Option<&str>) -> Sections {
-        self.sorted(query, project, &self.calls())
-    }
-
-    fn sorted(&self, query: &str, project: Option<&str>, calls: &Raised<'_>) -> Sections {
-        let query = query.trim().to_lowercase();
-        let named = self
-            .snapshot
-            .projects
-            .iter()
-            .filter(|p| p.name.to_lowercase().contains(&query));
-        let named: BTreeSet<&str> = named.map(|p| p.id.as_str()).collect();
-        let hit = |t: &&Thread| {
-            let named = t.project.as_deref().is_some_and(|p| named.contains(p));
-            let branch = t.branch.as_ref().is_some_and(|b| b.to_lowercase().contains(&query));
-            !t.archived
-                && t.parent.is_none()
-                && (project.is_none() || t.project.as_deref() == project)
-                && (query.is_empty() || t.title.to_lowercase().contains(&query) || named || branch)
-        };
-        let mut all: Vec<&Thread> = self.snapshot.threads.iter().filter(hit).collect();
-        crate::shelf::arrange(&mut all);
+        let mut rows = self.rows(&self.calls(), query, project);
+        let heights = Heights::new(rows.iter().map(|r| r.thread));
+        rows.sort_by_cached_key(|r| heights.key(r.thread));
         let mut out = Sections::default();
-        for thread in all {
-            let (thread, section) = calls.section(thread);
-            let list = match section {
+        for row in rows {
+            let list = match row.section() {
                 Section::Open => &mut out.open,
                 Section::Working => &mut out.working,
                 Section::Settled => &mut out.settled,
                 Section::Snoozed => &mut out.snoozed,
             };
-            list.push(thread);
+            list.push(row.shown());
         }
         out
     }

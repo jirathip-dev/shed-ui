@@ -104,7 +104,7 @@ fn an_agent_that_gives_a_sign_while_it_is_to_be_stopped_is_not_stopped() {
     let stopping = Arc::clone(&rig.hub.world().live(&id).unwrap().stopping);
     drop(stopping.lock().unwrap());
     assert_eq!(kills(&rig), 0);
-    assert_eq!(rig.hub.world().live(&id).unwrap().record.asked, None);
+    assert_eq!(rig.hub.world().live(&id).unwrap().record.asked, []);
     fate(&rig, &id, &steer, "joined");
     until("the second", || (sent(&rig, "second") == 1).then_some(()));
 }

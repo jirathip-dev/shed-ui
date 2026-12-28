@@ -8,6 +8,7 @@ use shed_ui_core::{Access, Thread, mention};
 use shed_ui_forge::text as at;
 
 use super::Computer;
+use crate::calls::Since;
 use crate::hub::Hub;
 use crate::outside::Level;
 use crate::own::{flag, text};
@@ -35,6 +36,7 @@ struct Far<'a> {
     hub: &'a Arc<Hub>,
     computer: Computer,
     own: Thread,
+    since: Since,
 }
 
 /// Do what a tool does on the computer that was named; none when none was.
@@ -48,10 +50,16 @@ pub fn carried(hub: &Arc<Hub>, own: &str, tool: &str, given: &Value) -> Option<R
 
 impl<'a> Far<'a> {
     fn new(hub: &'a Arc<Hub>, own: &str, wanted: &str) -> Result<Self, Error> {
+        let (thread, since) = {
+            let mut world = hub.world();
+            let live = world.live(own)?;
+            (live.record.thread.clone(), live.since())
+        };
         Ok(Self {
             hub,
             computer: hub.computer(wanted)?,
-            own: hub.world().thread(own)?.clone(),
+            own: thread,
+            since,
         })
     }
 
@@ -82,6 +90,7 @@ impl<'a> Far<'a> {
             "thread_read" if waits(false) => self.wait(thread),
             "thread_read" => self.read(thread),
             "thread_send" => {
+                self.still()?;
                 self.call("thread_send", &json!({"thread": thread, "text": text(given, "text")}))?;
                 if waits(false) {
                     self.wait(thread)
@@ -114,6 +123,7 @@ impl<'a> Far<'a> {
         if self.own.task {
             return fail("You already work for another agent. Do this yourself");
         }
+        self.still()?;
         let most = self.most().min(self.computer.level);
         let named = text(given, "project");
         let project = self.computer.project(most, Path::new(&self.own.cwd), named)?;
@@ -130,7 +140,27 @@ impl<'a> Far<'a> {
                 }
             }
         }
-        Ok(at(&self.call("thread_start", &ask)?, "/structuredContent/thread"))
+        self.still()?;
+        let begun = self.call("thread_start", &ask)?;
+        let thread = at(&begun, "/structuredContent/thread");
+        let Err(stopped) = self.still() else { return Ok(thread) };
+        let turn = begun.pointer("/structuredContent/turn").filter(|t| t.is_u64());
+        if turn.is_some_and(|turn| {
+            let only = json!({"thread": thread, "turn": turn});
+            self.call("thread_stop", &only).is_ok()
+        }) {
+            return Err(stopped);
+        }
+        fail(format!(
+            "{}. The agent had just started as thread {thread} on {} and was not stopped there: {}",
+            stopped.0,
+            self.computer.name,
+            self.link("look there", &thread)
+        ))
+    }
+
+    fn still(&self) -> Result<(), Error> {
+        self.hub.world().still(&self.own.id, self.since)
     }
 
     fn read(&self, thread: &str) -> Result<String, Error> {

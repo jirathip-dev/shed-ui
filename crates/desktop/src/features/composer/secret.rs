@@ -15,8 +15,16 @@ pub(super) enum Secret {
 }
 
 impl Composer {
+    pub(super) fn holds_key(&mut self, text: &str) -> bool {
+        if self.checked.0 != text {
+            self.checked = (text.to_owned(), !keys::within(text).is_empty());
+        }
+        self.checked.1
+    }
+
     pub(super) fn check_secret(&mut self, cx: &mut Context<Self>) {
-        let holds = !keys::within(self.field.read(cx).text()).is_empty();
+        let text = self.field.read(cx).text().to_owned();
+        let holds = self.holds_key(&text);
         let next = match (holds, self.secret) {
             (false, _) => Secret::None,
             (true, Secret::Left) => Secret::Left,
@@ -48,7 +56,8 @@ impl Composer {
 
     pub(super) fn secret_bar(&self, cx: &Context<Self>) -> Option<Div> {
         let t = Theme::of(cx);
-        let about = "This looks like a key. The conversation would keep it.";
+        let about =
+            "This looks like a key. The conversation would keep it. Until it is out, this draft is lost when you quit.";
         (self.secret == Secret::Seen).then(|| {
             div()
                 .flex()

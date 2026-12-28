@@ -57,7 +57,7 @@ struct News {
     thread: String,
     title: String,
     text: &'static str,
-    asks: bool,
+    now: Status,
 }
 
 impl News {
@@ -66,7 +66,7 @@ impl News {
             thread: thread.id.clone(),
             title: thread.title.clone(),
             text: thread.news(was)?,
-            asks: thread.status == Status::Approval,
+            now: thread.status,
         })
     }
 
@@ -83,7 +83,7 @@ impl News {
                 "alert": {"title": title, "body": text}, "sound": "default",
                 "thread-id": self.thread, "content-available": 1,
             },
-            "thread": self.thread, "asks": self.asks,
+            "thread": self.thread, "asks": self.now == Status::Approval, "failed": self.now == Status::Failed,
         })
     }
 }
@@ -102,12 +102,20 @@ impl Phone {
         fail("That is not a phone Apple knows")
     }
 
+    const fn wants(&self, now: Status) -> bool {
+        match now {
+            Status::Approval => self.asks,
+            Status::Failed => self.asks || self.done,
+            _ => self.done,
+        }
+    }
+
     /// What it wants to hear, in words.
     pub const fn hears(&self) -> &'static str {
         match (self.asks, self.done) {
-            (true, true) => "When a thread finishes or needs an answer",
-            (true, false) => "When a thread needs an answer",
-            (false, true) => "When a thread finishes",
+            (true, true) => "When a thread finishes, breaks or needs an answer",
+            (true, false) => "When a thread breaks or needs an answer",
+            (false, true) => "When a thread finishes or breaks",
             (false, false) => "Nothing",
         }
     }
@@ -172,7 +180,7 @@ impl Hub {
     fn send_push(&self, news: &News) -> Result<usize, Error> {
         let Some(sender) = self.sender() else { return Ok(0) };
         let mut phones = self.push_phones()?;
-        phones.retain(|_, p| news.thread == TEST || if news.asks { p.asks } else { p.done });
+        phones.retain(|_, p| news.thread == TEST || p.wants(news.now));
         if phones.is_empty() {
             return Ok(0);
         }
@@ -215,7 +223,7 @@ impl Hub {
             thread: TEST.into(),
             title: "shed-ui".into(),
             text: "A notification from your computer",
-            asks: false,
+            now: Status::Idle,
         })
     }
 
@@ -260,7 +268,7 @@ mod tests {
             thread: "a1".into(),
             title: "Secret plan".into(),
             text: "Needs your answer",
-            asks: true,
+            now: Status::Approval,
         };
         let quiet = news.body(false);
         assert!(!quiet.to_string().contains("Secret"));

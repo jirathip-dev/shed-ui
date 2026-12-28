@@ -7,11 +7,11 @@ use crate::deed::Stand;
 use crate::fmt;
 use crate::linked::{Pull, same_item};
 use crate::model::{Project, Status, Thread};
+use crate::needs::{Need, needs};
 use crate::page::{Action, Tone};
 
 pub(super) const LISTED: usize = 50;
 const LINE: usize = 120;
-const DEEP: usize = 5;
 const NUMBERS: [&str; 9] = ["Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine", "Ten"];
 
 /// A thread with what its agent asks, when it asks something.
@@ -130,26 +130,19 @@ impl Given<'_> {
         }
     }
 
-    fn trouble(&self, subject: &Subject<'_>, top: &Thread) -> Option<Happening> {
-        let thread = subject.thread;
-        let stood = thread.stand();
-        let away = |t: &Thread| t.settled || t.snoozed.is_some();
-        let why = match stood.0 {
-            Stand::NeedsYou => match thread.held_up() {
-                Some(_) if away(top) => return None,
-                Some((why, _)) => why,
-                None => subject.asks.as_deref().unwrap_or_default(),
-            },
-            Stand::Failed if !away(thread) && !away(top) => thread.error.as_deref().unwrap_or_default(),
-            _ => return None,
+    fn trouble(&self, need: &Need<'_>, asks: Option<&str>) -> Happening {
+        let why = match (need.stand, need.of.held_up()) {
+            (Stand::Failed, _) => need.of.error.as_deref(),
+            (_, Some((why, _))) => Some(why),
+            _ => asks,
         };
-        let entry = self.entry(thread, stood, stood.0.word(), why);
-        Some(Happening {
-            project: self.project(top),
-            title: top.title.clone(),
-            thread: Some(top.id.clone()),
-            ..entry
-        })
+        let stood = (need.stand, need.since);
+        Happening {
+            project: self.project(need.at),
+            title: need.at.title.clone(),
+            thread: Some(need.at.id.clone()),
+            ..self.entry(need.of, stood, need.stand.word(), why.unwrap_or_default())
+        }
     }
 
     fn finished(&self, thread: &Thread, pulls: &[(Pull, u64)]) -> Option<Happening> {
@@ -221,39 +214,27 @@ impl Given<'_> {
     }
 }
 
-type Known<'a, 'b> = BTreeMap<&'a str, &'b Subject<'a>>;
-
-fn top<'a>(of: &Subject<'a>, known: &Known<'a, '_>) -> &'a Thread {
-    let above = |t: &&'a Thread| Some(known.get(t.parent.as_deref()?)?.thread);
-    std::iter::successors(Some(of.thread), |t| above(t))
-        .take(DEEP)
-        .last()
-        .unwrap_or(of.thread)
-}
-
 fn listed(thread: &Thread) -> bool {
     !thread.archived && thread.moved.is_none()
 }
 
 fn wrong<'a>(given: &Given<'a>) -> (Vec<Happening>, BTreeSet<&'a str>) {
-    let known: Known<'a, '_> = given.subjects.iter().map(|s| (s.thread.id.as_str(), s)).collect();
-    let (mut all, mut taken) = (Vec::new(), BTreeSet::new());
-    for subject in given.subjects.iter().filter(|s| listed(s.thread)) {
-        let top = top(subject, &known);
-        let Some(entry) = given.trouble(subject, top).filter(|_| listed(top)) else {
-            continue;
-        };
-        if entry.stand == Stand::NeedsYou || top.id == subject.thread.id {
-            taken.insert(top.id.as_str());
-        }
-        all.push(entry);
-    }
-    (all, taken)
+    let threads: Vec<&'a Thread> = given.subjects.iter().map(|s| s.thread).collect();
+    let all = needs(&threads);
+    let takes = |n: &&Need<'a>| n.stand == Stand::NeedsYou || n.at.id == n.of.id;
+    let shown = all.iter().filter(takes).map(|n| n.at.id.as_str()).collect();
+    let asks = given
+        .subjects
+        .iter()
+        .filter_map(|s| Some((&s.thread.id, s.asks.as_deref()?)));
+    let asks: BTreeMap<&String, &str> = asks.collect();
+    let told = |n: &Need<'a>| given.trouble(n, asks.get(&n.of.id).copied());
+    (all.iter().map(told).collect(), shown)
 }
 
 fn rest(given: &Given<'_>, taken: &BTreeSet<&str>) -> (Vec<Happening>, Vec<Happening>) {
     let threads = given.subjects.iter().map(|s| s.thread);
-    let threads = threads.filter(|t| listed(t) && t.parent.is_none());
+    let threads = threads.filter(|t| listed(t) && t.parent.is_none() && !t.control);
     let (idle, busy): (Vec<_>, Vec<_>) = threads.partition(|t| !taken.contains(t.id.as_str()) && !t.status.busy());
     let mut links: Vec<String> = Vec::new();
     let mut fresh = |thread: &Thread| -> Vec<(Pull, u64)> {

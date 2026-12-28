@@ -16,6 +16,7 @@ use crate::base::text::{now, safe};
 const MIDDLE: f32 = 700.;
 const FULL: f32 = 1_000.;
 const TWO: f32 = 680.;
+const TITLE: f32 = 150.;
 const DAY: u64 = 86_400;
 
 fn label(name: &'static str, count: u32, cx: &App) -> Div {
@@ -56,9 +57,10 @@ fn words(entry: &Happening, cx: &App) -> Div {
         .child(
             div()
                 .flex()
-                .gap(px(6.))
+                .flex_wrap()
+                .gap_x(px(6.))
                 .children(project)
-                .child(div().flex_1().min_w_0().truncate().child(entry.title.clone())),
+                .child(div().flex_1().min_w(px(TITLE)).child(entry.title.clone())),
         )
         .child(
             div()
@@ -329,10 +331,11 @@ impl Home {
             cx.write_to_clipboard(ClipboardItem::new_string(link.clone()));
         });
         let mut out = Vec::new();
-        if !thread.settled {
+        let away = thread.can_be_put_away();
+        if away && !thread.settled {
             out.push(item("home-settle", Some(Icon::Check), "Settle", false, cx).on_click(settle));
         }
-        if thread.snoozed.is_none() {
+        if away && thread.snoozed.is_none() {
             out.push(item("home-snooze", Some(Icon::Moon), "Snooze for a day", false, cx).on_click(snooze));
         }
         out.push(item("home-copy", Some(Icon::Copy), "Copy link", false, cx).on_click(copy));

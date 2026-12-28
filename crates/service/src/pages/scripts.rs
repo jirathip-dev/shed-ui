@@ -1,7 +1,7 @@
 use shed_ui_core::shared::{FILE, Shared};
 use shed_ui_core::{Action, Block, Glyph, Outcome, Project, Row, Script, Tone};
 
-use super::{Args, empty, joined, line, section, sure, switch};
+use super::{Args, empty, fact, joined, line, section, sure, switch};
 use crate::hub::Hub;
 use crate::shared::is_page;
 use crate::{Error, fail};
@@ -84,8 +84,8 @@ pub fn shared(project: &Project) -> Vec<Block> {
         return Vec::new();
     };
     let mut blocks = vec![section(
-        FILE,
-        "Shared by everyone who works in this folder. What you set here wins",
+        "Shared settings",
+        format!("For everyone who works in this folder, from {FILE}. What you set here wins"),
     )];
     if let Some(why) = &shared.wrong {
         blocks.push(
@@ -96,9 +96,8 @@ pub fn shared(project: &Project) -> Vec<Block> {
         );
         return blocks;
     }
-    let fact = |name: &str, value: String| Block::from(Row::new(Glyph::None, name).side(value));
     if let Some(own) = shared.worktree {
-        blocks.push(fact("Own worktree", if own { "Yes" } else { "No" }.into()));
+        blocks.push(fact("Own worktree", if own { "Yes" } else { "No" }));
     }
     if !shared.ignore.is_empty() {
         blocks.push(fact("Left out", shared.ignore.join(", ")));

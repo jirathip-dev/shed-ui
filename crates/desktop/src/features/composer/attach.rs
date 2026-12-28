@@ -3,12 +3,14 @@ use std::sync::Arc;
 
 use gpui::prelude::*;
 use gpui::{
-    ClipboardEntry, Context, Image, ImageFormat, ImageSource, ObjectFit, PathPromptOptions, Window, div, img, px,
+    AnyElement, ClipboardEntry, Context, Div, Image, ImageFormat, ImageSource, ObjectFit, PathPromptOptions, Stateful,
+    Window, div, img, px,
 };
 use shed_ui_core::fmt::is_picture;
 use shed_ui_core::mention::pasted_name;
-use shed_ui_kit::{Icon, Theme, icon, icon_button, spinner};
+use shed_ui_kit::{Icon, Kind, Theme, button, icon, icon_button, spinner};
 
+use super::desk::file_drafts;
 use super::drafts::Sent;
 use super::{Begun, Composer};
 use crate::base::here::{News, fresh};
@@ -16,6 +18,10 @@ use crate::base::part::Asks;
 use crate::base::uploads::picture;
 
 const LIMIT: u64 = 50 << 20;
+const LATE: &str = "It did not get there before the app was closed";
+const GONE: &str = "It is not there any more";
+
+type Bytes = Arc<dyn Fn() -> Result<Vec<u8>, String> + Send + Sync>;
 
 /// A file that goes with the next prompt.
 #[derive(Clone)]
@@ -25,6 +31,9 @@ pub struct Attached {
     /// What the service calls it, once it is there.
     pub upload: Option<String>,
     picture: Option<ImageSource>,
+    bytes: Option<Bytes>,
+    path: Option<PathBuf>,
+    trouble: Option<String>,
 }
 
 impl Sent for Attached {
@@ -33,11 +42,16 @@ impl Sent for Attached {
     }
 
     fn waits(&self) -> bool {
-        self.upload.is_none()
+        self.upload.is_none() && self.trouble.is_none()
     }
 
     fn arrive(&mut self, name: &str) {
         self.upload = Some(name.to_owned());
+        self.bytes = None;
+    }
+
+    fn fail(&mut self, why: &str) {
+        self.trouble = Some(why.to_owned());
     }
 }
 
@@ -49,7 +63,38 @@ impl Attached {
             name,
             picture: picture(&upload).map(Into::into),
             upload: Some(upload),
+            bytes: None,
+            path: None,
+            trouble: None,
         }
+    }
+
+    /// A file that did not get to the service before the app ended.
+    pub fn lost(id: u64, name: String, path: &str) -> Self {
+        let path = Some(PathBuf::from(path)).filter(|path| path.is_file());
+        let own = path.clone();
+        Self {
+            id,
+            picture: path.clone().filter(|_| is_picture(&name)).map(Into::into),
+            name,
+            upload: None,
+            bytes: own.map(|own| -> Bytes { Arc::new(move || read(&own)) }),
+            trouble: Some(if path.is_some() { LATE } else { GONE }.to_owned()),
+            path,
+        }
+    }
+
+    pub(crate) fn owed(&self) -> Option<(String, String)> {
+        let path = || self.path.as_ref().map_or_default(|p| p.display().to_string());
+        self.upload.is_none().then(|| (self.name.clone(), path()))
+    }
+
+    const fn is_away(&self) -> bool {
+        self.trouble.is_some() && self.bytes.is_none()
+    }
+
+    pub(crate) const fn is_there(&self) -> bool {
+        self.upload.is_some()
     }
 }
 
@@ -68,7 +113,10 @@ const fn ending(format: ImageFormat) -> &'static str {
 }
 
 fn read(path: &Path) -> Result<Vec<u8>, String> {
-    let about = std::fs::metadata(path).map_err(|e| e.to_string())?;
+    let about = std::fs::metadata(path).map_err(|e| match e.kind() {
+        std::io::ErrorKind::NotFound => GONE.to_owned(),
+        _ => e.to_string(),
+    })?;
     if about.len() > LIMIT {
         return Err("That file is larger than 50 MB".into());
     }
@@ -79,31 +127,58 @@ impl Composer {
     fn attach(
         &mut self,
         name: String,
+        path: Option<PathBuf>,
         picture: Option<ImageSource>,
-        bytes: impl FnOnce() -> Result<Vec<u8>, String> + Send + 'static,
-        _: &Window,
+        bytes: impl Fn() -> Result<Vec<u8>, String> + Send + Sync + 'static,
         cx: &mut Context<Self>,
     ) {
-        let Some(session) = self.here.read(cx).session.clone() else {
-            return;
-        };
-        let id = fresh();
+        let (id, bytes): (u64, Bytes) = (fresh(), Arc::new(bytes));
         self.attached.push(Attached {
             id,
             name: name.clone(),
             upload: None,
             picture,
+            bytes: Some(Arc::clone(&bytes)),
+            path,
+            trouble: None,
         });
+        self.write_down(cx);
+        self.upload(id, name, bytes, cx);
+    }
+
+    fn upload(&self, id: u64, name: String, bytes: Bytes, cx: &mut Context<Self>) {
+        let session = self.here.read(cx).session.clone();
         cx.notify();
         let sending = cx.background_executor().spawn(async move {
-            let bytes = bytes()?;
-            session.upload(&name, bytes).await.map_err(|e| e.to_string())
+            let session = session.ok_or("The service is not running yet")?;
+            session.upload(&name, bytes()?).await.map_err(|e| e.to_string())
         });
         cx.spawn(async move |_, cx| {
             let sent = sending.await;
-            cx.update(|cx| cx.default_global::<Begun>().done(id, sent));
+            cx.update(|cx| {
+                cx.default_global::<Begun>().done(id, sent);
+                file_drafts(cx);
+            });
         })
         .detach();
+    }
+
+    fn try_again(&mut self, id: u64, cx: &mut Context<Self>) {
+        let Some(file) = self.attached.iter_mut().find(|a| a.id == id) else {
+            return;
+        };
+        let Some(bytes) = file.bytes.clone() else { return };
+        (file.id, file.trouble) = (fresh(), None);
+        let (id, name) = (file.id, file.name.clone());
+        self.upload(id, name, bytes, cx);
+    }
+
+    pub(super) fn unready(&self) -> Option<&'static str> {
+        if self.attached.iter().any(|a| a.trouble.is_some()) {
+            return Some("A file did not get there. Try it again, or remove it");
+        }
+        let waits = self.attached.iter().any(Sent::waits);
+        waits.then_some("Wait until the attachments are ready")
     }
 
     pub(super) fn attach_paths(&mut self, paths: &[PathBuf], window: &Window, cx: &mut Context<Self>) {
@@ -119,19 +194,16 @@ impl Composer {
                 .file_name()
                 .map_or_else(|| "file".into(), |n| n.to_string_lossy().into_owned());
             let shown = is_picture(&name).then(|| path.clone().into());
-            let path = path.clone();
-            self.attach(name, shown, move || read(&path), window, cx);
+            let own = path.clone();
+            self.attach(name, Some(path.clone()), shown, move || read(&own), cx);
         }
         Self::focus_later(window, cx);
     }
 
     pub(super) fn attach_kept(&mut self, name: &str, upload: &str, cx: &mut Context<Self>) {
-        self.attached.push(Attached {
-            id: fresh(),
-            name: name.to_owned(),
-            upload: Some(upload.to_owned()),
-            picture: None,
-        });
+        let file = Attached::known(fresh(), name.to_owned(), upload.to_owned());
+        self.attached.push(file);
+        self.write_down(cx);
         cx.notify();
     }
 
@@ -162,20 +234,20 @@ impl Composer {
                 let taken: Vec<String> = self.attached.iter().map(|a| a.name.clone()).collect();
                 let name = pasted_name(&taken);
                 let bytes = text.text().replace("\r\n", "\n").into_bytes();
-                self.attach(name, None, move || Ok(bytes), window, cx);
+                self.attach(name, None, None, move || Ok(bytes.clone()), cx);
             }
             if let ClipboardEntry::Image(image) = entry {
                 let name = format!("Pasted picture.{}", ending(image.format));
                 let image: Arc<Image> = Arc::new(image.clone());
                 let bytes = Arc::clone(&image);
-                self.attach(name, Some(image.into()), move || Ok(bytes.bytes.clone()), window, cx);
+                self.attach(name, None, Some(image.into()), move || Ok(bytes.bytes.clone()), cx);
             }
         }
     }
 
     pub(super) fn attach_png(&mut self, name: &str, png: Vec<u8>, window: &Window, cx: &mut Context<Self>) {
         let image = Arc::new(Image::from_bytes(ImageFormat::Png, png.clone()));
-        self.attach(name.to_owned(), Some(image.into()), move || Ok(png), window, cx);
+        self.attach(name.to_owned(), None, Some(image.into()), move || Ok(png.clone()), cx);
         Self::focus_later(window, cx);
     }
 
@@ -198,58 +270,80 @@ impl Composer {
         .detach();
     }
 
-    pub(super) fn attached_view(&self, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
+    fn face(file: &Attached, cx: &Context<Self>) -> AnyElement {
+        match &file.picture {
+            Some(picture) => img(picture.clone())
+                .size(px(34.))
+                .rounded(px(6.))
+                .object_fit(ObjectFit::Cover)
+                .into_any_element(),
+            None => icon(Icon::File, 15., Theme::of(cx).muted).into_any_element(),
+        }
+    }
+
+    fn chip(file: &Attached, cx: &Context<Self>) -> Stateful<Div> {
         let t = Theme::of(cx);
+        let id = file.id;
+        let upload = file.upload.clone();
+        div()
+            .id(("attached", id))
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(7.))
+            .max_w(px(240.))
+            .h(px(42.))
+            .pl(px(if file.picture.is_some() { 4. } else { 10. }))
+            .pr(px(4.))
+            .rounded(px(10.))
+            .border_1()
+            .border_color(if file.trouble.is_some() { t.bad } else { t.border })
+            .bg(t.hover)
+            .text_size(px(12.))
+            .cursor_pointer()
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if let Some(upload) = &upload {
+                    this.tell_all(News::Look(upload.clone()), cx);
+                }
+            }))
+            .child(Self::face(file, cx))
+            .child(div().min_w_0().truncate().child(file.name.clone()))
+            .when(file.waits(), |s| s.child(spinner(format!("upload-{id}"), t.info, cx)))
+            .when(file.is_away(), |s| {
+                s.child(
+                    div()
+                        .flex_none()
+                        .px(px(4.))
+                        .text_color(t.bad)
+                        .child("Not there any more"),
+                )
+            })
+            .when(file.trouble.is_some() && !file.is_away(), |s| {
+                let again = button(("again", id), "Try again", Kind::Ghost, cx)
+                    .h(px(24.))
+                    .px(px(7.));
+                s.child(again.on_click(cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.try_again(id, cx);
+                })))
+            })
+            .child(
+                icon_button(("detach", id), Icon::Close, "Remove", cx)
+                    .size(px(22.))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.attached.retain(|a| a.id != id);
+                        this.write_down(cx);
+                        cx.notify();
+                    })),
+            )
+    }
+
+    pub(super) fn attached_view(&self, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
         if self.attached.is_empty() {
             return None;
         }
-        let chips = self.attached.iter().map(|file| {
-            let id = file.id;
-            let face = match &file.picture {
-                Some(picture) => img(picture.clone())
-                    .size(px(34.))
-                    .rounded(px(6.))
-                    .object_fit(ObjectFit::Cover)
-                    .into_any_element(),
-                None => icon(Icon::File, 15., t.muted).into_any_element(),
-            };
-            let upload = file.upload.clone();
-            div()
-                .id(("attached", id))
-                .flex()
-                .flex_none()
-                .items_center()
-                .gap(px(7.))
-                .max_w(px(240.))
-                .h(px(42.))
-                .pl(px(if file.picture.is_some() { 4. } else { 10. }))
-                .pr(px(4.))
-                .rounded(px(10.))
-                .border_1()
-                .border_color(t.border)
-                .bg(t.hover)
-                .text_size(px(12.))
-                .cursor_pointer()
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    if let Some(upload) = &upload {
-                        this.tell_all(News::Look(upload.clone()), cx);
-                    }
-                }))
-                .child(face)
-                .child(div().min_w_0().truncate().child(file.name.clone()))
-                .when(file.upload.is_none(), |s| {
-                    s.child(spinner(format!("upload-{id}"), t.info, cx))
-                })
-                .child(
-                    icon_button(("detach", id), Icon::Close, "Remove", cx)
-                        .size(px(22.))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            cx.stop_propagation();
-                            this.attached.retain(|a| a.id != id);
-                            cx.notify();
-                        })),
-                )
-        });
+        let chips = self.attached.iter().map(|file| Self::chip(file, cx));
         Some(
             div()
                 .flex()

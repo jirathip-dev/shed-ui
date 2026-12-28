@@ -3,7 +3,7 @@ use shed_client::proto::flow::account::State;
 use shed_client::proto::{Account, AccountAdd, AccountAnswer, AccountLogin, AccountSet, LoginAnswer};
 use shed_ui_core::{Action, Block, Glyph, Outcome, Page, Row, Tone, fmt};
 
-use super::{Args, Doors, done, empty, go, halves, line, section, sure, unknown};
+use super::{Args, Doors, details, done, empty, fact, go, halves, line, long, section, sure, unknown};
 use crate::hub::Hub;
 use crate::{Error, fail, now};
 
@@ -116,7 +116,7 @@ impl Hub {
         }
         Ok(Page {
             title: "Accounts".into(),
-            about: "The sign-ins your agents run on. When one reaches its limit, shed moves on to the next.".into(),
+            about: "The sign-ins your agents work with. When one reaches its limit, the next one takes over.".into(),
             actions: vec![
                 Action::new("Add an account", "account.add")
                     .input(super::pick("provider", "Agent", None, providers, None))
@@ -137,12 +137,8 @@ impl Hub {
         let mut row = listed(account);
         row.place = None;
         let mut blocks: Vec<Block> = vec![row.into()];
-        let fact = |name: &str, value: String| Block::from(Row::new(Glyph::None, name).side(value));
         if let Some(at) = account.checked_at {
             blocks.push(fact("Checked", fmt::since(now(), at)));
-        }
-        if let Some(folder) = &account.folder {
-            blocks.push(fact("Folder", folder.display().to_string()));
         }
         blocks.push(fact("Agents running on it", account.runs.to_string()));
         if let Some(balance) = &account.balance {
@@ -153,6 +149,13 @@ impl Hub {
             blocks.push(section("Limits", ""));
             blocks.extend(limits.into_iter().map(Block::from));
         }
+        let folder = account.folder.as_ref();
+        blocks.extend(details(
+            folder
+                .map(|f| long("Folder", f.display().to_string()))
+                .into_iter()
+                .collect(),
+        ));
         Ok(Page {
             title: title(account),
             back: Some("accounts".into()),

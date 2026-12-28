@@ -2,7 +2,7 @@ use serde_json::{Value, json};
 
 use super::Level;
 use super::tools::{Said, Tool};
-use crate::home::{Writer, takes, takes_back};
+use crate::home::{By, takes, takes_back};
 use crate::now;
 use crate::own::{card_takes, cards, made, text};
 
@@ -35,8 +35,7 @@ pub const TOOLS: &[Tool] = &[
         needs: &[],
         level: Level::Ask,
         run: |hub, who, given| {
-            let may = |_: &str| who.reach(hub, given).map(|t| t.id);
-            let told = hub.write_home(&Writer::app(who), given, may)?;
+            let told = hub.write_home(By::App(who), given)?;
             Ok(said(told, json!({})))
         },
     },
@@ -47,8 +46,7 @@ pub const TOOLS: &[Tool] = &[
         needs: &[],
         level: Level::Ask,
         run: |hub, who, given| {
-            let may = |_: &str| who.reach(hub, given).map(|t| t.id);
-            hub.unwrite_home(Some(&Writer::app(who)), given, may)?;
+            hub.unwrite_home(Some(By::App(who)), given)?;
             Ok(said("Gone", json!({})))
         },
     },
@@ -68,7 +66,7 @@ pub const TOOLS: &[Tool] = &[
         needs: &["title", "parts"],
         level: Level::Ask,
         run: |hub, who, given| {
-            let board = hub.save_board(made("", given)?, &Writer::app(who))?;
+            let board = hub.save_board(made("", given)?, By::App(who))?;
             Ok(said(format!("Saved as {}", board.id), json!({"id": board.id})))
         },
     },
@@ -79,7 +77,7 @@ pub const TOOLS: &[Tool] = &[
         needs: &["id"],
         level: Level::Ask,
         run: |hub, who, given| {
-            hub.remove_board(text(given, "id"), Some(&Writer::app(who)))?;
+            hub.remove_board(text(given, "id"), Some(By::App(who)))?;
             Ok(said("Removed", json!({})))
         },
     },

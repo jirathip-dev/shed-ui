@@ -1,11 +1,12 @@
 mod disk;
+mod error;
 mod letter;
+mod notice;
 mod outbox;
 mod tunnel;
 mod watch;
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fmt;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
@@ -14,42 +15,17 @@ use futures_util::StreamExt as _;
 use reqwest::{Client, RequestBuilder, StatusCode, Url};
 use serde::de::DeserializeOwned;
 use shed_ui_core::call::{APP, Failure, PairRequest, Paired};
-use shed_ui_core::{Command, Event, Reply, Snapshot, Store, TerminalCall, ThreadCall};
+use shed_ui_core::store::Asked;
+use shed_ui_core::{Arg, Command, Event, PageCall, Reply, Snapshot, Store, TerminalCall, ThreadCall};
 use tokio::runtime::Runtime;
 use tokio::sync::Notify;
 
+pub use error::Error;
 pub use letter::{Letter, Packed};
 use outbox::Kept;
 
 const QUIET_LIMIT: Duration = Duration::from_secs(40);
 const RETRY: Duration = Duration::from_secs(2);
-
-/// Why a request failed. Only `Refused` says for sure that nothing came of it and nothing will.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Error {
-    Unpaired,
-    Offline(String),
-    Refused(String),
-    Unsure(String),
-}
-
-impl fmt::Display for Error {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Unpaired => f.write_str("This device is not paired"),
-            Self::Offline(_) => f.write_str("The shed-ui service cannot be reached"),
-            Self::Refused(why) | Self::Unsure(why) => f.write_str(why),
-        }
-    }
-}
-
-impl std::error::Error for Error {}
-
-impl From<reqwest::Error> for Error {
-    fn from(e: reqwest::Error) -> Self {
-        Self::Offline(e.without_url().to_string())
-    }
-}
 
 /// How the connection stands.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -72,6 +48,7 @@ struct Shared {
     eyes: watch::Eyes,
     gaps: AtomicU64,
     tunnels: Mutex<BTreeMap<u16, u16>>,
+    notice: Mutex<notice::Notice>,
     kept: Mutex<Kept>,
     wake: Notify,
     changed: Box<dyn Fn() + Send + Sync>,
@@ -132,6 +109,10 @@ async fn reach(request: RequestBuilder) -> Result<reqwest::Response, Error> {
     Ok(response)
 }
 
+const fn nobody_heard<T>(done: &Result<T, Error>) -> bool {
+    matches!(done, Err(Error::Offline(_)))
+}
+
 const fn place(command: &Command) -> Option<&String> {
     match command {
         Command::Terminal(TerminalCall::Open { thread } | TerminalCall::Run { thread, .. }) => Some(thread),
@@ -189,6 +170,7 @@ impl Session {
             eyes: watch::Eyes::default(),
             gaps: AtomicU64::new(0),
             tunnels: Mutex::default(),
+            notice: Mutex::default(),
             wake: Notify::new(),
             changed: Box::new(changed),
         });
@@ -221,6 +203,35 @@ impl Session {
             return Err(Error::Offline(String::new()));
         };
         runtime.block_on(Arc::clone(&self.shared).perform(command))
+    }
+
+    /// [`Session::call`] under a name of its own. Asked for twice, it is done once.
+    pub fn call_as(&self, once: &str, command: impl Into<Command>) -> Result<Reply, Error> {
+        let command = command.into();
+        let Some(runtime) = &self.runtime else {
+            return Err(Error::Offline(String::new()));
+        };
+        let asked = lock(&self.shared.store).asks();
+        let reply = runtime.block_on(self.shared.call_once(&command, Some(once)))?;
+        if self.shared.take(&command, &reply, asked) {
+            (self.shared.changed)();
+        }
+        Ok(reply)
+    }
+
+    /// Whether the message that was sent under this name arrived. When it did not, it never will.
+    pub fn arrived(&self, once: &str) -> Result<bool, Error> {
+        let nothing = ThreadCall::Send {
+            thread: String::new(),
+            text: String::new(),
+            files: Vec::new(),
+            now: false,
+        };
+        match self.call_as(once, nothing) {
+            Ok(_) => Ok(true),
+            Err(Error::Refused(_)) => Ok(false),
+            Err(why) => Err(why),
+        }
     }
 
     /// [`Session::call`] for callers that can await it, on any runtime.
@@ -284,6 +295,35 @@ impl Session {
         work.await.map_err(|e| Error::Offline(e.to_string()))?
     }
 
+    /// Say that the person has this text in the composer of a thread, on every change of it. The control thread hears no news meanwhile.
+    pub fn writes(&self, thread: &str, text: &str) {
+        let charge = {
+            let store = self.store();
+            if !store.holds_news(thread, text) {
+                return;
+            }
+            store.charges()
+        };
+        let (Some(runtime), Some(told)) = (
+            &self.runtime,
+            lock(&self.shared.notice).due(thread, charge, outbox::passed()),
+        ) else {
+            return;
+        };
+        let (shared, thread) = (Arc::clone(&self.shared), thread.to_owned());
+        runtime.spawn(async move {
+            let act = "control.writing".to_owned();
+            let args = vec![Arg {
+                key: "thread".to_owned(),
+                value: thread.clone(),
+            }];
+            let done = shared.call(&PageCall::Act { act, args }.into()).await;
+            if nobody_heard(&done) {
+                lock(&shared.notice).lost(&thread, told, outbox::passed());
+            }
+        });
+    }
+
     /// Stop keeping a thread's timeline.
     pub fn close(&self, thread: &str) {
         lock(&self.shared.open).remove(thread);
@@ -325,7 +365,7 @@ impl Shared {
             (self.changed)();
         }
         let mut gaps = self.gaps.load(Ordering::SeqCst);
-        let reply = match self.call(&command).await {
+        let (reply, asked) = match self.ask(&command).await {
             Err(Error::Offline(_)) if seen => return Ok(Reply::Done),
             reply => reply?,
         };
@@ -339,10 +379,21 @@ impl Shared {
                 return Err(Error::Refused("That terminal is closed".into()));
             }
         }
-        if self.take(&command, &reply) {
+        if self.take(&command, &reply, asked) {
             (self.changed)();
         }
         Ok(reply)
+    }
+
+    async fn ask(&self, command: &Command) -> Result<(Reply, Asked), Error> {
+        loop {
+            let asked = lock(&self.store).asks();
+            let reply = self.call(command).await?;
+            match &reply {
+                Reply::Detail { detail } if !lock(&self.store).open((**detail).clone(), asked) => {}
+                _ => return Ok((reply, asked)),
+            }
+        }
     }
 
     fn asking(&self, command: &Command) -> RequestBuilder {
@@ -374,16 +425,18 @@ impl Shared {
         }
     }
 
-    fn take(&self, command: &Command, reply: &Reply) -> bool {
+    fn take(&self, command: &Command, reply: &Reply, asked: Asked) -> bool {
         let mut store = lock(&self.store);
         match reply {
-            Reply::Detail { detail } => {
-                store.open((**detail).clone());
+            Reply::Detail { .. } => {}
+            Reply::Thread { thread } => {
+                let thread = thread.clone();
+                store.answered(Event::Thread { thread }, asked);
             }
-            Reply::Thread { thread } => drop(store.apply(Event::Thread { thread: thread.clone() })),
-            Reply::Project { project } => drop(store.apply(Event::Project {
-                project: project.clone(),
-            })),
+            Reply::Project { project } => {
+                let project = project.clone();
+                store.answered(Event::Project { project }, asked);
+            }
             Reply::Terminal { terminal } => {
                 let Some(thread) = place(command) else {
                     return false;
@@ -413,13 +466,11 @@ impl Shared {
         {
             let mut store = lock(&self.store);
             store.details.retain(|id, _| open.contains(id));
-            store.snapshot = snapshot;
+            store.load(snapshot);
         }
         for thread in open {
-            let command = ThreadCall::Open { thread }.into();
-            match self.call(&command).await {
-                Ok(reply) => drop(self.take(&command, &reply)),
-                Err(Error::Refused(_)) => {}
+            match self.ask(&ThreadCall::Open { thread }.into()).await {
+                Ok(_) | Err(Error::Refused(_)) => {}
                 Err(e) => return Err(e),
             }
         }
@@ -492,6 +543,13 @@ impl Shared {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_answer_of_a_service_counts_as_heard() {
+        let of = |e: Error| nobody_heard::<()>(&Err(e));
+        assert!(!nobody_heard(&Ok(())) && of(Error::Offline(String::new())));
+        assert!(!of(Error::Unpaired) && !of(Error::Unsure("500".into())) && !of(Error::Refused("no".into())));
+    }
 
     #[test]
     fn a_token_only_travels_in_the_clear_to_this_machine() {

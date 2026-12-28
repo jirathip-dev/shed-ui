@@ -1,19 +1,34 @@
+use std::sync::Arc;
+
 use gpui::{App, Context};
 use shed_ui_client::Link;
+use shed_ui_core::keys;
 
 use super::attach::Attached;
 use super::drafts::{Draft, Sent as _, is_empty, project_of};
-use super::recall::Stashed;
-use super::{Begun, Composer, ID, Own};
+use super::{Begun, Composer, ID};
 use crate::base::apart::main_window;
 use crate::base::here::{Here, fresh};
+use crate::base::paper::{self, Kept, Paper, SENT, SIDE};
 use crate::base::part::Asks;
-use crate::base::prefs::{Prefs, Saved};
-use crate::base::returned::{Back, Returned, give_back, hand_over, waiting};
+use crate::base::prefs::Prefs;
+use crate::base::returned::{Back, Returned, give_back};
+use crate::base::stash::{Stashed, put_aside};
 
 const GONE: &str = "A message that can no longer be sent there is put aside. ⌘S brings it back.";
 const REFUSED: &str = "The message that did not go out is put aside. ⌘S brings it back.";
+const TAKEN: &str = "The message you took back is in the stash. ⌘S brings it back.";
+const LEFT: &str = "A message had not gone out when the app was closed";
+const KEY: &str = "It holds a key, so it is not kept after quitting.";
 const SWAPPED: &str = "What you had typed is put aside. ⌘S brings it back.";
+
+const fn said(taken: bool) -> &'static str {
+    if taken { TAKEN } else { REFUSED }
+}
+
+fn is_draft(key: &str) -> bool {
+    !key.starts_with(SIDE) && !key.starts_with(SENT)
+}
 
 fn is_gone(here: &Here, key: &str) -> bool {
     if let Some(project) = project_of(key) {
@@ -28,13 +43,95 @@ fn attached(files: Vec<(String, String)>) -> Vec<Attached> {
     files.into_iter().map(known).collect()
 }
 
-fn uploaded(files: Vec<Attached>) -> Vec<(String, String)> {
+pub(super) fn uploaded(files: Vec<Attached>) -> Vec<(String, String)> {
     files.into_iter().filter_map(|a| Some((a.name, a.upload?))).collect()
+}
+
+fn kept(key: &str, (text, files): &Draft<Attached>) -> Kept {
+    let lost = files.iter().filter_map(Attached::owed);
+    let files = files.iter().filter_map(|a| Some((a.name.clone(), a.upload.clone()?)));
+    Kept {
+        key: key.to_owned(),
+        text: text.clone(),
+        files: files.collect(),
+        lost: lost.collect(),
+        ..Kept::default()
+    }
+}
+
+fn draft(kept: Kept) -> Draft<Attached> {
+    let mut files = attached(kept.files);
+    let lost = kept.lost.into_iter();
+    files.extend(lost.map(|(name, path)| Attached::lost(fresh(), name, &path)));
+    (kept.text, files)
+}
+
+pub(super) fn open_desk(cx: &mut App) {
+    if cx.has_global::<Begun>() {
+        return;
+    }
+    let mut desk = Begun::default();
+    let all = paper::paper(cx).all().filter(|kept| is_draft(&kept.key));
+    for kept in all.cloned().collect::<Vec<_>>() {
+        desk.keep(&kept.key.clone(), draft(kept));
+    }
+    cx.set_global(desk);
+}
+
+pub(super) fn file_drafts(cx: &mut App) {
+    let (Some(desk), Some(paper)) = (cx.try_global::<Begun>(), cx.try_global::<Paper>()) else {
+        return;
+    };
+    let own = |key: &&String| is_draft(key) && !desk.has(key) && !desk.shows(key);
+    let gone = paper.all().map(|kept| &kept.key).filter(own).map(|key| Kept {
+        key: key.clone(),
+        ..Kept::default()
+    });
+    let all: Vec<Kept> = desk.drafts().map(|(key, draft)| kept(key, draft)).chain(gone).collect();
+    for kept in all {
+        let holds = !keys::within(&kept.text).is_empty();
+        paper::put(kept, holds, cx);
+    }
+}
+
+fn found_out(kept: Kept, arrived: Option<bool>, cx: &mut App) {
+    let once = kept.key.strip_prefix(SENT).unwrap_or_default().to_owned();
+    match arrived {
+        Some(true) => paper::answered(&once, cx),
+        Some(false) => {
+            let (why, there) = (Some(LEFT.to_owned()), paper::paper(cx).get(&kept.to).is_some());
+            if is_draft(&kept.to) {
+                came_back(&kept.to, (kept.text, attached(kept.files)), why, cx);
+            } else if there {
+                let back = Back {
+                    text: kept.text,
+                    files: kept.files,
+                    why,
+                    ..Back::default()
+                };
+                give_back(back, cx);
+            } else {
+                let key = kept.to;
+                paper::put(
+                    Kept {
+                        key,
+                        to: String::new(),
+                        ..kept
+                    },
+                    false,
+                    cx,
+                );
+            }
+            paper::answered(&once, cx);
+        }
+        None => paper::paper(cx).doubt_again(kept),
+    }
 }
 
 pub(super) fn came_back(key: &str, draft: Draft<Attached>, why: Option<String>, cx: &mut App) {
     if main_window(cx).is_some() || draft.1.iter().any(Attached::waits) {
         cx.default_global::<Begun>().refused(key, draft, why);
+        file_drafts(cx);
         return;
     }
     let back = Back {
@@ -42,6 +139,7 @@ pub(super) fn came_back(key: &str, draft: Draft<Attached>, why: Option<String>, 
         text: draft.0,
         files: uploaded(draft.1),
         why,
+        ..Back::default()
     };
     give_back(back, cx);
 }
@@ -53,14 +151,35 @@ impl Composer {
 
     pub(super) fn own_now(&mut self, cx: &App) {
         let prefs = &self.here.read(cx).prefs;
-        self.own = prefs.newest(cx.try_global::<Saved>().map(|saved| &saved.prefs)).own(ID);
+        self.own = prefs.newest(Prefs::current(cx)).own(ID);
     }
 
-    pub(super) fn change_stash<T>(&mut self, change: impl FnOnce(&mut Vec<Stashed>) -> T, cx: &mut Context<Self>) -> T {
-        self.own_now(cx);
-        let out = change(&mut self.own.stash);
-        self.remember(ID, &self.own, cx);
-        out
+    pub(super) fn say_aside(&self, said: &str, holds_key: bool, cx: &mut Context<Self>) {
+        let text = if holds_key {
+            format!("{said} {KEY}")
+        } else {
+            said.to_owned()
+        };
+        self.notice(text, holds_key, cx);
+    }
+
+    pub(super) fn clear_doubts(&self, cx: &mut Context<Self>) {
+        let here = self.here.read(cx);
+        let doubts = cx.try_global::<Paper>().is_some_and(Paper::has_doubts);
+        let session = here.session.clone().filter(|_| here.link == Link::Online);
+        let Some(session) = session.filter(|_| doubts && self.cleans(cx)) else {
+            return;
+        };
+        for kept in paper::paper(cx).doubts() {
+            let session = Arc::clone(&session);
+            let once = kept.key.strip_prefix(SENT).unwrap_or_default().to_owned();
+            let asked = cx.background_executor().spawn(async move { session.arrived(&once) });
+            cx.spawn(async move |_, cx| {
+                let arrived = asked.await;
+                cx.update(|cx| found_out(kept, arrived.ok(), cx));
+            })
+            .detach();
+        }
     }
 
     pub(super) fn hear_desk(&mut self, cx: &mut Context<Self>) {
@@ -77,8 +196,8 @@ impl Composer {
         if !quiet && self.cleans(cx) {
             let desk = cx.default_global::<Begun>();
             lost.extend(desk.unsaid());
-            for draft in desk.aside() {
-                self.put_aside(draft, REFUSED, cx);
+            for (draft, taken) in desk.aside() {
+                self.put_aside(draft, said(taken), cx);
             }
         }
         for why in lost {
@@ -86,7 +205,26 @@ impl Composer {
         }
         self.put_moved(cx);
         self.sweep(cx);
+        self.write_down(cx);
+        file_drafts(cx);
         cx.notify();
+    }
+
+    pub(super) fn write_down(&mut self, cx: &mut Context<Self>) {
+        if let Some(key) = self.held.clone() {
+            let text = self.field.read(cx).text().to_owned();
+            let holds = self.holds_key(&text);
+            paper::put(kept(&key, &(text, self.attached.clone())), holds, cx);
+        }
+    }
+
+    pub(super) fn hear_paper(&mut self, cx: &mut Context<Self>) {
+        if self.cleans(cx)
+            && cx.try_global::<Paper>().is_some_and(Paper::has_news)
+            && let Some(why) = paper::paper(cx).tell()
+        {
+            self.notice(why, true, cx);
+        }
     }
 
     fn take_in(&mut self, cx: &mut Context<Self>) {
@@ -97,7 +235,7 @@ impl Composer {
                 self.notice(why, true, cx);
             }
             let empty = self.field.read(cx).text().trim().is_empty() && self.attached.is_empty();
-            let ready = !self.attached.iter().any(Attached::waits);
+            let ready = self.attached.iter().all(Attached::is_there);
             if empty || taken && ready {
                 let now = self.lay_down(cx);
                 self.put_aside(now, SWAPPED, cx);
@@ -105,7 +243,7 @@ impl Composer {
                 self.attached = files;
                 self.field.update(cx, |c, cx| c.set(text, cx));
             } else {
-                self.put_aside(back.draft, REFUSED, cx);
+                self.put_aside(back.draft, said(taken), cx);
             }
         }
     }
@@ -125,31 +263,21 @@ impl Composer {
     }
 
     fn lay_aside(&mut self, back: Back, cx: &mut Context<Self>) {
+        let taken = back.why.is_none();
         if let Some(why) = back.why {
             self.notice(why, true, cx);
         }
-        self.put_aside((back.text, attached(back.files)), REFUSED, cx);
+        if back.aside {
+            self.notice(said(taken), false, cx);
+        }
+        self.put_aside((back.text, attached(back.files)), said(taken), cx);
     }
 
     pub(super) fn collect(&mut self, cx: &mut Context<Self>) {
-        if !self.cleans(cx) {
-            return;
+        if self.cleans(cx) {
+            self.hear_returned(cx);
+            self.hear_desk(cx);
         }
-        if !waiting(&Prefs::current(cx)).is_empty() {
-            let put = |own: &mut Own, back: &Back| {
-                let (text, files) = (back.text.clone(), back.files.clone());
-                own.stash.insert(0, Stashed { text, files });
-            };
-            let mut all = Vec::new();
-            self.set_prefs(|prefs| all = hand_over(prefs, ID, put), cx);
-            self.own_now(cx);
-            for why in all.into_iter().filter_map(|back| back.why) {
-                self.notice(why, true, cx);
-            }
-            self.notice(REFUSED, false, cx);
-        }
-        self.hear_returned(cx);
-        self.hear_desk(cx);
     }
 
     pub(super) fn sweep(&mut self, cx: &mut Context<Self>) {
@@ -162,6 +290,23 @@ impl Composer {
         for key in lost {
             let draft = cx.default_global::<Begun>().take(&key);
             self.put_aside(draft, GONE, cx);
+        }
+        self.sweep_sides(cx);
+    }
+
+    fn sweep_sides(&mut self, cx: &mut Context<Self>) {
+        let here = self.here.read(cx);
+        let away = |id: &str| here.snap.threads.iter().any(|t| t.id == id && t.archived);
+        let gone = |kept: &&Kept| {
+            let chat = kept.key.strip_prefix(SIDE);
+            let chat = chat.map(|id| project_of(id).unwrap_or(id));
+            chat.is_some_and(|id| away(id) || is_gone(here, id))
+        };
+        let Some(paper) = cx.try_global::<Paper>() else { return };
+        let lost: Vec<Kept> = paper.all().filter(gone).cloned().collect();
+        for Kept { key, text, .. } in lost {
+            self.put_aside((text, Vec::new()), GONE, cx);
+            paper::put(Kept { key, ..Kept::default() }, false, cx);
         }
     }
 
@@ -179,8 +324,11 @@ impl Composer {
             return;
         }
         let (text, files) = draft;
+        let lost = files.iter().filter_map(Attached::owed).collect();
         let files = uploaded(files);
-        self.change_stash(|stash| stash.insert(0, Stashed { text, files }), cx);
-        self.notice(said, false, cx);
+        let new = Stashed { text, files, lost };
+        let holds = new.holds_key();
+        put_aside(new, cx);
+        self.say_aside(said, holds, cx);
     }
 }

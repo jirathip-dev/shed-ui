@@ -2,7 +2,7 @@ use shed_ui_core::call::{Picked, StartThread};
 use shed_ui_core::store::Sections;
 use shed_ui_core::{
     Access, Approval, Before, Choice, Deed, Defaults, Doing, Hand, Limit, Linked, Moved, Pull, Pulls, Stand, Status,
-    Thread, ThreadCall, Tie,
+    Thread, ThreadCall, Tie, WorkedIn,
 };
 
 #[uniffi::remote(Enum)]
@@ -26,6 +26,7 @@ pub enum ThreadCall {
     Hurry {
         thread: String,
         index: u32,
+        key: Option<u64>,
     },
     Resume {
         thread: String,
@@ -33,6 +34,7 @@ pub enum ThreadCall {
     Unqueue {
         thread: String,
         index: u32,
+        key: Option<u64>,
     },
     Stop {
         thread: String,
@@ -171,6 +173,7 @@ pub struct Thread {
     pub working_since: Option<u64>,
     pub settled: bool,
     pub pinned: bool,
+    pub control: bool,
     pub unread: bool,
     pub error: Option<String>,
     pub session: Option<String>,
@@ -197,6 +200,7 @@ pub struct Thread {
     pub finished: Option<u64>,
     pub merged: Option<u64>,
     pub agents: Vec<Hand>,
+    pub repos: Vec<WorkedIn>,
 }
 
 #[uniffi::remote(Record)]

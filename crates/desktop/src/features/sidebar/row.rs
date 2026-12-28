@@ -1,13 +1,12 @@
 use gpui::prelude::*;
 use gpui::{AnyElement, App, Context, Div, FontWeight, Hsla, MouseButton, SharedString, div, px};
-use shed_ui_core::{Hand, Pulls, Status, Thread, fmt};
+use shed_ui_core::{Hand, ListKind, ListPart, Pulls, Status, Thread, fmt};
 use shed_ui_kit::{Icon, Side, Theme, alpha, breadth, icon, icon_button, popover};
 
 use super::Sidebar;
-use super::folders::FOLDER;
-use super::shelf::OPEN;
+use super::lines::place;
 use crate::base::apart::own_window;
-use crate::base::look::{agent_marks, marks_width, project_badge, pull_color, stand_look};
+use crate::base::look::{agent_marks, control_mark, marks_width, project_badge, pull_color, stand_look};
 use crate::base::part::Asks;
 use crate::base::text::now;
 
@@ -22,6 +21,10 @@ const LESS: usize = 3;
 
 pub(super) fn pulls_menu(thread: &Thread) -> String {
     format!("pulls-{}", thread.id)
+}
+
+pub(super) fn groups_menu(thread: &Thread) -> String {
+    format!("groups-{}", thread.id)
 }
 
 pub(super) fn row_menu(thread: &Thread) -> String {
@@ -192,29 +195,22 @@ impl Sidebar {
         State::of(thread, &Theme::of(cx)).draw(true).into_any_element()
     }
 
-    pub(super) fn project_name(&self, thread: &Thread, cx: &App) -> String {
-        let project = thread.project.as_deref().and_then(|id| self.here.read(cx).project(id));
-        project.map_or_else(|| fmt::folder_name(&thread.cwd).to_owned(), |p| p.name.clone())
-    }
-
-    fn row_title(thread: &Thread) -> Div {
+    fn row_title(thread: &Thread, cx: &App) -> Div {
         let weight = if thread.unread {
             FontWeight::SEMIBOLD
         } else {
             FontWeight::MEDIUM
         };
-        div().truncate().font_weight(weight).child(thread.title.clone())
+        let title = div().flex_1().min_w_0().font_weight(weight).child(thread.title.clone());
+        let mark = thread.control.then(|| control_mark("row", 14., cx).pt(px(2.5)));
+        div().flex().items_start().gap(px(5.)).children(mark).child(title)
     }
 
-    fn row_line(&self, thread: &Thread, name: Option<String>, cx: &Context<Self>) -> Div {
+    fn row_line(&self, thread: &Thread, name: Option<String>, kind: ListKind, cx: &Context<Self>) -> Div {
         let t = Theme::of(cx);
         let (state, rest) = (State::of(thread, &t), Rest::of(thread, cx));
-        let indent = if thread.group.is_some() && name.is_some() {
-            INDENT
-        } else {
-            0.
-        };
-        let badge = if name.is_some() { BADGE + 9. } else { 0. };
+        let indent = if kind == ListKind::Group { INDENT } else { 0. };
+        let badge = if kind == ListKind::Project { 0. } else { BADGE + 9. };
         let room = self.here.read(cx).prefs.sidebar - EDGES - badge - indent;
         let wide = name.as_ref().map_or(0., |n| breadth(n, SMALL, FontWeight::NORMAL, cx));
         let fits = fit(
@@ -242,7 +238,7 @@ impl Sidebar {
         let more = icon_button(
             format!("thread-more-{}", thread.id),
             Icon::More,
-            "Settle, snooze, fork and more",
+            "Settle, snooze, group and more",
             cx,
         )
         .size(px(22.));
@@ -261,11 +257,13 @@ impl Sidebar {
     }
 
     fn row_popover(&self, thread: &Thread, cx: &Context<Self>) -> Option<AnyElement> {
-        let (own, pulls) = (row_menu(thread), pulls_menu(thread));
+        let (own, pulls, groups) = (row_menu(thread), pulls_menu(thread), groups_menu(thread));
         let (id, body) = if self.menu(&own, cx) {
             (own, self.thread_menu(thread, cx))
         } else if self.menu(&pulls, cx) {
             (pulls, Self::pull_list(thread, cx))
+        } else if self.menu(&groups, cx) {
+            (groups, self.group_list(&self.chosen(thread), Some(own), cx))
         } else {
             return None;
         };
@@ -273,15 +271,19 @@ impl Sidebar {
         Some(popover(gpui::SharedString::from(id), Side::BelowLeft, body, close, cx))
     }
 
-    pub(super) fn row(&self, section: &'static str, thread: &Thread, cx: &Context<Self>) -> AnyElement {
+    pub(super) fn row(&self, part: &ListPart, thread: &Thread, cx: &Context<Self>) -> AnyElement {
         let t = Theme::of(cx);
         let (id, over) = (thread.id.clone(), thread.id.clone());
         let on = self.here.read(cx).thread_id() == Some(&thread.id);
         let picked = self.picked.contains(&thread.id);
         let menu_here = row_menu(thread);
-        let project = self.project_name(thread, cx);
-        let name = (section != FOLDER).then(|| project.clone());
-        let badge = name.is_some().then(|| project_badge(&project, BADGE, cx).mt(px(2.)));
+        let repos = thread.repositories(&self.here.read(cx).snap.projects);
+        let group = thread.group.as_deref().filter(|_| part.kind != ListKind::Group);
+        let project = place(group, &repos);
+        let same = part.kind == ListKind::Project && project == part.name;
+        let name = (!same && !project.is_empty()).then(|| project.clone());
+        let first = repos.first().map_or("", |r| r.name.as_str());
+        let badge = (part.kind != ListKind::Project).then(|| project_badge(first, BADGE, cx).mt(px(2.)));
         let base = div()
             .id(SharedString::from(format!("thread-{id}")))
             .group("thread")
@@ -318,13 +320,17 @@ impl Sidebar {
                     .flex_col()
                     .flex_1()
                     .min_w_0()
-                    .child(Self::row_title(thread))
-                    .child(self.row_line(thread, name, cx)),
+                    .child(Self::row_title(thread, cx))
+                    .child(self.row_line(thread, name, part.kind, cx)),
             )
             .child(Self::row_more(thread, cx))
-            .children(self.glance(thread, &project, cx))
+            .children(self.glance(thread, &repos, cx))
             .children(self.row_popover(thread, cx));
-        self.row_drag(base, section == OPEN, thread, cx).into_any_element()
+        let row = self.row_drag(base, part.kind, thread, cx);
+        let line = div().when(part.kind == ListKind::Group, |s| {
+            s.ml(px(13.)).pl(px(4.)).border_l_1().border_color(t.border)
+        });
+        line.child(row).into_any_element()
     }
 }
 

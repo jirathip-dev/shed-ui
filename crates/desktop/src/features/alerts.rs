@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
 use gpui::prelude::*;
-use gpui::{AnyElement, App, Context, Div, Entity, SystemNotification, Window};
+use gpui::{AnyElement, App, Context, Div, Entity, Stateful, SystemNotification, Window, div, px};
 use serde::{Deserialize, Serialize};
 use shed_ui_core::{Glyph, Status, Thread};
 use shed_ui_kit::{Kind, button, switch};
@@ -10,12 +10,14 @@ use crate::base::feature::{Feature, Page};
 use crate::base::here::{Here, News};
 use crate::base::look::{card, line};
 use crate::base::part::{Asks, Part, Slot, open};
+use crate::base::stops::NOTICES;
 
 const ID: &str = "alerts";
-const PLACE: &str = "app/notifications";
 
 pub(crate) const FEATURE: Feature = Feature {
-    pages: &[Page::new("Notifications", Glyph::Alert, PLACE, 3)],
+    pages: &[Page::new("Notices on this Mac", Glyph::Alert, NOTICES, 3)
+        .about("When a thread needs you, breaks or is done")
+        .words("notifications alert approval finished")],
     ..Feature::new(open::<Alerts>)
 };
 
@@ -31,6 +33,16 @@ impl Default for Own {
         Self {
             tell_done: true,
             tell_asks: true,
+        }
+    }
+}
+
+impl Own {
+    fn tells(&self, now: Status) -> bool {
+        match now {
+            Status::Approval => self.tell_asks,
+            Status::Failed => self.tell_asks || self.tell_done,
+            _ => self.tell_done,
         }
     }
 }
@@ -54,11 +66,14 @@ impl Part for Alerts {
     }
 
     fn fills(slot: &Slot) -> bool {
-        matches!(slot, Slot::Page(place) if place == PLACE)
+        matches!(slot, Slot::Notices) || matches!(slot, Slot::Page(place) if place == NOTICES)
     }
 
-    fn slot(&mut self, _: &Slot, _: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
-        Some(self.notifications(cx).into_any_element())
+    fn slot(&mut self, slot: &Slot, _: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        Some(match slot {
+            Slot::Notices => self.switches(Some(test(cx)), cx).into_any_element(),
+            _ => self.page(cx).into_any_element(),
+        })
     }
 
     fn hear(&mut self, news: &News, _: &mut Window, cx: &mut Context<Self>) {
@@ -81,6 +96,10 @@ fn try_alert(cx: &App) {
     });
 }
 
+fn test(cx: &Context<Alerts>) -> Stateful<Div> {
+    button("tell-test", "Send one", Kind::Outline, cx).on_click(cx.listener(|_, _, _, cx| try_alert(cx)))
+}
+
 impl Alerts {
     fn announce(&self, before: &[Thread], cx: &App) {
         let was: HashMap<&str, &Thread> = before.iter().map(|x| (x.id.as_str(), x)).collect();
@@ -91,8 +110,7 @@ impl Alerts {
             let Some(text) = thread.news(was.status) else {
                 continue;
             };
-            let asks = thread.status == Status::Approval;
-            if (asks && self.own.tell_asks) || (!asks && self.own.tell_done) {
+            if self.own.tells(thread.status) {
                 cx.show_system_notification(SystemNotification {
                     tag: thread.id.clone().into(),
                     title: thread.title.clone().into(),
@@ -108,27 +126,52 @@ impl Alerts {
         self.remember(ID, &self.own, cx);
     }
 
-    fn notifications(&self, cx: &Context<Self>) -> Div {
+    fn switches(&self, test: Option<Stateful<Div>>, cx: &Context<Self>) -> Div {
         let (done, asks) = (self.own.tell_done, self.own.tell_asks);
-        let done_switch = switch("tell-done", "When a thread finishes", done, cx)
+        let done_switch = switch("tell-done", "Also when work is done", done, cx)
             .on_click(cx.listener(move |this, _, _, cx| this.set(|own| own.tell_done = !done, cx)));
-        let asks_switch = switch("tell-asks", "When a thread asks for approval", asks, cx)
+        let asks_switch = switch("tell-asks", "Notices on this Mac", asks, cx)
             .on_click(cx.listener(move |this, _, _, cx| this.set(|own| own.tell_asks = !asks, cx)));
-        let test =
-            button("tell-test", "Send one", Kind::Outline, cx).on_click(cx.listener(|_, _, _, cx| try_alert(cx)));
-        card(cx)
+        let asks = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(10.))
+            .children(test)
+            .child(asks_switch);
+        div()
             .child(line(
-                "When a thread finishes",
-                "Only while another app is in front.",
+                "Notices on this Mac",
+                "When a thread needs you or breaks",
+                asks,
+                cx,
+            ))
+            .child(line(
+                "Also when work is done",
+                "Both only while another app is in front",
                 done_switch,
                 cx,
             ))
-            .child(line(
-                "When a thread asks for approval",
-                "Only while another app is in front.",
-                asks_switch,
-                cx,
-            ))
-            .child(line("Test", "macOS asks for permission the first time.", test, cx).border_b_0())
+    }
+
+    fn page(&self, cx: &Context<Self>) -> Div {
+        let about = "See how a notice looks. macOS asks for permission the first time.";
+        card(cx)
+            .child(self.switches(None, cx))
+            .child(line("Test", about, test(cx), cx).border_b_0())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_breaks_is_told_with_either_switch() {
+        let own = |tell_asks, tell_done| Own { tell_done, tell_asks };
+        let told = |own: Own| [Status::Approval, Status::Failed, Status::Idle].map(|s| own.tells(s));
+        assert_eq!(told(own(true, false)), [true, true, false]);
+        assert_eq!(told(own(false, true)), [false, true, true]);
+        assert_eq!(told(own(false, false)), [false; 3]);
     }
 }

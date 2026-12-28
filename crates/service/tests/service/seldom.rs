@@ -78,9 +78,7 @@ fn a_message_that_is_still_on_its_way_cannot_reach_the_agent_that_comes_next() {
         until("the message", || (sent(&rig, B) == 1).then_some(()));
         exits(&rig, &id, 1);
         let new = until("the next agent", || {
-            let all = rig.shed.seen().into_iter();
-            let mut runs = all.filter(|(m, _)| *m == Method::Run).skip(1);
-            runs.next().map(|(_, p)| p["name"].clone())
+            rig.starts(&id).get(1).map(|start| start["name"].clone())
         });
         assert_ne!(new, json!(old));
         rig.shed.release(Method::Send, None);

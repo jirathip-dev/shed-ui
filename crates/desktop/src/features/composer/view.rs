@@ -210,7 +210,9 @@ impl Composer {
             .children(tools)
             .child(div().flex_none().pl(px(4.)).child(self.send_button(cx)));
         div()
-            .on_action(cx.listener(|this, _: &Save, window, cx| this.stash(window, cx)))
+            .on_action(cx.listener(|this, _: &Save, window, cx| {
+                this.stash(window, cx);
+            }))
             .relative()
             .flex()
             .flex_col()

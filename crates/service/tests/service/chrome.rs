@@ -1,5 +1,5 @@
 use crate::own::Agent;
-use crate::rig::{Rig, rig, rows, until};
+use crate::rig::{Rig, rig, rows, told_first, until};
 use serde_json::json;
 use shed_ui_core::{Command, GlassCall, Reply, Touch};
 
@@ -33,7 +33,7 @@ while (my $line = <$in>) {
 fn agent(rig: &Rig) -> Agent {
     let id = rig.start(&rig.project(false), false).id;
     rig.emit(&id, json!({"event": "turn", "prompt": "Look", "agent": []}));
-    Agent::of(rig, 0)
+    Agent::of(rig, &id)
 }
 
 #[test]
@@ -55,7 +55,7 @@ fn an_agent_browses_while_no_app_is_open() {
     assert_eq!(listed[1].about, "http://localhost:3000");
     let thread = listed[1].thread.clone().unwrap();
     rig.act("chrome.close", &[("thread", &thread)]).unwrap();
-    assert_eq!(rows(&rig.page("chrome")).len(), 1);
+    assert_eq!(rows(&told_first(&rig.page("chrome"))).len(), 1);
     assert!(rig.act("chrome.close", &[("thread", &thread)]).is_err());
 }
 

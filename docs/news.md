@@ -1,6 +1,6 @@
 # News for other apps
 
-An app you let in under Settings, Other apps, can follow what happens here instead of asking again and again. It speaks the [events extension](https://modelcontextprotocol.io/seps/3415-events-extension) of MCP at `/mcp`, with the same token as the tools. The extension is a proposal, so its error numbers may still change.
+An app you let in under Settings, Devices and other apps, can follow what happens here instead of asking again and again. It speaks the [events extension](https://modelcontextprotocol.io/seps/3415-events-extension) of MCP at `/mcp`, with the same token as the tools. The extension is a proposal, so its error numbers may still change.
 
 | Event | When |
 | --- | --- |
@@ -23,7 +23,7 @@ The latest 1,000 events are kept until the service stops. An app that was away l
 
 ## Web hooks
 
-- The address must be public and start with `https://`. Name other hosts, such as one in your tailnet, under Settings, Other apps, "Allow a host…". Redirects are not followed.
+- The address must be public and start with `https://`. Name other hosts, such as one in your tailnet, under Settings, Devices and other apps, "Allow a host…". Redirects are not followed.
 - The address is asked first with a `verification` message and must send its `challenge` back.
 - Every call is signed as [Standard Webhooks](https://www.standardwebhooks.com) writes it, with the secret the app gave.
 - Calls come one after another. A failed one is tried again after 1, 4, 16, 64 and 256 seconds and then given up. 410 and 413 give it up at once.

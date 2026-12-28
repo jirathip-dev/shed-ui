@@ -99,6 +99,7 @@ impl Hub {
             (r.unready, r.unmade) = (false, false);
             r.pulls.clear();
             r.trees.clear();
+            r.ground.clear();
             let t = &mut r.thread;
             t.session = None;
             (t.project, t.cwd) = (project.map(str::to_owned), at.display().to_string());

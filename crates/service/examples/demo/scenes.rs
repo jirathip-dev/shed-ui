@@ -7,8 +7,10 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 use shed_client::fake::Shared;
 use shed_ui_core::call::StartThread;
-use shed_ui_core::{Arg, Board, GitCall, PageCall, ProjectCall, Reply, Slab, Status, Thread, ThreadCall, Tone};
-use shed_ui_service::{Hub, now};
+use shed_ui_core::{
+    Arg, Board, GitCall, PageCall, ProjectCall, Reply, ShelfCall, Slab, Status, Thread, ThreadCall, Tone,
+};
+use shed_ui_service::{By, Hub, now};
 
 use crate::{call, end, repository, say};
 
@@ -47,8 +49,13 @@ fn acts<T>(change: impl FnOnce(&mut VecDeque<Act>) -> T) -> T {
 fn work(shed: &Shared, name: &str, steps: &[Work]) {
     for (i, Work(kind, command, secs)) in steps.iter().enumerate() {
         let step = |status: &str| {
+            let files: &[&str] = if *kind == "edit" && !command.is_empty() {
+                &[command]
+            } else {
+                &[]
+            };
             json!({"event": "tool_call", "id": format!("{}-{i}", call("w")), "title": command, "kind": kind,
-                "status": status, "raw_input": {"command": command}})
+                "status": status, "locations": files, "raw_input": {"command": command}})
         };
         say(shed, name, step("in_progress"), secs.unwrap_or_default() * 1_000);
         if secs.is_some() {
@@ -79,20 +86,33 @@ pub fn play(shed: &Shared, name: &str) -> bool {
     true
 }
 
-fn scenes() -> Vec<Scene> {
-    let scene = |project, title, agents, act, pulls| Scene {
+const fn scene(
+    project: &'static str,
+    title: &'static str,
+    agents: &'static [&'static str],
+    act: Act,
+    pulls: &'static [u32],
+) -> Scene {
+    Scene {
         project,
         title,
         agents,
         act,
         pulls,
-    };
+    }
+}
+
+fn at_work() -> Vec<Scene> {
     vec![
         scene(
             "meadow",
             "Dark mode for charts",
             &[CLAUDE, CODEX, CLAUDE],
-            Act::Work(&[Work("edit", "", Some(12)), Work("execute", "cargo test", None)]),
+            Act::Work(&[
+                Work("edit", "../orchard/src/main.rs", Some(0)),
+                Work("edit", "src/main.rs", Some(12)),
+                Work("execute", "cargo test", None),
+            ]),
             &[212, 208, 201],
         ),
         scene(
@@ -121,9 +141,20 @@ fn scenes() -> Vec<Scene> {
             "recipe-import-service",
             "Read recipes from photos and from handwritten notes",
             &[CODEX, CLAUDE, CODEX],
-            Act::Work(&[Work("edit", "", None)]),
+            Act::Work(&[
+                Work("edit", "../atlas/src/main.rs", Some(0)),
+                Work("edit", "../harbour/src/main.rs", Some(0)),
+                Work("edit", "src/main.rs", Some(0)),
+                Work("edit", "", None),
+            ]),
             &[401, 402],
         ),
+    ]
+}
+
+fn scenes() -> Vec<Scene> {
+    let mut all = at_work();
+    all.extend([
         scene(
             "lantern",
             "Retry failed uploads",
@@ -131,6 +162,7 @@ fn scenes() -> Vec<Scene> {
             Act::Work(&[Work("edit", "", None)]),
             &[],
         ),
+        scene("atlas", "Shorter build", &[CODEX], Act::End("Twice as fast"), &[]),
         scene("orchard", "Import old recipes", &[CLAUDE], Act::Fail, &[]),
         scene(
             "atlas",
@@ -139,7 +171,8 @@ fn scenes() -> Vec<Scene> {
             Act::Ask("Keep the old password reset link next to the new sign-in?"),
             &[301, 302, 303, 304, 305, 306],
         ),
-    ]
+    ]);
+    all
 }
 
 fn wait(hub: &Hub, id: &str, ready: impl Fn(&Thread) -> bool) -> Outcome<()> {
@@ -225,6 +258,29 @@ fn run(hub: &Arc<Hub>, project: &str, scene: &Scene) -> Outcome<String> {
     Ok(id)
 }
 
+fn sort(hub: &Arc<Hub>, ids: &[(&str, String)]) -> Outcome<()> {
+    let of = |title: &str| ids.iter().find(|(t, _)| *t == title).map(|(_, id)| id.clone());
+    let groups: [(&str, &[&str]); 2] = [
+        (
+            "Autumn launch",
+            &[
+                "New sign-in page",
+                "Album page",
+                "Read recipes from photos and from handwritten notes",
+            ],
+        ),
+        ("Tidy up", &["Sort by date", "Retry failed uploads"]),
+    ];
+    for (name, titles) in groups {
+        let threads = titles.iter().filter_map(|title| of(title)).collect();
+        let group = Some(name.to_owned());
+        hub.call(ShelfCall::Join { threads, group }, "local")?;
+    }
+    let thread = of("Shorter build").ok_or("no quiet thread")?;
+    hub.call(ThreadCall::Seen { thread }, "local")?;
+    Ok(())
+}
+
 fn review(hub: &Arc<Hub>, project: &str) -> Outcome<()> {
     acts(|a| a.push_back(Act::Work(&[Work("read", "", None)])));
     let args = [("project", project), ("number", "49"), ("text", "Review it")];
@@ -246,19 +302,33 @@ fn review(hub: &Arc<Hub>, project: &str) -> Outcome<()> {
     Ok(())
 }
 
+fn appoint(hub: &Arc<Hub>, control: &str) -> Outcome<()> {
+    let orders = "Watch the threads for me. Tell me only what I have to decide.";
+    for (act, key, value) in [
+        ("control.hear", "every", "60"),
+        ("control.rules", "rules", orders),
+        ("control.set", "thread", control),
+    ] {
+        let arg = Arg {
+            key: key.into(),
+            value: value.into(),
+        };
+        let (act, args) = (act.into(), vec![arg]);
+        hub.call(PageCall::Act { act, args }, "local")?;
+    }
+    Ok(())
+}
+
 fn write(hub: &Arc<Hub>, ids: &[(&str, String)]) -> Outcome<()> {
     let of = |title: &str| ids.iter().find(|(t, _)| *t == title).map(|(_, id)| id.clone());
     let control = started(hub, None, "Control", CLAUDE, Act::End("One thing went wrong"))?;
     wait(hub, &control, |t| t.finished.is_some())?;
-    let (thread, pinned) = (control.clone(), true);
-    hub.call(ThreadCall::Pin { thread, pinned }, "local")?;
     hub.call(
         ThreadCall::Seen {
             thread: control.clone(),
         },
         "local",
     )?;
-    let writer = hub.writer_of(&control)?;
     let mut said: Vec<Value> = vec![
         json!({"entry": {"went": "done", "project": "orchard", "title": "Version 1.4",
         "word": "Released", "line": "in every shop", "link": "https://example.com/orchard"}}),
@@ -273,8 +343,9 @@ fn write(hub: &Arc<Hub>, ids: &[(&str, String)]) -> Outcome<()> {
     }
     said.push(json!({"headline": "One thing went wrong"}));
     for given in said {
-        hub.write_home(&writer, &given, |thread| Ok(thread.to_owned()))?;
+        hub.write_home(By::Thread(&control), &given)?;
     }
+    appoint(hub, &control)?;
     let album = of("Album page").ok_or("no thread for the card")?;
     let card = Board {
         title: "Album launch".into(),
@@ -288,7 +359,7 @@ fn write(hub: &Arc<Hub>, ids: &[(&str, String)]) -> Outcome<()> {
         }],
         ..Board::default()
     };
-    hub.save_board(card, &hub.writer_of(&album)?)?;
+    hub.save_board(card, By::Thread(&album))?;
     let search = of("Faster search").ok_or("no thread to settle")?;
     hub.call(ThreadCall::Seen { thread: search.clone() }, "local")?;
     let (thread, settled) = (search, true);
@@ -296,7 +367,7 @@ fn write(hub: &Arc<Hub>, ids: &[(&str, String)]) -> Outcome<()> {
     Ok(())
 }
 
-/// Fill the demo with threads in every state, their pull requests, a headline and a card.
+/// Fill the demo with threads in every state, two groups, their pull requests, a headline and a card.
 pub fn fill(hub: &Arc<Hub>, dir: &Path) -> Outcome<()> {
     let mut projects: Vec<(&str, String)> = Vec::new();
     for name in [
@@ -330,6 +401,7 @@ pub fn fill(hub: &Arc<Hub>, dir: &Path) -> Outcome<()> {
     }
     hub.look_at_linked();
     write(hub, &ids)?;
+    sort(hub, &ids)?;
     let tests = ids.iter().find(|(title, _)| *title == "Dark mode for charts");
     let (_, tests) = tests.ok_or("no thread that tests")?;
     hub.mind_deeds(now() + LATER);

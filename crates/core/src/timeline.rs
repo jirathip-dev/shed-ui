@@ -171,7 +171,7 @@ fn work(items: &[Item], open: &BTreeSet<u64>, live: bool, out: &mut Vec<Row>) {
         let tools = std::mem::take(group);
         let running = live && tools.iter().any(|t| !ended(t));
         let label = match tools.as_slice() {
-            [one] => one.title.clone(),
+            [one] if !one.title.trim().is_empty() => one.title.clone(),
             many => summary(many),
         };
         out.push(Row::Tools {
@@ -371,6 +371,16 @@ mod tests {
         ];
         assert_eq!(rows(&items, &BTreeSet::new(), Noise::All).len(), 2);
         assert_eq!(rows(&[], &BTreeSet::new(), Noise::All), []);
+    }
+
+    #[test]
+    fn a_step_without_a_title_still_says_what_it_does() {
+        let mut step = tool("read", "in_progress");
+        if let Body::Tool(tool) = &mut step {
+            tool.title = " ".into();
+        }
+        let rows = rows(&[item(1, user("a")), item(2, step)], &BTreeSet::new(), Noise::default());
+        assert!(matches!(&rows[1], Row::Tools { label, .. } if label == "Read 1 file"));
     }
 
     #[test]

@@ -123,7 +123,7 @@ fn an_agent_asks_to_move_and_a_message_keeps_it_here() {
         &id,
         json!({"event": "turn", "prompt": "Fix the login page", "agent": []}),
     );
-    let agent = Agent::of(&here, 0);
+    let agent = Agent::of(&here, &id);
     let ask = || {
         let (fine, said) = agent.call("thread_move", &json!({"next": "Run the slow tests"}));
         assert!(fine, "{said}");
@@ -149,6 +149,7 @@ fn an_agent_asks_to_move_and_a_message_keeps_it_here() {
     here.call(ThreadCall::Unqueue {
         thread: id.clone(),
         index: 0,
+        key: None,
     });
     ask();
     here.emit(
@@ -204,7 +205,7 @@ fn a_thread_from_a_careful_link_keeps_to_itself() {
     let new = go(&here, &far, &id).unwrap();
     assert_eq!(done(&there, &new).access, Access::Ask);
     there.call(say(&new, "Go on"));
-    let agent = Agent::of(&there, 1);
+    let agent = Agent::of(&there, &new);
     for (tool, given) in [
         ("thread_send", json!({"thread": own, "text": "Hello"})),
         ("thread_change", json!({"thread": own, "title": "Mine"})),

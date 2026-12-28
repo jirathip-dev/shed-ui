@@ -242,8 +242,8 @@ fn an_agent_reads_and_edits_a_pull_request_and_merges_only_what_it_read() {
     let rig = rig();
     let project = on_github(&rig);
     github(&rig, &json!({}));
-    rig.start(&project, false);
-    let agent = Agent::of(&rig, 0);
+    let id = rig.start(&project, false).id;
+    let agent = Agent::of(&rig, &id);
     let (good, why) = agent.call("pull_read", &json!({}));
     assert!(!good && why.contains("Say which"), "{why}");
     let (good, read) = agent.call("pull_read", &json!({"pull": "https://github.com/o/r/pull/7"}));

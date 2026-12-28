@@ -74,6 +74,34 @@ fn threads_share_a_group_and_what_starts_from_them_joins_it() {
 }
 
 #[test]
+fn a_whole_group_goes_above_another_and_changes_nothing_else() {
+    let rig = rig();
+    let ids = ready(&rig);
+    let [a, b, c] = &ids[..] else { panic!() };
+    join(&rig, &[a], Some("Login"));
+    join(&rig, &[b, c], Some("Sign in"));
+    let arrange = |group: &str, above: Option<&str>| {
+        rig.call(ShelfCall::Arrange {
+            group: group.into(),
+            above: above.map(str::to_owned),
+        });
+        open(&rig)
+    };
+    let place = |of: &[String], id: &String| of.iter().position(|x| x == id);
+    let up = arrange("Sign in", Some("Login"));
+    assert_eq!((place(&up, a), up.len()), (Some(2), 3));
+    let down = arrange("Sign in", None);
+    assert_eq!(place(&down, a), Some(0));
+    assert_eq!(place(&down, b) < place(&down, c), place(&up, b) < place(&up, c));
+    assert_eq!(now(&rig, b).group.as_deref(), Some("Sign in"));
+    let blank = ShelfCall::Arrange {
+        group: " ".into(),
+        above: None,
+    };
+    assert!(rig.session.call(blank).is_err());
+}
+
+#[test]
 fn a_thread_stays_where_it_is_put_until_its_agent_finishes_again() {
     let rig = rig();
     let ids = ready(&rig);
@@ -105,9 +133,16 @@ fn a_thread_stays_where_it_is_put_until_its_agent_finishes_again() {
         thread: ids[0].clone(),
         settled: true,
     });
-    put(&ids[0], true, None);
-    let thread = now(&rig, &ids[0]);
-    assert!(thread.pinned && !thread.settled);
+    rig.call(ThreadCall::Snooze {
+        thread: ids[1].clone(),
+        until: Some(u64::MAX),
+    });
+    for id in &ids[..2] {
+        put(id, true, None);
+    }
+    let [settled, snoozed] = [0, 1].map(|n| now(&rig, &ids[n]));
+    assert!(settled.pinned && settled.settled);
+    assert!(snoozed.pinned && snoozed.snoozed.is_some());
 }
 
 #[test]

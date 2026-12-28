@@ -167,7 +167,7 @@ impl Hub {
         let Some(program) = self.browser() else {
             return fail(
                 "No app with a browser is open, and this computer has no browser for agents. Ask the person to open \
-                 shed-ui on the Mac, or to get a browser under Settings, Agents' browser",
+                 shed-ui on the Mac, or to get a browser under Settings, More, Browser",
             );
         };
         if !opens {

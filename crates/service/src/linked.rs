@@ -4,6 +4,7 @@ use shed_ui_core::linked::same_item;
 use shed_ui_core::{Linked, Reply, Thread, Tie};
 use shed_ui_forge::{number_in, text};
 
+use crate::db::Record;
 use crate::hub::Hub;
 use crate::{Error, fail, now};
 
@@ -26,6 +27,37 @@ fn site(link: &str) -> Result<Linked, Error> {
         title: short.trim_end_matches('/').to_owned(),
         ..Linked::default()
     })
+}
+
+impl Record {
+    /// Note when its pull requests were merged, as far as they were seen open before.
+    pub fn mark_merged(&mut self, was: &Thread, now: u64) {
+        let thread = &mut self.thread;
+        let of = |t: &Thread| (t.pull_request.clone(), t.pull_state.clone());
+        if of(thread) == of(was) && thread.linked == was.linked {
+            return;
+        }
+        let open = |link: &str| {
+            was.pulls()
+                .iter()
+                .any(|p| same_item(&p.link, link) && p.state.as_deref() == Some("open"))
+        };
+        let known = |link: &str| {
+            was.pulls()
+                .iter()
+                .find(|p| same_item(&p.link, link))
+                .and_then(|p| p.merged)
+        };
+        let since = |link: &str, state: Option<&str>| {
+            let merged = state == Some("merged");
+            merged.then(|| known(link).or(open(link).then_some(now))).flatten()
+        };
+        let own = thread.pull_request.as_deref();
+        thread.merged = own.and_then(|link| since(link, thread.pull_state.as_deref()));
+        for linked in thread.linked.iter_mut().filter(|l| l.kind == Tie::Pull) {
+            linked.merged = since(&linked.link, linked.state.as_deref());
+        }
+    }
 }
 
 impl Hub {

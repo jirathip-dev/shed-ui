@@ -3,8 +3,9 @@ use serde_json::json;
 use shed_client::proto::Method;
 use shed_ui_core::call::StartThread;
 use shed_ui_core::store::Sections;
-use shed_ui_core::{Access, GitCall, Reply, Status, ThreadCall};
+use shed_ui_core::{Access, Event, GitCall, Reply, Status, ThreadCall};
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 #[test]
 fn a_thread_runs_streams_and_ends_unread() {
@@ -63,6 +64,7 @@ fn a_prompt_sent_during_a_turn_waits_and_goes_out_after_it() {
     rig.call(ThreadCall::Unqueue {
         thread: id.clone(),
         index: 1,
+        key: None,
     });
     until("the queue", || (rig.detail(&id).queued == ["second"]).then_some(()));
     assert_eq!(rig.prompts().len(), 1);
@@ -381,4 +383,29 @@ fn a_thread_that_could_not_be_deleted_keeps_what_its_turns_changed() {
     std::fs::write(&file, "one\n").unwrap();
     rig.call(delete());
     assert_eq!(copies().trim(), "0");
+}
+
+#[test]
+fn a_thread_is_there_when_it_was_opened_while_everything_is_loaded_again() {
+    let rig = rig();
+    let id = rig.start(&rig.project(false), false).id;
+    let over = AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            while !over.load(Ordering::Relaxed) {
+                rig.hub.emit(Event::Resync);
+                std::thread::yield_now();
+            }
+        });
+        for _ in 0..60 {
+            rig.session.close(&id);
+            let opened = rig.session.call(ThreadCall::Open { thread: id.clone() });
+            let there = rig.session.store().details.contains_key(&id);
+            if opened.is_err() || !there {
+                over.store(true, Ordering::Relaxed);
+            }
+            assert!(there, "{opened:?}");
+        }
+        over.store(true, Ordering::Relaxed);
+    });
 }

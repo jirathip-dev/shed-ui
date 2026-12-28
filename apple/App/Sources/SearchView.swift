@@ -15,7 +15,7 @@ struct SearchView: View {
     private var hits: [Hit] { model.query.isEmpty ? [] : model.hits }
 
     private var places: [Stop] {
-        stops(settings: false).filter { model.query.isEmpty || $0.name.localizedCaseInsensitiveContains(model.query) }
+        model.query.isEmpty ? stops(settings: false) : findStops(query: model.query)
     }
 
     var body: some View {
@@ -25,7 +25,7 @@ struct SearchView: View {
                 if !found.isEmpty {
                     Section("Threads") {
                         ForEach(found, id: \.id) { thread in
-                            row(.thread(thread.id)) { ThreadRow(thread: thread, project: model.project(of: thread)) }
+                            row(.thread(thread.id)) { ThreadRow(thread: thread, repos: model.repos(of: thread)) }
                         }
                     }
                 }
@@ -45,7 +45,7 @@ struct SearchView: View {
                 if !places.isEmpty {
                     Section("Go to") {
                         ForEach(places, id: \.place) { stop in
-                            row(.page(stop.place)) { Label(stop.name, systemImage: stop.glyph.symbol ?? "circle") }
+                            row(.page(stop.place)) { StopRow(stop: stop, found: !model.query.isEmpty) }
                         }
                     }
                 }
@@ -57,7 +57,7 @@ struct SearchView: View {
             }
             .task(id: model.query) { await model.seek() }
             .searchable(
-                text: $model.query, isPresented: $typing, placement: .navigationBarDrawer(displayMode: .always), prompt: "Threads and messages"
+                text: $model.query, isPresented: $typing, placement: .navigationBarDrawer(displayMode: .always), prompt: "Threads, messages and settings"
             )
             .navigationTitle("Search")
             .navigationBarTitleDisplayMode(.inline)
@@ -71,5 +71,21 @@ struct SearchView: View {
         Button { open(spot) } label: { label().frame(maxWidth: .infinity, alignment: .leading).contentShape(.rect) }
             .foregroundStyle(Tone.fg)
             .listRowBackground(Tone.card)
+    }
+}
+
+struct StopRow: View {
+    let stop: Stop
+    var found = false
+
+    var body: some View {
+        Label {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(stop.name)
+                if found, !stop.group.isEmpty { Text(stop.group).font(.caption).foregroundStyle(Tone.muted) }
+            }
+        } icon: {
+            Image(systemName: stop.glyph.symbol ?? "circle")
+        }
     }
 }

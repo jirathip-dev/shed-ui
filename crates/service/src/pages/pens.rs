@@ -105,7 +105,7 @@ impl Hub {
             about: "Titles, commit messages, corrections of dictation and suggestions, with a model behind your own \
                     API key. Review guides still need an agent."
                 .into(),
-            back: Some("source".into()),
+            back: Some("writer".into()),
             actions,
             blocks,
             ..Page::default()

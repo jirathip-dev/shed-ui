@@ -1,13 +1,14 @@
 use gpui::prelude::*;
 use gpui::{ClickEvent, ClipboardItem, Context, Div, SharedString, Stateful, div, px};
-use shed_ui_core::{Command, ProjectCall, Pull, Reply, ShelfCall, Thread, ThreadCall};
+use shed_ui_core::{Action, Command, ProjectCall, Pull, Reply, Thread, ThreadCall};
 use shed_ui_kit::{Icon, Theme, icon, item, menu, menu_label, rule};
 
 use super::Sidebar;
-use super::dialogs::{Delete, Group};
+use super::dialogs::Delete;
+use super::lines::{leaving, placeable};
 use super::nap::Nap;
 use super::relocate::Relocate;
-use super::row::pulls_menu;
+use super::row::{groups_menu, pulls_menu};
 use crate::base::apart::own_window;
 use crate::base::here::{View, Wish};
 use crate::base::look::pull_color;
@@ -30,7 +31,7 @@ impl Sidebar {
             }
         } else if keys.shift {
             let here = self.here.read(cx);
-            let all = self.in_order(cx);
+            let all: Vec<&Thread> = self.in_sight().collect();
             let place = |id: Option<&str>| all.iter().position(|x| Some(x.id.as_str()) == id);
             if let (Some(a), Some(b)) = (place(here.thread_id()), place(Some(id))) {
                 let range = all.get(a.min(b)..=a.max(b)).unwrap_or_default();
@@ -43,13 +44,11 @@ impl Sidebar {
         cx.notify();
     }
 
-    pub(super) fn chosen(&self, thread: &Thread, cx: &Context<Self>) -> Vec<Thread> {
+    pub(super) fn chosen(&self, thread: &Thread) -> Vec<Thread> {
         if !self.picked.contains(&thread.id) {
             return vec![thread.clone()];
         }
-        let s = &self.here.read(cx).sections;
-        let all = s.open.iter().chain(&s.working).chain(&s.settled).chain(&s.snoozed);
-        all.filter(|t| self.picked.contains(&t.id)).cloned().collect()
+        self.listed().filter(|t| self.picked.contains(&t.id)).cloned().collect()
     }
 
     pub(super) fn mover(
@@ -71,6 +70,9 @@ impl Sidebar {
     }
 
     fn snooze_items(threads: &[Thread], cx: &Context<Self>) -> Vec<Stateful<Div>> {
+        if threads.is_empty() {
+            return Vec::new();
+        }
         if threads.iter().all(|t| t.snoozed.is_some()) {
             let wake = |thread| ThreadCall::Snooze { thread, until: None };
             return vec![Self::mover("wake", Icon::Moon, "Wake now", "", threads, wake, cx)];
@@ -115,30 +117,14 @@ impl Sidebar {
         ))
     }
 
-    fn group_items(threads: &[Thread], cx: &Context<Self>) -> Vec<Stateful<Div>> {
-        let grouped = threads.iter().any(|t| t.group.is_some());
-        let name = if grouped { "Move to group…" } else { "Add to group…" };
-        let ids: Vec<String> = threads.iter().map(|t| t.id.clone()).collect();
-        let all = ids.clone();
-        let join =
-            item("group", Some(Icon::Folder), name, false, cx).on_click(cx.listener(move |this, _, window, cx| {
+    fn group_item(thread: &Thread, cx: &Context<Self>) -> Stateful<Div> {
+        let to = groups_menu(thread);
+        let put = item("group", Some(Icon::Folder), "Put in a group", false, cx);
+        put.child(icon(Icon::Right, 11., Theme::of(cx).faint))
+            .on_click(cx.listener(move |this, _, _, cx| {
                 cx.stop_propagation();
-                this.no_menu(cx);
-                this.picked.clear();
-                Group::cover(&this.here, all.clone(), window, cx);
-            }));
-        let leave = item("ungroup", Some(Icon::Close), "Remove from group", false, cx);
-        let leave = leave.on_click(cx.listener(move |this, _, window, cx| {
-            cx.stop_propagation();
-            this.no_menu(cx);
-            let (threads, group) = (ids.clone(), None);
-            this.tell(ShelfCall::Join { threads, group }, window, cx);
-        }));
-        let mut out = vec![join];
-        if grouped {
-            out.push(leave);
-        }
-        out
+                this.toggle_menu(to.clone(), cx);
+            }))
     }
 
     fn home_items(thread: &Thread, cx: &Context<Self>) -> Vec<Stateful<Div>> {
@@ -305,9 +291,28 @@ impl Sidebar {
         ]
     }
 
+    pub(super) fn control_acts(&self, thread: &Thread, cx: &gpui::App) -> Vec<Action> {
+        let session = self.here.read(cx).session.as_ref();
+        session.map_or_default(|session| session.store().control_menu(&thread.id))
+    }
+
+    fn control_items(&self, thread: &Thread, cx: &Context<Self>) -> Vec<Stateful<Div>> {
+        let all = self.control_acts(thread, cx).into_iter().enumerate();
+        let items = all.map(|(i, action)| {
+            let id = SharedString::from(format!("control-act-{i}"));
+            item(id, Some(Icon::Binoculars), action.name.clone(), false, cx).on_click(cx.listener(
+                move |this, _, window, cx| {
+                    cx.stop_propagation();
+                    this.act(&action, window, cx);
+                },
+            ))
+        });
+        items.collect()
+    }
+
     pub(super) fn thread_menu(&self, thread: &Thread, cx: &Context<Self>) -> Div {
-        let threads = self.chosen(thread, cx);
-        let one = threads.len() == 1;
+        let threads = self.chosen(thread);
+        let (one, away) = (threads.len() == 1, leaving(&threads));
         let (pinned, settled) = (!thread.pinned, !thread.settled);
         let pin = move |thread| ThreadCall::Pin { thread, pinned };
         let settle = move |thread| ThreadCall::Settle { thread, settled };
@@ -326,15 +331,17 @@ impl Sidebar {
         });
         menu(230., cx)
             .child(Self::mover("pin", Icon::Pin, pin_name, pin_said, &threads, pin, cx))
-            .child(Self::mover(
-                "settle",
-                Icon::Check,
-                settle_name,
-                settle_said,
-                &threads,
-                settle,
-                cx,
-            ))
+            .when(!away.is_empty(), |s| {
+                s.child(Self::mover(
+                    "settle",
+                    Icon::Check,
+                    settle_name,
+                    settle_said,
+                    &away,
+                    settle,
+                    cx,
+                ))
+            })
             .when(one, |s| {
                 s.children(Self::handy_items(thread, cx))
                     .children(Self::pull_items(thread, cx))
@@ -342,7 +349,7 @@ impl Sidebar {
             .when(threads.iter().any(|t| !t.unread && !t.settled), |s| {
                 s.child(Self::unread(&threads, cx))
             })
-            .children(Self::snooze_items(&threads, cx))
+            .children(Self::snooze_items(&away, cx))
             .child(Self::mover(
                 "archive",
                 Icon::Archive,
@@ -352,9 +359,12 @@ impl Sidebar {
                 archive,
                 cx,
             ))
-            .children(Self::group_items(&threads, cx))
+            .when(!placeable(&threads).is_empty(), |s| {
+                s.child(Self::group_item(thread, cx))
+            })
             .when(one, |s| {
-                s.children(Self::home_items(thread, cx))
+                s.children(self.control_items(thread, cx))
+                    .children(Self::home_items(thread, cx))
                     .children(Self::own_items(thread, cx))
                     .child(div().py(px(4.)).child(rule(cx)))
                     .child(item("delete", Some(Icon::Trash), "Delete…", false, cx).on_click(delete))

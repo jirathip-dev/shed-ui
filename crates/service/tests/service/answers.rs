@@ -91,7 +91,11 @@ fn finds_it_gone((left, with_file, hurried, before): (usize, bool, bool, bool)) 
     look(&rig, left);
     if hurried {
         let (thread, index) = (id.clone(), u32::from(before));
-        rig.call(ThreadCall::Hurry { thread, index });
+        rig.call(ThreadCall::Hurry {
+            thread,
+            index,
+            key: None,
+        });
     } else {
         say(&rig, &id, &files, true);
     }
@@ -132,7 +136,11 @@ fn a_prompt_goes_on_past_an_open_message_when_the_agent_is_gone() {
         send(&rig, &id, text, false);
         look(&rig, 0);
         let (thread, index) = (id.clone(), 0);
-        rig.call(ThreadCall::Hurry { thread, index });
+        rig.call(ThreadCall::Hurry {
+            thread,
+            index,
+            key: None,
+        });
         goes_after(&rig, &id, text);
         is(&rig, &id, Status::Idle);
         assert_eq!(queued(&rig, &id), [B]);
@@ -191,7 +199,15 @@ fn a_hurried_prompt_whose_turn_shed_does_not_end_goes_first_when_that_ends() {
             _ => rig.shed.fail(Method::Send, error(answer)),
         }
         let (thread, index) = (id.clone(), 1);
-        assert!(rig.session.call(ThreadCall::Hurry { thread, index }).is_err());
+        assert!(
+            rig.session
+                .call(ThreadCall::Hurry {
+                    thread,
+                    index,
+                    key: None
+                })
+                .is_err()
+        );
         is(&rig, &id, Status::Working);
         assert_eq!(queued(&rig, &id), [NEW, "later"]);
         rig.shed.answer(Method::Send, json!({}));
@@ -295,7 +311,11 @@ fn a_message_that_shed_does_not_take_into_the_turn_changes_nothing() {
         let (thread, files) = (id.clone(), vec![file]);
         let (text, now) = (NEW.to_owned(), true);
         let call = if hurried {
-            ThreadCall::Hurry { thread, index: 1 }
+            ThreadCall::Hurry {
+                thread,
+                index: 1,
+                key: None,
+            }
         } else {
             ThreadCall::Send {
                 thread,

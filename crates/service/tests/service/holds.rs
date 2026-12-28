@@ -118,7 +118,11 @@ fn of_two_prompts_with_the_same_words_the_chosen_one_goes_and_the_other_stays() 
         Ok(json!({}))
     });
     let (thread, index) = (id.clone(), 1);
-    rig.call(ThreadCall::Hurry { thread, index });
+    rig.call(ThreadCall::Hurry {
+        thread,
+        index,
+        key: None,
+    });
     assert_eq!(held(), both[..1]);
     goes_after(&rig, &id, B);
     is(&rig, &id, Status::Idle);
@@ -136,16 +140,24 @@ fn a_message_that_came_back_is_not_sent_by_whoever_asked_before_it_went() {
     let held = || rig.hub.world().live(&id).unwrap().record.held.clone();
     let asked_by_another_app = held().remove(0);
     let (thread, index) = (id.clone(), 0);
-    rig.call(ThreadCall::Hurry { thread, index });
+    rig.call(ThreadCall::Hurry {
+        thread,
+        index,
+        key: None,
+    });
     assert_eq!(held(), []);
     rig.shed.with(|w| w.exit(&format!("ui-{id}"), 0)).unwrap();
     until("the message", || (held().len() == 1).then_some(()));
     assert!(held()[0].by_hand);
     let sent = given(&rig, B);
-    assert!(rig.hub.send_waiting(&id, 0, Some(&asked_by_another_app)).is_err());
+    assert!(rig.hub.send_waiting(&id, Some(&asked_by_another_app)).is_err());
     assert_eq!((given(&rig, B), held().len()), (sent, 1));
     let (thread, index) = (id.clone(), 0);
-    rig.call(ThreadCall::Hurry { thread, index });
+    rig.call(ThreadCall::Hurry {
+        thread,
+        index,
+        key: None,
+    });
     assert_eq!(held(), []);
 }
 
@@ -278,7 +290,11 @@ fn a_message_sent_while_a_stop_is_awaited_that_is_then_refused_joins_as_usual() 
             let before = looks();
             rig.shed.hold(Method::Get, None);
             let (thread, index) = (id.clone(), 0);
-            let hurry = ThreadCall::Hurry { thread, index };
+            let hurry = ThreadCall::Hurry {
+                thread,
+                index,
+                key: None,
+            };
             saying = Some(scope.spawn(|| rig.hub.call(hurry, "local")));
             until("the look", || (looks() > before).then_some(()));
         });

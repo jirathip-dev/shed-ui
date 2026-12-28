@@ -225,6 +225,7 @@ fn a_waiting_step_of_a_workflow_goes_out_only_by_hand_and_a_message_like_it_as_u
     let hurry = ThreadCall::Hurry {
         thread: id.clone(),
         index: 0,
+        key: None,
     };
     session.call(hurry).unwrap();
     until("the step", || {
@@ -268,7 +269,7 @@ fn an_older_app_that_asks_for_workflows_gets_a_plain_answer() {
         (answer.status(), answer.text().unwrap())
     };
     assert_eq!(hook("s3cret-end-of-an-address"), hook("nobody-knows-this"));
-    let (good, said) = Agent::of(&rig, 0).call("workflow_result", &json!({"result": 1}));
+    let (good, said) = Agent::of(&rig, &id).call("workflow_result", &json!({"result": 1}));
     assert!(!good && !said.is_empty(), "{said}");
     session.call(ThreadCall::Open { thread: id.clone() }).unwrap();
     assert!(texts(&session.store().details[&id]).contains(&"Done".to_owned()));
@@ -440,8 +441,8 @@ fn what_was_meant_for_a_tracker_does_nothing_on_the_projects_site() {
     let rig = rig();
     let (web, asked) = site(&rig, &[REPORTED]);
     let project = at_site(&rig, "gitea", &web);
-    rig.start(&project, false);
-    let agent = Agent::of(&rig, 0);
+    let id = rig.start(&project, false).id;
+    let agent = Agent::of(&rig, &id);
     let gone = "no longer works with issue trackers";
     let link = "https://linear.app/acme/issue/ENG-12/slow-login";
     for (tool, given) in [
@@ -490,8 +491,8 @@ fn an_agent_uses_the_issues_of_its_projects_site() {
     ];
     let (web, asked) = site(&rig, answers.leak());
     let project = at_site(&rig, "gitea", &web);
-    rig.start(&project, false);
-    let agent = Agent::of(&rig, 0);
+    let id = rig.start(&project, false).id;
+    let agent = Agent::of(&rig, &id);
     let good = |tool: &str, given: Value| {
         let (good, said) = agent.call(tool, &given);
         assert!(good, "{tool}: {said}");

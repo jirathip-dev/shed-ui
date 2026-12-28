@@ -157,7 +157,7 @@ fn a_helper_that_reads_what_its_parent_wrote_makes_that_a_review() {
     let rig = rig();
     let id = busy(&rig);
     let helper = |run: usize, given: serde_json::Value| {
-        let (fine, said) = Agent::of(&rig, 0).call("delegate", &given);
+        let (fine, said) = Agent::of(&rig, &id).call("delegate", &given);
         assert!(fine, "{said}");
         let helper = said.rsplit(' ').next().unwrap().to_owned();
         rig.call(ThreadCall::Open { thread: helper.clone() });
@@ -248,7 +248,7 @@ fn streamed_text_looks_at_no_thread_and_a_step_only_at_those_it_concerns() {
     for _ in 0..5 {
         rig.start(&rig.project(false), false);
     }
-    let agent = Agent::of(&rig, 0);
+    let agent = Agent::of(&rig, &id);
     let judge = json!({"prompt": "Judge it", "wait": false, "review": true});
     let helper = agent.call("delegate", &judge).1.rsplit(' ').next().unwrap().to_owned();
     rig.call(ThreadCall::Open { thread: helper.clone() });

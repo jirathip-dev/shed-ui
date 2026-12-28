@@ -33,7 +33,7 @@ fn a_widget_is_written_ticked_pushed_and_removed() {
     let rig = rig();
     let id = rig.start(&rig.project(false), false).id;
     rig.turn(&id, "Make me a widget", "Sure");
-    let agent = Agent::of(&rig, 0);
+    let agent = Agent::of(&rig, &id);
     let mut wants = json!({"title": "Trip", "parts": [
         {"part": "check", "name": "Passport"},
         {"part": "count", "name": "Bags", "count": 2},
@@ -106,7 +106,7 @@ fn a_count_counts_once_when_the_disk_takes_only_the_card() {
     let id = rig.start(&rig.project(false), false).id;
     rig.finish(&id, "Make me a widget", "Sure");
     let wants = json!({"title": "Trip", "parts": [{"part": "count", "name": "Bags", "count": 2}]});
-    assert!(Agent::of(&rig, 0).call("widget_save", &wants).0);
+    assert!(Agent::of(&rig, &id).call("widget_save", &wants).0);
     until("the card", || (shown(&rig, &id).len() == 1).then_some(()));
     let board = boards(&rig).remove(0);
     let disk = rig.refuse("INSERT ON items");
@@ -146,7 +146,7 @@ fn a_new_card_gets_the_entry_that_the_disk_did_not_take_and_stays_away_after_goi
     rig.finish(&id, "Make me a widget", "Sure");
     let disk = rig.refuse("INSERT ON items");
     let wants = json!({"title": "Trip", "parts": [{"part": "count", "name": "Bags", "count": 2}]});
-    assert!(Agent::of(&rig, 0).call("widget_save", &wants).0);
+    assert!(Agent::of(&rig, &id).call("widget_save", &wants).0);
     until("the card", || (shown(&rig, &id).len() == 1).then_some(()));
     let killed = kept(&rig);
     allow(&rusqlite::Connection::open(killed.join("shed-ui.sqlite")).unwrap());

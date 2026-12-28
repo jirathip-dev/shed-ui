@@ -1,12 +1,15 @@
+mod overview;
+
 use gpui::prelude::*;
 use gpui::{AnyElement, Context, Div, Entity, SharedString, Subscription, Window, actions, div, px};
 use shed_ui_core::{Glyph, ThreadCall};
-use shed_ui_kit::{Icon, Kind, Theme, button, segment, switch};
+use shed_ui_kit::{Field, Icon, Kind, Theme, button, segment, switch};
 
 use crate::base::feature::{self, Feature, Key, Offer, Page};
 use crate::base::here::{Here, News};
 use crate::base::look::{card, line};
 use crate::base::part::{Asks, Part, Slot, on, open};
+use crate::base::stops::OVERVIEW;
 use crate::base::{keys, service};
 
 const GENERAL: &str = "app/general";
@@ -18,16 +21,22 @@ pub(crate) const FEATURE: Feature = Feature {
     keys: &[Key::new::<OpenSettings>("settings", "Settings", "cmd-,", 17).item("shed-ui", 10, "Settings…")],
     offers: &[Offer::new::<OpenSettings>("Settings", Icon::Gear, 8)],
     pages: &[
-        Page::new("General", Glyph::Gear, GENERAL, 1),
-        Page::new("Shortcuts", Glyph::Terminal, SHORTCUTS, 5),
+        Page::new("General", Glyph::Gear, GENERAL, 1)
+            .about("How it looks, copies for new threads, and starting at login")
+            .words("appearance light dark system colours changes white space worktree service version"),
+        Page::new("Shortcuts", Glyph::Terminal, SHORTCUTS, 5)
+            .about("Which keys do what")
+            .words("keyboard keys"),
     ],
     ..Feature::new(open::<Settings>)
 };
 
-/// The app's general settings and its shortcuts.
+/// The page that leads to all settings, the app's general ones and its shortcuts.
 pub struct Settings {
     here: Entity<Here>,
     recording: Option<(&'static str, Subscription)>,
+    seek: Entity<Field>,
+    _held: Subscription,
 }
 
 impl Asks for Settings {
@@ -37,32 +46,42 @@ impl Asks for Settings {
 }
 
 impl Part for Settings {
-    fn new(here: Entity<Here>, _: &mut Window, _: &mut Context<Self>) -> Self {
-        Self { here, recording: None }
+    fn new(here: Entity<Here>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let seek = cx.new(|cx| Field::new("Find a setting", cx));
+        let held = cx.subscribe_in(&seek, window, |this: &mut Self, _, event, window, cx| {
+            this.typed(*event, window, cx);
+        });
+        Self {
+            here,
+            recording: None,
+            seek,
+            _held: held,
+        }
     }
 
     fn fills(slot: &Slot) -> bool {
-        matches!(slot, Slot::Page(place) if [GENERAL, SHORTCUTS].contains(&place.as_str()))
+        matches!(slot, Slot::Page(place) if [OVERVIEW, GENERAL, SHORTCUTS].contains(&place.as_str()))
     }
 
-    fn slot(&mut self, slot: &Slot, _: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let shortcuts = matches!(slot, Slot::Page(place) if place == SHORTCUTS);
-        let body = if shortcuts {
-            self.shortcuts(cx)
-        } else {
-            self.general(cx)
+    fn slot(&mut self, slot: &Slot, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let Slot::Page(place) = slot else { return None };
+        let body = match place.as_str() {
+            SHORTCUTS => self.shortcuts(cx),
+            GENERAL => self.general(cx),
+            _ => self.overview(window, cx),
         };
         Some(body.into_any_element())
     }
 
-    fn hear(&mut self, news: &News, _: &mut Window, _: &mut Context<Self>) {
+    fn hear(&mut self, news: &News, _: &mut Window, cx: &mut Context<Self>) {
         if matches!(news, News::Leaving) {
             self.recording = None;
+            self.seek.update(cx, |field, cx| field.set("", cx));
         }
     }
 
     fn actions(this: &Entity<Self>, root: Div) -> Div {
-        on::<_, OpenSettings>(root, this, |this, _, cx| this.go(GENERAL, cx))
+        on::<_, OpenSettings>(root, this, |this, _, cx| this.go(OVERVIEW, cx))
     }
 }
 

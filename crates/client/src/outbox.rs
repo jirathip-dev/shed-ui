@@ -47,7 +47,7 @@ pub(crate) struct Kept {
 
 static BEGAN: LazyLock<Instant> = LazyLock::new(Instant::now);
 
-fn passed() -> Duration {
+pub(crate) fn passed() -> Duration {
     BEGAN.elapsed()
 }
 
@@ -305,6 +305,7 @@ impl Shared {
             let sent = self.file_up(&letter.id, at, &file.name, || Ok(file.bytes)).await;
             letter.enclose(sent.map_err(|_| Error::Unsure(UNKEPT.into()))?);
         }
+        let asked = lock(&self.store).asks();
         let reply = match self.call_once(&letter.command, Some(&letter.id)).await {
             Err(Error::Offline(_)) => return Err(Error::Unsure(MAYBE.into())),
             Err(e @ Error::Unsure(_)) => return Err(e),
@@ -313,13 +314,14 @@ impl Shared {
                 reply?
             }
         };
-        if self.take(&letter.command, &reply) {
+        if self.take(&letter.command, &reply, asked) {
             (self.changed)();
         }
         Ok(reply)
     }
 
     async fn at_once(self: Arc<Self>, id: String, command: Command) -> Result<Option<Reply>, Error> {
+        let asked = lock(&self.store).asks();
         let done = self.call_once(&command, Some(&id)).await;
         {
             let mut kept = lock(&self.kept);
@@ -334,7 +336,7 @@ impl Shared {
         }
         tokio::spawn(Arc::clone(&self).deliver());
         let reply = done?;
-        if self.take(&command, &reply) {
+        if self.take(&command, &reply, asked) {
             (self.changed)();
         }
         Ok(Some(reply))
@@ -408,21 +410,22 @@ impl Shared {
         if !lock(&self.kept).goes(&letter.id, true) {
             return Err(Error::Refused("It was taken back".into()));
         }
+        let asked = lock(&self.store).asks();
         let reply = self.call_once(&letter.command, Some(&letter.id)).await;
         lock(&self.kept).going.remove(&letter.id);
-        self.take(&letter.command, &reply?);
+        self.take(&letter.command, &reply?, asked);
         Ok(())
     }
 
     pub(crate) fn recall(&self, thread: &str) -> bool {
         let mut store = lock(&self.store);
-        if store.details.contains_key(thread) {
+        if store.details.contains_key(thread) || store.is_removed(thread) {
             return false;
         }
         let Some(seen) = lock(&self.kept).seen(thread) else {
             return false;
         };
-        store.details.insert(thread.to_owned(), seen);
+        store.details.insert(thread.to_owned(), Detail { at: 0, ..seen });
         true
     }
 }

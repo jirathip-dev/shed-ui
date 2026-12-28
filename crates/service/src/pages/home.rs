@@ -12,10 +12,9 @@ pub(super) const ENTRY: Doors = Doors {
 
 impl Hub {
     fn home_act(&self, verb: &str, args: &Args) -> Result<Outcome, Error> {
-        let any = |thread: &str| Ok(thread.to_owned());
         match verb {
-            "drop" => self.unwrite_home(None, &json!({"entry": args.need("id")?}), any)?,
-            "quiet" => self.unwrite_home(None, &json!({"headline": true}), any)?,
+            "drop" => self.unwrite_home(None, &json!({"entry": args.need("id")?}))?,
+            "quiet" => self.unwrite_home(None, &json!({"headline": true}))?,
             "card" => self.remove_board(args.need("id")?, None)?,
             _ => return unknown(),
         }

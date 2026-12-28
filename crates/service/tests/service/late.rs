@@ -362,6 +362,7 @@ fn refused_after(news: &dyn Fn(&str) -> Vec<Value>) {
         let hurry = ThreadCall::Hurry {
             thread: id.clone(),
             index: 0,
+            key: None,
         };
         let hurried = scope.spawn(|| rig.hub.call(hurry, "local"));
         until("the upload", || {
@@ -386,7 +387,11 @@ fn refused_after(news: &dyn Fn(&str) -> Vec<Value>) {
     until("the timeline", || {
         (texts(&rig.detail(&id)) == ["Fix the login page", "Looking", "Use the new form"]).then_some(())
     });
-    let back = rig.call(ThreadCall::Unqueue { thread: id, index: 0 });
+    let back = rig.call(ThreadCall::Unqueue {
+        thread: id,
+        index: 0,
+        key: None,
+    });
     let (text, files) = ("And the hall".into(), vec![file]);
     assert_eq!(back, Reply::Prompt { text, files });
 }

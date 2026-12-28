@@ -7,11 +7,12 @@ use gpui::{AnyElement, App, Context, Div, Entity, Focusable as _, ScrollHandle, 
 use shed_ui_core::call::StartThread;
 use shed_ui_core::fmt::quoted;
 use shed_ui_core::timeline::{self, Row};
-use shed_ui_core::{Detail, Reply, Thread, ThreadCall};
+use shed_ui_core::{Detail, Reply, Thread, ThreadCall, keys};
 use shed_ui_kit::{Field, FieldEvent, Icon};
 
 use crate::base::feature::{Feature, Key, Offer, Panel, Slash};
 use crate::base::here::{Here, News, View, Wish};
+use crate::base::paper::{self, Kept, Paper, SIDE as SIDE_KEY, leaves};
 use crate::base::part::{Asks, Part, Slot, on, open};
 use crate::base::returned::{Back, give_back};
 use crate::base::text::Parsed;
@@ -52,6 +53,7 @@ pub(crate) const FEATURE: Feature = Feature {
 pub struct Aside {
     here: Entity<Here>,
     shown: Option<String>,
+    held: Option<String>,
     field: Entity<Field>,
     parsed: Parsed,
     folds: BTreeSet<u64>,
@@ -75,7 +77,9 @@ impl Part for Aside {
         Self {
             here,
             shown: None,
+            held: None,
             _held: cx.subscribe_in(&field, window, |this: &mut Self, _, event, window, cx| match event {
+                FieldEvent::Changed => this.write_down(cx),
                 FieldEvent::Submit => this.submit(window, cx),
                 FieldEvent::Escape => this.wish(Wish::Dismiss, cx),
                 _ => {}
@@ -104,9 +108,10 @@ impl Part for Aside {
         match news {
             News::Leaving => {
                 self.pick(None, window, cx);
-                self.starting = false;
+                (self.starting, self.held) = (false, None);
                 self.field.update(cx, |c, cx| c.set("", cx));
             }
+            News::Entered => self.hold(cx),
             News::Shown(ID) => {
                 if !std::mem::take(&mut self.empty) && self.shown.is_none() && !self.starting {
                     let newest = self.all(cx).first().map(|t| t.id.clone());
@@ -114,7 +119,12 @@ impl Part for Aside {
                 }
             }
             News::Opened(ID) => self.focus(window, cx),
-            News::Synced(_) => self.follow(window, cx),
+            News::Synced(_) => {
+                self.follow(window, cx);
+                if self.field.read(cx).text().is_empty() {
+                    self.show_draft(cx);
+                }
+            }
             News::Aside(text) => self.open_with(&quoted(text), window, cx),
             News::Slash(SIDE | BTW, text) if text.is_empty() => self.open_with("", window, cx),
             News::Slash(SIDE | BTW, text) => {
@@ -131,6 +141,10 @@ impl Part for Aside {
     }
 }
 
+fn new_in(thread: &str) -> String {
+    format!("{SIDE_KEY}new/{thread}")
+}
+
 fn put_aside(text: String, why: Option<String>, cx: &mut App) {
     let back = Back {
         text,
@@ -141,6 +155,40 @@ fn put_aside(text: String, why: Option<String>, cx: &mut App) {
 }
 
 impl Aside {
+    fn hold(&mut self, cx: &mut Context<Self>) {
+        let new = self.thread_id(cx).map(|id| new_in(&id));
+        let own = self.shown.as_ref().map(|id| format!("{SIDE_KEY}{id}"));
+        self.held = new.map(|new| own.unwrap_or(new));
+        self.field.update(cx, |c, cx| c.set("", cx));
+        self.show_draft(cx);
+    }
+
+    fn show_draft(&self, cx: &mut Context<Self>) {
+        let draft = self.held.as_ref().zip(cx.try_global::<Paper>());
+        let draft = draft
+            .and_then(|(key, paper)| paper.get(key))
+            .map(|kept| kept.text.clone());
+        if let Some(text) = draft {
+            self.field.update(cx, |c, cx| c.set(text, cx));
+        }
+    }
+
+    fn write_down(&self, cx: &mut Context<Self>) {
+        if let Some(key) = self.held.clone() {
+            let text = self.field.read(cx).text().to_owned();
+            let holds = !keys::within(&text).is_empty();
+            paper::put(
+                Kept {
+                    key,
+                    text,
+                    ..Kept::default()
+                },
+                holds,
+                cx,
+            );
+        }
+    }
+
     fn all(&self, cx: &App) -> Vec<Thread> {
         let here = self.here.read(cx);
         let parts = here.thread_id().zip(here.session.as_ref());
@@ -173,6 +221,7 @@ impl Aside {
         self.parsed.clear();
         self.folds.clear();
         self.shown.clone_from(&id);
+        self.hold(cx);
         cx.notify();
         if let Some(thread) = id {
             self.ask(ThreadCall::Open { thread }, window, cx, |this, _, _, _| {
@@ -204,7 +253,11 @@ impl Aside {
     fn open_with(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.pick(None, window, cx);
         self.field.update(cx, |c, cx| {
-            c.set(text, cx);
+            if !text.is_empty() {
+                let end = c.text().len();
+                let gap = if end == 0 { "" } else { "\n\n" };
+                c.replace(end..end, &format!("{gap}{text}"), cx);
+            }
         });
         if self.here.read(cx).tab == Some(ID) {
             self.focus(window, cx);
@@ -214,6 +267,11 @@ impl Aside {
         }
     }
 
+    fn leaves(&self, text: &str, cx: &mut Context<Self>) -> String {
+        let to = self.held.clone().unwrap_or_default();
+        leaves(&to, text, Vec::new(), !keys::within(text).is_empty(), cx)
+    }
+
     fn submit(&mut self, window: &Window, cx: &mut Context<Self>) {
         let text = self.field.read(cx).text().trim().to_owned();
         if text.is_empty() {
@@ -221,6 +279,7 @@ impl Aside {
         }
         let Some(thread) = self.shown.clone() else {
             self.start(text, window, cx);
+            self.field.update(cx, |c, cx| c.set("", cx));
             return;
         };
         self.field.update(cx, |c, cx| c.set("", cx));
@@ -238,7 +297,8 @@ impl Aside {
                 this.refused(text, shown.as_ref(), why, cx);
             }
         };
-        self.ask_safely(call, window, cx, then, |result, cx| {
+        let sending = (self.leaves(&gone, cx), call.into());
+        self.send_safely(sending, window, cx, then, |result, cx| {
             if let Err(why) = result {
                 put_aside(gone, Some(why), cx);
             }
@@ -257,7 +317,6 @@ impl Aside {
     fn start(&mut self, text: String, window: &Window, cx: &mut Context<Self>) {
         let Some(parent) = self.thread_id(cx) else { return };
         self.starting = true;
-        self.field.update(cx, |c, cx| c.set("", cx));
         let (gone, from) = (text.clone(), parent.clone());
         let start = StartThread {
             text: text.clone(),
@@ -276,7 +335,8 @@ impl Aside {
                 Err(why) => put_aside(text, Some(why), cx),
             }
         };
-        self.ask_safely(ThreadCall::Start(start), window, cx, then, |result, cx| {
+        let sending = (self.leaves(&gone, cx), ThreadCall::Start(start).into());
+        self.send_safely(sending, window, cx, then, |result, cx| {
             if let Err(why) = result {
                 put_aside(gone, Some(why), cx);
             }

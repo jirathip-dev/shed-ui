@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::sync::{Arc, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -290,10 +291,11 @@ impl Hub {
                 text: "New session".into(),
             },
         )?;
-        let thread = world.edit(id, &emit, |r| {
+        let clear = |r: &mut Record| {
             (r.carry, r.tip, r.thread.session) = (None, None, None);
             (r.thread.used, r.thread.window) = (0, 0);
-        })?;
+        };
+        let thread = world.edit(id, &emit, clear)?;
         Ok(Reply::Thread {
             thread: Box::new(thread),
         })
@@ -346,11 +348,19 @@ impl Hub {
 
     pub(super) fn asides(&self, id: &str) -> Vec<String> {
         let world = self.world();
-        let threads = world.threads.values().map(|l| &l.record.thread);
-        threads
-            .filter(|t| t.parent.as_deref() == Some(id))
-            .map(|t| t.id.clone())
-            .collect()
+        let mut under: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+        for thread in world.threads.values().map(|l| &l.record.thread) {
+            if let Some(parent) = &thread.parent {
+                under.entry(parent).or_default().push(&thread.id);
+            }
+        }
+        let mut left = under.remove(id).unwrap_or_default();
+        let mut out = Vec::new();
+        while let Some(next) = left.pop() {
+            left.extend(under.remove(next).unwrap_or_default());
+            out.push(next.to_owned());
+        }
+        out
     }
 }
 

@@ -118,14 +118,24 @@ pub struct Page {
 
 impl Page {
     pub const fn new(name: &'static str, glyph: Glyph, place: &'static str, rank: u8) -> Self {
-        let group = "App";
-        let stop = Stop {
-            group,
-            name,
-            glyph,
-            place,
-        };
+        let stop = Stop::new("This Mac", name, glyph, place);
         Self { rank, stop }
+    }
+
+    pub const fn about(mut self, about: &'static str) -> Self {
+        self.stop.about = about;
+        self
+    }
+
+    /// What else a search finds it by.
+    pub const fn words(mut self, words: &'static str) -> Self {
+        self.stop.words = words;
+        self
+    }
+
+    pub const fn within(mut self, group: &'static str) -> Self {
+        self.stop.group = group;
+        self
     }
 }
 

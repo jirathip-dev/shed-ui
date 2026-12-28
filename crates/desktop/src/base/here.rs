@@ -37,6 +37,7 @@ pub struct Open {
     pub commands: Vec<Named>,
     pub terminals: Vec<String>,
     pub queued: Vec<String>,
+    pub keys: Vec<u64>,
 }
 
 /// What covers the window until it is dismissed.
@@ -130,7 +131,6 @@ pub struct Here {
     /// Where leaving the settings goes.
     pub before: View,
     pub snap: Snapshot,
-    pub sections: Sections,
     /// The project the sidebar is limited to.
     pub filter: Option<String>,
     pub open: Option<Open>,
@@ -177,7 +177,6 @@ impl Here {
             alone,
             before: View::Home,
             snap: Snapshot::default(),
-            sections: Sections::default(),
             filter: None,
             open: None,
             git: None,
@@ -232,19 +231,29 @@ impl Here {
         last.filter(|_| self.alone.is_none())
     }
 
-    pub(crate) fn recent(&self, count: usize) -> Vec<&Thread> {
-        let ids = self.trail.threads();
-        let open = self.sections.open.iter().chain(&self.sections.working);
-        let known = ids
-            .iter()
-            .filter_map(|id| self.snap.threads.iter().find(|t| t.id == *id));
-        let mut out: Vec<&Thread> = Vec::new();
-        for thread in known.chain(open) {
-            if Some(thread.id.as_str()) != self.thread_id() && out.iter().all(|t| t.id != thread.id) {
-                out.push(thread);
+    /// Every thread in its section, also what the list leaves out right now.
+    pub fn every(&self) -> Sections {
+        let store = self.session.as_ref().map(|s| s.store());
+        store.map_or_default(|store| store.sections("", None))
+    }
+
+    /// The threads that were open last, then others that are open, as the lists show them.
+    pub fn recent(&self, count: usize) -> Vec<Thread> {
+        let raised = self.session.as_ref().map_or_default(|s| s.store().raised());
+        let known = |id: &&str| raised.iter().find(|t| t.id == **id);
+        let last = self.trail.threads();
+        let last = last.iter().filter_map(known);
+        let every = self.every();
+        let open = every.open.iter().chain(&every.working);
+        let mut out: Vec<Thread> = Vec::new();
+        for thread in last.chain(open) {
+            if out.len() < count
+                && Some(thread.id.as_str()) != self.thread_id()
+                && out.iter().all(|t| t.id != thread.id)
+            {
+                out.push(thread.clone());
             }
         }
-        out.truncate(count);
         out
     }
 

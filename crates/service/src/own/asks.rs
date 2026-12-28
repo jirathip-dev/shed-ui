@@ -7,6 +7,8 @@ use crate::hub::{Hub, Live};
 use crate::{Error, fail};
 
 pub const FILL: &str = "fill";
+/// What an answer to a request reads that is not open any more.
+pub const OVER: &str = "That request is over, so your answer went to nobody";
 
 /// A form that a tool put in front of the person. Dropping it declines.
 pub struct Ask {
@@ -45,6 +47,11 @@ impl Ask {
         }
     }
 
+    /// Whether an answer with this id is for this card.
+    pub fn is(&self, id: &str) -> bool {
+        self.card.id == id
+    }
+
     /// The agent's form that this card is about.
     pub const fn question(&self) -> Option<&Question> {
         match &self.to {
@@ -62,6 +69,11 @@ impl Live {
         self.record.approval.clone().or_else(own)
     }
 
+    /// Every form without whose answer the agent cannot go on. What it asks to be allowed is not among them.
+    pub fn forms(&self) -> impl Iterator<Item = &Approval> {
+        self.asks.iter().filter(|a| a.blocks()).map(|a| &a.card)
+    }
+
     /// Whether the agent cannot go on before the person answers.
     pub fn blocked(&self) -> bool {
         self.record.approval.is_some() || self.asks.iter().any(Ask::blocks)
@@ -73,9 +85,13 @@ impl Hub {
         let mut world = self.world();
         let live = world.live(id)?;
         let before = live.waiting();
+        let forms: Vec<Approval> = live.forms().cloned().collect();
         let out = change(live);
         let now = live.waiting();
         if now == before {
+            if !live.forms().eq(&forms) {
+                world.note(id, |_| {})?;
+            }
             return Ok(out);
         }
         let status = live.record.thread.status;
@@ -158,7 +174,7 @@ impl Hub {
     pub fn answer_ask(&self, thread: &str, ask: &str, choice: &str) -> Result<Option<Reply>, Error> {
         let form = {
             let mut world = self.world();
-            let found = world.live(thread)?.asks.iter().find(|a| a.card.id == ask);
+            let found = world.live(thread)?.asks.iter().find(|a| a.is(ask));
             found.map(|a| (a.form.clone(), a.card.tool.clone()))
         };
         let Some((form, title)) = form else { return Ok(None) };
@@ -176,7 +192,10 @@ impl Hub {
             };
             return Ok(Some(Reply::Outcome { outcome }));
         }
-        self.change_asks(thread, |live| live.asks.retain(|a| a.card.id != ask))?;
+        let gone = self.change_asks(thread, |live| live.asks.extract_if(.., |a| a.is(ask)).count())?;
+        if gone == 0 {
+            return fail(OVER);
+        }
         Ok(Some(Reply::Done))
     }
 
@@ -185,7 +204,7 @@ impl Hub {
             return Ok(());
         }
         let taken = self.change_asks(thread, |live| {
-            let at = live.asks.iter().position(|a| a.card.id == ask)?;
+            let at = live.asks.iter().position(|a| a.is(ask))?;
             Some(live.asks.remove(at))
         })?;
         match taken.map(|t| t.to) {

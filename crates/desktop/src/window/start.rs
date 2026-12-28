@@ -8,7 +8,8 @@ use crate::base::apart::main_window;
 use crate::base::feature::{Item, Key, keys};
 use crate::base::here::View;
 use crate::base::keys::{self as shortcuts, CloseWindow, Dismiss, Quit};
-use crate::base::prefs::Prefs;
+use crate::base::paper;
+use crate::base::prefs::{Prefs, Saved};
 use crate::features::FEATURES;
 
 fn entries(menu: &str) -> Vec<MenuItem> {
@@ -54,6 +55,14 @@ fn menus(cx: &mut App) {
 }
 
 fn listen(cx: &App) {
+    cx.on_app_quit(|cx| {
+        if let Some(saved) = cx.try_global::<Saved>().cloned() {
+            saved.prefs.save(cx);
+        }
+        paper::flush(cx);
+        async {}
+    })
+    .detach();
     cx.on_system_notification_response(|response, cx| {
         cx.activate(true);
         show_in(main_window(cx), View::Thread(response.tag.to_string()), cx);

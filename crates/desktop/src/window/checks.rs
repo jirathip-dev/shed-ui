@@ -2,9 +2,11 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use gpui::Keystroke;
+use shed_ui_core::menu::SETTINGS;
 
 use crate::base::feature::{keys, offers, pages, panels, slashes};
 use crate::base::letting::{Letting, letting, named};
+use crate::base::stops::{NOTICES, OVERVIEW, find, listed, name};
 use crate::features::FEATURES;
 
 #[test]
@@ -55,6 +57,47 @@ fn pages_and_panels_have_their_own_names() {
     assert!(places.iter().all(|p| p.starts_with("app/")));
     let panels: Vec<_> = panels(FEATURES).iter().map(|p| p.id).collect();
     assert_eq!(panels.iter().collect::<BTreeSet<_>>().len(), panels.len());
+}
+
+#[test]
+fn the_overview_shows_every_setting_once() {
+    let groups = ["This Mac", "Computers", "Work", "Seldom needed"];
+    let shown: Vec<_> = groups.iter().flat_map(|g| listed(FEATURES, g)).collect();
+    let once: BTreeSet<_> = shown.iter().map(|s| s.place).collect();
+    assert_eq!(once.len(), shown.len());
+    let all = pages(FEATURES).chain(SETTINGS.iter()).map(|s| s.place);
+    let away: Vec<_> = all.filter(|p| !once.contains(p)).collect();
+    assert_eq!(away, [NOTICES]);
+    assert!(shown.iter().all(|s| !s.about.is_empty()));
+}
+
+#[test]
+fn a_search_finds_the_settings_of_this_app_too() {
+    for (query, place) in [
+        ("dark", "app/general"),
+        ("notification", NOTICES),
+        ("dictation", "app/voice"),
+        ("speech", "speech"),
+        ("pairing code", "app/devices"),
+        ("shortcuts", "app/shortcuts"),
+        ("window pictures", "app/pictures"),
+        ("markdown", "app/chat"),
+        ("worktrees", "worktrees"),
+    ] {
+        let found = find(FEATURES, query);
+        assert_eq!(found.iter().filter(|f| f.place == place).count(), 1, "{query}");
+    }
+    assert_eq!(find(FEATURES, "no such thing"), []);
+}
+
+#[test]
+fn a_page_has_a_name_before_it_is_there() {
+    let name = |place| name(FEATURES, place);
+    assert_eq!(name(OVERVIEW), Some("Settings"));
+    assert_eq!(name("app/devices"), Some("Pair a phone"));
+    assert_eq!(name("worktrees"), Some("Worktrees"));
+    assert_eq!(name("storage"), Some("Storage"));
+    assert_eq!(name("pull/shop/4"), Some("Pull requests"));
 }
 
 #[test]

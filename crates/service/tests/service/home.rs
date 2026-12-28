@@ -1,7 +1,6 @@
 use std::path::Path;
 
 use crate::rig::{Rig, allow, plain, rig, texts, until};
-use shed_client::proto::Method;
 use shed_ui_core::call::{Picked, StartThread};
 use shed_ui_core::{ProjectCall, Reply, Status, Thread, ThreadCall};
 
@@ -34,16 +33,8 @@ fn relocate(rig: &Rig, id: &str, project: Option<&String>) -> Result<Reply, shed
     })
 }
 
-fn runs(rig: &Rig) -> Vec<serde_json::Value> {
-    let seen = rig.shed.seen().into_iter().filter(|(m, _)| *m == Method::Run);
-    seen.map(|(_, p)| p).collect()
-}
-
 fn told(rig: &Rig, id: &str) -> Vec<String> {
-    let name = format!("ui-{id}");
-    let seen = rig.shed.seen().into_iter();
-    let own = seen.filter(|(m, p)| *m == Method::Send && p["name"] == name.as_str());
-    own.map(|(_, p)| plain(p["text"].as_str().unwrap())).collect()
+    rig.told(id).iter().map(|text| plain(text)).collect()
 }
 
 #[test]
@@ -96,7 +87,7 @@ fn a_moved_thread_goes_on_in_its_new_place_and_knows_what_was_said() {
         rig.prompts().into_iter().find(|p| p.contains("Use it"))
     });
     assert!(sent.contains("The second is smaller"), "{sent}");
-    let last = runs(&rig).pop().unwrap();
+    let last = rig.starts(&thread.id).pop().unwrap();
     assert_eq!(last["cwd"].as_str(), Some(project.path.as_str()));
     assert!(last["resume"].is_null());
     rig.finish(&thread.id, "Use it", "Done");

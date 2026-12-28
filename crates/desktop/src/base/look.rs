@@ -1,7 +1,8 @@
 use gpui::prelude::*;
 use gpui::{App, ClickEvent, Div, Entity, Focusable as _, FontWeight, Hsla, SharedString, Stateful, Window, div, px};
+use shed_ui_core::control::NAME;
 use shed_ui_core::{Hand, Stand, Tone, fmt};
-use shed_ui_kit::{Field, Hold, Icon, Kind, ROUND, Relief, Theme, badge, button, icon, icon_button};
+use shed_ui_kit::{Field, Hold, Icon, Kind, ROUND, Relief, Theme, badge, button, icon, icon_button, tip};
 
 use crate::base::here::{Here, News, Wish};
 
@@ -149,8 +150,30 @@ pub fn card(cx: &App) -> Div {
 }
 
 pub(crate) fn project_badge(name: &str, size: f32, cx: &App) -> Div {
+    if name.is_empty() || name == fmt::NO_PROJECT {
+        let t = Theme::of(cx);
+        return div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .size(px(size))
+            .rounded(px(size * 0.28))
+            .bg(t.message)
+            .child(icon(Icon::Chat, size * 0.55, t.muted));
+    }
     let hue = u16::try_from(fmt::tint(name, 12)).map_or(0., f32::from) / 12.;
     badge(fmt::monogram(name), hue, size, cx)
+}
+
+pub(crate) fn control_mark(id: &str, size: f32, cx: &App) -> Stateful<Div> {
+    div()
+        .id(SharedString::from(format!("control-{id}")))
+        .role(gpui::accesskit::Role::Image)
+        .aria_label(NAME)
+        .tooltip(tip(NAME))
+        .flex_none()
+        .child(icon(Icon::Binoculars, size, Theme::of(cx).info))
 }
 
 pub(crate) fn pull_color(state: &str, t: &Theme) -> Hsla {

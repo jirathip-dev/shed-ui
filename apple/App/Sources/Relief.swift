@@ -41,6 +41,7 @@ struct Solid: ButtonStyle {
             .foregroundStyle(Tone.onPrimary)
             .padding(.horizontal, round ? 0 : size == .small ? 10 : 14)
             .padding(.vertical, round ? 0 : size == .small ? 5 : 7)
+            .dynamicTypeSize(...(round ? DynamicTypeSize.xLarge : .accessibility5))
             .frame(width: round ? 34 : nil, height: round ? 34 : nil)
             .background(bad ? Tone.bad : Tone.primary, in: .capsule)
             .opacity(ready ? configuration.isPressed ? 0.75 : 1 : 0.4)

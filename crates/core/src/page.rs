@@ -339,8 +339,30 @@ pub struct Outcome {
 pub struct Stop {
     pub group: &'static str,
     pub name: &'static str,
+    /// What it is for, in one line.
+    pub about: &'static str,
+    /// What else a search finds it by.
+    pub words: &'static str,
     pub glyph: Glyph,
     pub place: &'static str,
+    /// The pages it holds, its own one first; none when it is only one.
+    pub parts: &'static [Part],
+    /// Whether it is under More.
+    pub more: bool,
+}
+
+/// One of the pages that share an entry of the menus.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Part {
+    pub name: &'static str,
+    pub place: &'static str,
+    pub words: &'static str,
+}
+
+impl Part {
+    pub(crate) const fn new(name: &'static str, place: &'static str, words: &'static str) -> Self {
+        Self { name, place, words }
+    }
 }
 
 impl Stop {
@@ -349,9 +371,35 @@ impl Stop {
         Self {
             group,
             name,
+            about: "",
+            words: "",
             glyph,
             place,
+            parts: &[],
+            more: false,
         }
+    }
+
+    #[must_use]
+    pub const fn about(mut self, about: &'static str) -> Self {
+        self.about = about;
+        self
+    }
+
+    #[must_use]
+    pub const fn words(mut self, words: &'static str) -> Self {
+        self.words = words;
+        self
+    }
+
+    pub(crate) const fn parts(mut self, parts: &'static [Part]) -> Self {
+        self.parts = parts;
+        self
+    }
+
+    pub(crate) const fn more(mut self) -> Self {
+        self.more = true;
+        self
     }
 }
 

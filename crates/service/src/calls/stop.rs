@@ -11,7 +11,8 @@ use crate::db::{Asked, Record};
 use crate::hub::{Hub, World};
 use crate::{Error, now};
 
-const EARLY: &str = "Stopped before the agent started";
+/// Why a thread stands as failed that was stopped before its turn.
+pub const EARLY: &str = "Stopped before the agent started";
 const STOPPED: &str = "The agent was stopped before it said whether it got your message. Work it still had in the \
     background ended with it";
 const SILENT: &str = "The agent did not say for 2 minutes whether it got your message, so it was stopped. Work it \
@@ -131,12 +132,38 @@ impl World {
 impl Hub {
     /// Stop the running turn. What waits stays until the user goes on.
     pub fn stop(self: &Arc<Self>, id: &str) -> Result<(), Error> {
-        for task in self.tasks(id).iter().filter(|t| t.status.busy()) {
-            self.stop(&task.id)?;
+        self.stop_when(id, &|_, _| Ok(())).map(drop)
+    }
+
+    /// The same for each of the thread and its helpers that `may` still allows at the moment of the change. Returns how many helpers go on.
+    pub fn stop_when(
+        self: &Arc<Self>,
+        id: &str,
+        may: &dyn Fn(&World, &str) -> Result<(), Error>,
+    ) -> Result<usize, Error> {
+        let helpers = {
+            let world = self.world();
+            may(&world, id)?;
+            world.tasks(id)
+        };
+        let mut left = 0;
+        for task in helpers.iter().filter(|t| t.status.busy()) {
+            if let Err(why) = self.stop_when(&task.id, may) {
+                if may(&self.world(), &task.id).is_ok() {
+                    return Err(why);
+                }
+                left += 1;
+            }
         }
+        self.stop_one(id, may)?;
+        Ok(left)
+    }
+
+    fn stop_one(self: &Arc<Self>, id: &str, may: &dyn Fn(&World, &str) -> Result<(), Error>) -> Result<(), Error> {
         let stopping = Arc::clone(&self.world().live(id)?.stopping);
         let _one = stopping.lock().unwrap_or_else(PoisonError::into_inner);
         let mut world = self.world();
+        may(&world, id)?;
         let asked = world.press(id, false)?;
         drop(world);
         let told = self.cease(id, asked.kill);

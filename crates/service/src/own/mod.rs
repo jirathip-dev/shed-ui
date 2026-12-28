@@ -2,6 +2,7 @@ mod asks;
 mod browser;
 mod charts;
 mod computers;
+mod control;
 mod devices;
 mod guides;
 mod home;
@@ -21,11 +22,11 @@ use std::sync::Arc;
 use serde_json::{Value, json};
 use shed_client::proto::tools::{Ref, Server, Source};
 
-pub use asks::{Ask, FILL, choice};
+pub use asks::{Ask, FILL, OVER, choice};
 pub use browser::Asked;
 pub use computers::{CARD, MOVE};
 pub use mcp::{answer, lacking, serve, talk};
-pub use threads::{pick, state};
+pub use threads::{change_when, changes, pick, state, stopped};
 pub use widgets::{listed as cards, made, takes as card_takes};
 
 use crate::auth::hash;
@@ -36,6 +37,7 @@ use crate::{Error, far};
 pub const OWN: &str = "shed-ui";
 
 const VIEWS: &str = "views";
+const CONTROL: &str = "control";
 
 /// Something the service does for an agent. One file holds one tool, or a few that belong together.
 pub struct Tool {
@@ -74,6 +76,12 @@ pub const GROUPS: &[Group] = &[
         name: "Other computers",
         about: "See which computers you linked, and ask you to link one",
         tools: computers::TOOLS,
+    },
+    Group {
+        id: CONTROL,
+        name: "Control thread",
+        about: "Keep a note and choose its news. Only the control thread gets these",
+        tools: control::TOOLS,
     },
     Group {
         id: "devices",
@@ -193,9 +201,11 @@ impl Hub {
         self.world().db.get("own-off").ok().flatten().unwrap_or_default()
     }
 
-    fn own_tools(&self) -> impl Iterator<Item = &'static Tool> + use<> {
-        let off = self.withheld();
-        let on = GROUPS.iter().filter(move |g| !off.iter().any(|o| o == g.id));
+    fn own_tools(&self, thread: &str) -> impl Iterator<Item = &'static Tool> + use<> {
+        let (off, controls) = (self.withheld(), self.world().is_control(thread));
+        let on = GROUPS
+            .iter()
+            .filter(move |g| !off.iter().any(|o| o == g.id) && (controls || g.id != CONTROL));
         on.flat_map(|g| g.tools)
     }
 
@@ -218,7 +228,7 @@ impl Hub {
 
     /// The service's own tools, for the agent of one thread.
     pub fn own_server(&self, thread: &str) -> Option<Server> {
-        let port = self.config.port.filter(|_| self.own_tools().next().is_some())?;
+        let port = self.config.port.filter(|_| self.own_tools(thread).next().is_some())?;
         let pass = Ref::Plain(format!("Bearer {}", self.pass(thread)));
         Some(Server {
             name: OWN.to_owned(),

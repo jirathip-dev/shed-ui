@@ -34,6 +34,14 @@ final class Model {
     var given: Given?
     var query = "" { didSet { sort() } }
     var project: String? { didSet { sort() } }
+    private(set) var parts: [ListPart] = []
+    private(set) var raised: [Thread] = []
+    var order = Model.keptOrder {
+        didSet {
+            UserDefaults.standard.set("\(order)", forKey: "listOrder")
+            sort()
+        }
+    }
     var place: String??
     var trouble: String?
     var notice: String?
@@ -174,14 +182,14 @@ final class Model {
         waiting = connection.waiting()
         if latest != snapshot, link == .online || !latest.host.isEmpty {
             let first = snapshot == nil
-            snapshot = latest
+            (snapshot, raised) = (latest, connection.raised())
             if first { Task { await collect(); await tile() } }
             if link == .online {
                 let there = Set(latest.threads.map(\.id))
                 attached = attached.filter { there.contains($0.key) || $0.key == current }
             }
             Alerts.tell(latest.threads, except: UIApplication.shared.applicationState == .active ? current : nil)
-            Glance.show(latest)
+            Glance.show(latest, threads: raised)
             Progressing.shared.follow(Glance.load())
             sort()
         }
@@ -195,6 +203,12 @@ final class Model {
 
     private func sort() {
         sections = connection?.sections(query: query, project: query.isEmpty ? project : nil) ?? sections
+        parts = connection?.parts(query: "", project: project, order: order) ?? parts
+    }
+
+    private static var keptOrder: ListOrder {
+        let kept = UserDefaults.standard.string(forKey: "listOrder")
+        return listOrders().first { "\($0)" == kept } ?? (UserDefaults.standard.bool(forKey: "byProject") ? .project : .state)
     }
 
     func reread() { read() }
@@ -379,6 +393,14 @@ final class Model {
     func project(of thread: Thread) -> String {
         let named = snapshot?.projects.first { $0.id == thread.project }?.name
         return named ?? folderName(path: thread.cwd)
+    }
+
+    func controlMenu(_ thread: String) -> [Action] { connection?.controlMenu(thread: thread) ?? [] }
+
+    func writes(_ thread: String, _ text: String) { connection?.writes(thread: thread, text: text) }
+
+    func repos(of thread: Thread) -> [String] {
+        threadRepositories(thread: thread, projects: snapshot?.projects ?? []).map(\.name)
     }
 
     func agent(_ id: String?) -> Agent? {

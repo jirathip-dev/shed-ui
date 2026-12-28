@@ -62,7 +62,12 @@ fn a_computer_is_set_up_and_linked_over_ssh() {
     let size = |path: &std::path::Path| std::fs::metadata(path).unwrap().len();
     assert_eq!(size(&put), size(env!("CARGO_BIN_EXE_shed-ui-service").as_ref()));
     let page = here.page(&format!("computer/{id}"));
-    assert_eq!(page.about, "Over SSH, me@studio · Full access");
+    assert_eq!(page.about, "Full access");
+    assert!(
+        rows(&page)
+            .iter()
+            .any(|r| r.title == "Address" && r.about == "Over SSH, me@studio")
+    );
     let start = [("computer", id.as_str()), ("text", "Look around"), ("project", "")];
     here.act("far.start", &start).unwrap();
     until("the thread there", || {

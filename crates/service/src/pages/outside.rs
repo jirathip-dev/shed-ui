@@ -2,7 +2,7 @@ use std::path::Path;
 
 use shed_ui_core::{Action, Block, Glyph, Input, InputKind, Outcome, Page, Row, Tone, fmt};
 
-use super::{Args, Doors, done, empty, joined, section, sure, unknown};
+use super::{Args, Doors, details, done, empty, joined, long, section, sure, unknown};
 use crate::hub::Hub;
 use crate::outside::{Level, Outsider};
 use crate::{Error, fail, now};
@@ -37,7 +37,10 @@ impl Hub {
                 .act(Action::new("Add the command", "outside.command"))
         };
         vec![
-            section("How", "The app opens a page that asks for a code. Make one here first"),
+            long(
+                "How an app connects",
+                "It opens a page that asks for a code. Make one here first",
+            ),
             Row::new(Glyph::Terminal, "Claude Code")
                 .about("Then claude mcp login shed-ui")
                 .into(),
@@ -68,8 +71,8 @@ impl Hub {
         };
         let mut out = vec![
             section(
-                "News",
-                "Apps can follow when a thread stops, needs you or hears of a pull request",
+                "News for apps",
+                "They can follow when a thread stops, needs you or hears of a pull request",
             ),
             Row::new(Glyph::Flow, "Web hooks")
                 .about("An app may ask to be called at a public https address, for an hour at a time")
@@ -134,10 +137,11 @@ impl Hub {
             blocks.push(empty("No app uses shed-ui yet"));
         }
         blocks.extend(self.calls());
-        blocks.extend(self.ways());
+        blocks.extend(details(self.ways()));
         Page {
             title: "Other apps".into(),
-            about: "Let an agent in your terminal, or another app that speaks MCP, read and run threads here.".into(),
+            about: "Let another app or an agent in your terminal read and run threads here. Make a code, and enter it there."
+                .into(),
             actions: vec![Action::new("Make a code", "outside.code")],
             blocks,
             refresh: if open.is_some() { 2 } else { 30 },

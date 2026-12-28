@@ -2,13 +2,13 @@ use std::ops::Range;
 
 use gpui::prelude::*;
 use gpui::{
-    App, Bounds, ElementId, ElementInputHandler, Entity, GlobalElementId, InspectorElementId, LayoutId, Pixels, Point,
-    SharedString, Size, Style, TextAlign, Window, WrappedLine, fill, point, px, relative, size,
+    App, BorderStyle, Bounds, ElementId, ElementInputHandler, Entity, GlobalElementId, InspectorElementId, LayoutId,
+    Pixels, Point, SharedString, Size, Style, TextAlign, Window, WrappedLine, fill, point, px, quad, relative, size,
 };
 
 use super::dress::{Hidden, Wardrobe};
 use super::{Field, Laid};
-use crate::theme::Theme;
+use crate::theme::{Theme, alpha};
 
 pub fn spot(lines: &[WrappedLine], index: usize, line_height: Pixels) -> Option<Point<Pixels>> {
     let (mut from, mut top) = (0, px(0.));
@@ -59,8 +59,13 @@ fn shape(field: &Field, width: Option<Pixels>, window: &Window, cx: &App) -> Sha
         field.edit.text().to_owned().into()
     };
     let touches = if empty { [].as_slice() } else { &field.touches };
+    let chips = if empty || field.secret {
+        [].as_slice()
+    } else {
+        &field.chips
+    };
     let held = field.focus.is_focused(window).then(|| field.edit.selection());
-    let hidden = Hidden::of(touches, held.as_ref());
+    let hidden = Hidden::of(touches, chips, held.as_ref());
     let wardrobe = Wardrobe {
         touches,
         hidden: &hidden,
@@ -166,6 +171,7 @@ impl Element for Body {
         for line in lines.iter() {
             let tall = line.size(line_height).height;
             let origin = point(bounds.left(), top);
+            paint_chips(hidden, line, from, origin, line_height, window, &theme);
             line.paint_background(origin, line_height, TextAlign::Left, None, window, cx)
                 .ok();
             if !selection.is_empty() && selection.start <= from + line.len() && selection.end > from {
@@ -226,6 +232,63 @@ impl Field {
     }
 }
 
+fn paint_chips(
+    hidden: &Hidden,
+    line: &WrappedLine,
+    from: usize,
+    origin: Point<Pixels>,
+    line_height: Pixels,
+    window: &mut Window,
+    theme: &Theme,
+) {
+    let here = from..=from + line.len();
+    for chip in hidden
+        .boxes()
+        .filter(|c| here.contains(&c.start) && here.contains(&c.end))
+    {
+        paint_chip(
+            line,
+            chip.start - from..chip.end - from,
+            origin,
+            line_height,
+            window,
+            theme,
+        );
+    }
+}
+
+fn paint_chip(
+    line: &WrappedLine,
+    range: Range<usize>,
+    origin: Point<Pixels>,
+    line_height: Pixels,
+    window: &mut Window,
+    theme: &Theme,
+) {
+    let Some((start, end)) = ends(line, &range, line_height) else {
+        return;
+    };
+    let mut y = start.y;
+    while y <= end.y {
+        let left = if y == start.y { start.x } else { px(0.) };
+        let right = if y == end.y {
+            end.x
+        } else {
+            line.size(line_height).width
+        };
+        let corner = point(origin.x + left, origin.y + y + px(1.));
+        let area = Bounds::from_corners(corner, point(origin.x + right, corner.y + line_height - px(2.)));
+        let (inside, edge) = (alpha(theme.info, 0.12), alpha(theme.info, 0.35));
+        window.paint_quad(quad(area, px(6.), inside, px(1.), edge, BorderStyle::Solid));
+        y += line_height;
+    }
+}
+
+fn ends(line: &WrappedLine, range: &Range<usize>, line_height: Pixels) -> Option<(Point<Pixels>, Point<Pixels>)> {
+    let place = |at| line.position_for_index(at, line_height);
+    place(range.start).zip(place(range.end))
+}
+
 fn paint_selection(
     line: &WrappedLine,
     range: Range<usize>,
@@ -235,10 +298,7 @@ fn paint_selection(
     window: &mut Window,
     theme: &Theme,
 ) {
-    let Some((start, end)) = line
-        .position_for_index(range.start, line_height)
-        .zip(line.position_for_index(range.end, line_height))
-    else {
+    let Some((start, end)) = ends(line, &range, line_height) else {
         return;
     };
     let mut y = start.y;

@@ -20,6 +20,10 @@ pub enum ShelfCall {
         group: String,
         name: Option<String>,
     },
+    Arrange {
+        group: String,
+        above: Option<String>,
+    },
     Seek {
         query: String,
     },

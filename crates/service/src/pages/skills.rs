@@ -3,7 +3,7 @@ use std::path::Path;
 
 use shed_ui_core::{Action, Block, Glyph, Input, Outcome, Page, Row, Tone};
 
-use super::{Args, Doors, done, empty, line, pick, section, unknown};
+use super::{Args, Doors, details, done, empty, line, long, pick, section, unknown};
 use crate::Error;
 use crate::hub::Hub;
 use crate::skills::{Hidden, within};
@@ -99,11 +99,14 @@ impl Hub {
         if blocks.is_empty() {
             blocks.push(empty("No skills in your home or project folders"));
         }
+        blocks.extend(details(vec![long(
+            "Which agents follow this",
+            "Claude and Codex. Others have no way to hide a skill, and Claude keeps those of its plugins. No file is \
+             changed",
+        )]));
         Page {
             title: "Skills".into(),
-            about: "Hide a skill from Claude and Codex, from their next start on. Other agents have no way to hide \
-                    one, and Claude keeps those of its plugins. No file is changed."
-                .into(),
+            about: "What your agents know how to do. Hide one you do not want, from their next start on.".into(),
             actions: vec![
                 Action::new("Hide by name", "skill.hide").input(line("name", "Name").hint("One that is not listed")),
             ],

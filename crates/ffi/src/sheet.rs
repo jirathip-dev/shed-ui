@@ -70,8 +70,22 @@ pub struct Fact {
 pub struct Stop {
     pub group: String,
     pub name: String,
+    /// What it is for, in one line.
+    pub about: String,
     pub glyph: Glyph,
     pub place: String,
+}
+
+impl From<&page::Stop> for Stop {
+    fn from(stop: &page::Stop) -> Self {
+        Self {
+            group: stop.group.to_owned(),
+            name: stop.name.to_owned(),
+            about: stop.about.to_owned(),
+            glyph: stop.glyph,
+            place: stop.place.to_owned(),
+        }
+    }
 }
 
 impl From<page::Row> for Fact {
@@ -124,16 +138,24 @@ impl From<Page> for Sheet {
     }
 }
 
-/// The pages beside the threads, or the settings the service holds, in menu order.
+/// The settings the service holds, or the pages beside the threads, in menu order.
 #[uniffi::export]
 #[must_use]
 pub fn stops(settings: bool) -> Vec<Stop> {
     let all = if settings { &menu::SETTINGS } else { &menu::MAIN };
-    let stop = |s: &page::Stop| Stop {
-        group: s.group.to_owned(),
-        name: s.name.to_owned(),
-        glyph: s.glyph,
-        place: s.place.to_owned(),
+    all.iter().map(Into::into).collect()
+}
+
+/// The pages that fit a search, also those under More and those that share an entry. The group says where each is.
+#[uniffi::export]
+#[must_use]
+pub fn find_stops(query: &str) -> Vec<Stop> {
+    let stop = |found: menu::Found| Stop {
+        group: found.within.to_owned(),
+        name: found.name.to_owned(),
+        about: found.about.to_owned(),
+        glyph: found.glyph,
+        place: found.place.to_owned(),
     };
-    all.iter().map(stop).collect()
+    menu::find(query).into_iter().map(stop).collect()
 }

@@ -250,7 +250,6 @@ impl Hub {
                 text: task.prompt.clone(),
             },
         ];
-        blocks.extend(self.hook_blocks(&task));
         if let Some(id) = &task.thread {
             let title = self.world().thread(id).map(|t| t.title.clone())?;
             let mut row = Row::new(Glyph::Chat, title).about(if task.aim == Aim::Fresh {
@@ -262,6 +261,7 @@ impl Hub {
             blocks.push(row.into());
         }
         blocks.extend(runs(&task));
+        blocks.extend(self.hook_blocks(&task));
         let act = |name: &str, verb: &str| Action::new(name, format!("schedule.{verb}")).arg("id", id);
         Ok(Page {
             title: task.name.clone(),

@@ -76,6 +76,9 @@ pub struct Live {
     /// How long it was silent since, while a message is open after the turn.
     pub silence: Option<crate::calls::Silence>,
     pub trail: crate::deeds::Trail,
+    pub ground: crate::ground::Known,
+    /// Lines of news about it that still have to be saved, with the change they tell of.
+    pub fresh: Vec<crate::control::Line>,
     /// The helpers that read its work right now.
     pub reviewers: BTreeSet<String>,
 }
@@ -98,6 +101,10 @@ pub struct World {
     pub seq: u64,
     /// How often an event had a thread looked at for what it does.
     pub looks: u64,
+    /// What is kept for the control thread.
+    pub ledger: crate::control::Ledger,
+    /// Whether that still has to be saved.
+    pub unwritten: bool,
 }
 
 /// The service's state and its stream to every client.
@@ -126,6 +133,7 @@ pub struct Hub {
     pub(crate) doing: crate::calls::Doing,
     pub(crate) home: crate::home::Desk,
     pub(crate) moving: crate::repos::Moving,
+    pub(crate) control: Mutex<crate::control::Desk>,
 }
 
 impl Hub {
@@ -137,6 +145,7 @@ impl Hub {
         crate::gone::clear(&db)?;
         let local = hash(&local_token(&config.data.join("token"))?);
         let threads = Live::all(&mut db)?;
+        let ledger = crate::control::Ledger::read_from(&db)?;
         let mut projects = db.projects()?;
         folders::line_up(&mut projects);
         let mut world = World {
@@ -152,7 +161,10 @@ impl Hub {
             watchers: BTreeMap::new(),
             apps: BTreeMap::new(),
             looks: 0,
+            unwritten: false,
+            ledger,
         };
+        world.recover()?;
         world.hide_skills();
         let (events, _) = broadcast::channel(4_096);
         Ok(Arc::new(Self {
@@ -180,6 +192,7 @@ impl Hub {
             doing: crate::calls::Doing::default(),
             home: crate::home::Desk::default(),
             moving: crate::repos::Moving::default(),
+            control: Mutex::default(),
         }))
     }
 
@@ -344,10 +357,14 @@ impl Live {
         let Some(out) = record.doubt.take_if(|o| same(o.text.as_ref())) else {
             return;
         };
-        let Some(at) = record.held.iter().position(|h| h.is(&out.prompt)) else {
-            return;
+        let Held { text, files, .. } = match record.held.iter().position(|h| h.is(&out.prompt)) {
+            Some(at) => record.held.remove(at),
+            None if out.prompt.news.is_some() => {
+                record.quiet = true;
+                out.prompt
+            }
+            None => return,
         };
-        let Held { text, files, .. } = record.held.remove(at);
         items.extend(fold.pause());
         let Change::Item(item) = fold.add(now(), Body::User { text, files }) else {
             return;
@@ -419,8 +436,11 @@ impl Live {
                 item,
                 text,
             }),
-            Change::Approval(approval) => {
-                if approval.is_some() {
+            Change::Approval(mut approval) => {
+                self.record.request = approval.as_ref().map(|asked| asked.id.clone());
+                if let Some(asked) = &mut approval {
+                    asked.id = self.record.name_request(&asked.id.clone(), &*asked);
+                    let thread = &mut self.record.thread;
                     (thread.status, thread.snoozed) = (Status::Approval, None);
                     thread.rise(moment());
                 }
@@ -555,8 +575,8 @@ impl Live {
         }
         let kept = thread.pinned || thread.watched || before.snoozed.is_some() || !self.record.held.is_empty();
         let silent = self.fold.as_ref().is_some_and(Fold::silent);
-        if silent && !kept && thread.status == Status::Idle {
-            (thread.settled, thread.unread) = (true, false);
+        if silent && thread.status == Status::Idle && (thread.control || !kept) {
+            (thread.settled, thread.unread) = (!thread.control, false);
         }
     }
 
@@ -571,6 +591,7 @@ impl Live {
         Event::Queue {
             thread: id.to_owned(),
             queued: self.record.queued(),
+            keys: self.record.keys(),
         }
     }
 }

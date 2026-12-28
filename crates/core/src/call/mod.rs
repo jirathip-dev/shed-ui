@@ -32,9 +32,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::applet::Told;
 use crate::board::Board;
+use crate::git::Git;
 use crate::glass::Glass;
 use crate::mention::Offer;
-use crate::model::{Detail, Device, Entry, Git, Port, Project, Thread};
+use crate::model::{Detail, Device, Entry, Port, Project, Thread};
 use crate::page::{Outcome, Page};
 use crate::said::Hit;
 

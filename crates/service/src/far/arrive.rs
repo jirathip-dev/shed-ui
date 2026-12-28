@@ -6,6 +6,7 @@ use axum::body::Bytes;
 use axum::extract::{Path, Request, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
+use shed_ui_core::shelf::group_name;
 use shed_ui_core::{Access, Body, Event, Item, Project, Reply, Status, Thread, fmt};
 use shed_ui_forge::parcel::{self, Berth};
 
@@ -16,7 +17,7 @@ use crate::config::host;
 use crate::db::{Carry, Held, Record};
 use crate::hub::{Hub, Live, Seat};
 use crate::outside::{Level, Outsider};
-use crate::{Error, crew, fail, moment, now};
+use crate::{Error, crew, fail, ground, moment, now};
 
 /// The most that a linked computer sends at once.
 pub const LARGEST: usize = 90 << 20;
@@ -285,6 +286,7 @@ impl Hub {
             terminal: format!("ui-{}", thread.id),
             repo: repo.clone(),
             by: who.computer.clone(),
+            ground: ground::from_afar(&load.repos),
             carry: Some(Carry::Talk),
             landing: Some(who.name.clone()),
             unready: thread.worktree,
@@ -298,7 +300,13 @@ impl Hub {
         if let (Some(repo), true) = (&repo, load.code.is_some()) {
             parcel::tidy(Folder::new(repo), &load.key);
         }
-        let made = made.and_then(|notes| Ok(self.landed(&thread, notes, (name, load.next))?));
+        let group = load.group.as_deref().and_then(group_name);
+        let made = made.and_then(|notes| {
+            if group.is_some() {
+                self.group_up(std::slice::from_ref(&thread.id), group.as_deref())?;
+            }
+            Ok(self.landed(&thread, notes, (name, load.next))?)
+        });
         if let Err(why) = made {
             let left = repo.is_some_and(|repo| self.leaves(&thread, Folder::new(&repo)));
             self.delete_thread(&thread.id, false).ok();

@@ -65,12 +65,21 @@ impl Composer {
         }
     }
 
-    pub(super) fn hurry(&self, index: usize, window: &Window, cx: &Context<Self>) {
-        let open = self.here.read(cx).open.as_ref();
-        if let Some(open) = open.filter(|o| index < o.queued.len()) {
-            let thread = open.thread.id.clone();
-            let index = u32::try_from(index).unwrap_or(u32::MAX);
-            self.tell(ThreadCall::Hurry { thread, index }, window, cx);
+    fn named(&self, index: usize, cx: &App) -> Option<(u32, Option<u64>)> {
+        let open = self.here.read(cx).open.as_ref()?;
+        let place = u32::try_from(index).ok().filter(|_| index < open.queued.len())?;
+        Some((place, open.keys.get(index).copied()))
+    }
+
+    pub(super) fn hurry_first(&self, window: &Window, cx: &Context<Self>) {
+        if let Some(first) = self.named(0, cx) {
+            self.hurry(first, window, cx);
+        }
+    }
+
+    fn hurry(&self, (index, key): (u32, Option<u64>), window: &Window, cx: &Context<Self>) {
+        if let Some(thread) = self.thread_id(cx) {
+            self.tell(ThreadCall::Hurry { thread, index, key }, window, cx);
         }
     }
 
@@ -84,20 +93,21 @@ impl Composer {
         let count = self.here.read(cx).open.as_ref().map_or(0, |o| o.queued.len());
         let field = self.field.read(cx);
         let start = field.cursor() == 0 && self.field.focus_handle(cx).is_focused(window);
-        if let Some(last) = count.checked_sub(1).filter(|_| start) {
+        let last = count.checked_sub(1).and_then(|last| self.named(last, cx));
+        if let Some(last) = last.filter(|_| start) {
             self.take_back(last, true, window, cx);
         } else {
             cx.propagate();
         }
     }
 
-    fn take_back(&mut self, index: usize, edit: bool, window: &Window, cx: &mut Context<Self>) {
+    fn take_back(&mut self, named: (u32, Option<u64>), edit: bool, window: &Window, cx: &mut Context<Self>) {
         let Some(thread) = self.thread_id(cx) else { return };
-        if edit && self.attached.iter().any(|a| a.upload.is_none()) {
-            self.notice("Wait until the attachments are ready", true, cx);
+        if let Some(why) = self.unready().filter(|_| edit) {
+            self.notice(why, true, cx);
             return;
         }
-        let index = u32::try_from(index).unwrap_or(u32::MAX);
+        let (index, key) = named;
         let from = thread.clone();
         let taken = move |result: Result<Reply, String>, cx: &mut App| match result {
             Ok(Reply::Prompt { text, files }) if edit => {
@@ -117,11 +127,11 @@ impl Composer {
                 this.focus(window, cx);
             }
         };
-        let call = ThreadCall::Unqueue { thread, index };
+        let call = ThreadCall::Unqueue { thread, index, key };
         self.ask_safely(call, window, cx, then, move |result, cx| drop(gone(result, cx)));
     }
 
-    fn waiting(index: usize, text: &str, cx: &Context<Self>) -> Div {
+    fn waiting(index: usize, text: &str, named: (u32, Option<u64>), cx: &Context<Self>) -> Div {
         let t = Theme::of(cx);
         let small =
             |id: &'static str, glyph, name: &'static str| icon_button((id, index), glyph, name, cx).size(px(22.));
@@ -142,15 +152,15 @@ impl Composer {
             )
             .child(
                 small("hurry", Icon::Up, "Send now")
-                    .on_click(cx.listener(move |this, _, window, cx| this.hurry(index, window, cx))),
+                    .on_click(cx.listener(move |this, _, window, cx| this.hurry(named, window, cx))),
             )
             .child(
                 small("edit-queued", Icon::Edit, "Edit")
-                    .on_click(cx.listener(move |this, _, window, cx| this.take_back(index, true, window, cx))),
+                    .on_click(cx.listener(move |this, _, window, cx| this.take_back(named, true, window, cx))),
             )
             .child(
                 small("unqueue", Icon::Close, "Remove")
-                    .on_click(cx.listener(move |this, _, window, cx| this.take_back(index, false, window, cx))),
+                    .on_click(cx.listener(move |this, _, window, cx| this.take_back(named, false, window, cx))),
             )
     }
 
@@ -161,7 +171,7 @@ impl Composer {
             .queued
             .iter()
             .enumerate()
-            .map(|(i, text)| Self::waiting(i, text, cx));
+            .filter_map(|(i, text)| Some(Self::waiting(i, text, self.named(i, cx)?, cx)));
         let paused = self.paused(cx).then(|| {
             div()
                 .flex()

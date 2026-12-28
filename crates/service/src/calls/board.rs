@@ -5,7 +5,7 @@ use shed_ui_core::{Board, BoardCall, Body, Event, Item, Push, Reply, Slab};
 
 use crate::auth::new_id;
 use crate::fold::Change;
-use crate::home::Writer;
+use crate::home::By;
 use crate::hub::{Hub, World};
 use crate::{Error, fail, now};
 
@@ -178,9 +178,10 @@ impl Hub {
     }
 
     /// Keep a card an agent or an app wrote, in the place of the one with its id, and show it in its thread.
-    pub fn save_board(&self, mut board: Board, writer: &Writer) -> Result<Board, Error> {
+    pub fn save_board(&self, mut board: Board, by: By<'_>) -> Result<Board, Error> {
         self.sound(&board)?;
         let mut world = self.world();
+        let writer = by.writer(&world)?;
         let mut all = world.boards()?;
         let mut written = world.written()?;
         board.written = now();
@@ -237,15 +238,15 @@ impl Hub {
     }
 
     /// Delete a card. Without a writer the person does it.
-    pub fn remove_board(&self, id: &str, writer: Option<&Writer>) -> Result<(), Error> {
+    pub fn remove_board(&self, id: &str, by: Option<By<'_>>) -> Result<(), Error> {
         let world = self.world();
         let mut all = world.boards()?;
         let Some(at) = all.iter().position(|b| b.id == id) else {
             return fail("That card is gone");
         };
         let old = all.remove(at);
-        if let Some(writer) = writer {
-            writer.may(&world, &maker(&old, &world.written()?))?;
+        if let Some(by) = by {
+            by.writer(&world)?.may(&world, &maker(&old, &world.written()?))?;
         }
         world.db.set(KEY, &all)?;
         drop(world);

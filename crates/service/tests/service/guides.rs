@@ -151,8 +151,8 @@ fn a_guide_that_fails_says_why_and_leaves_nothing_behind() {
 fn an_agent_can_have_guides_written_and_read_them() {
     let rig = rig();
     let project = with_pull(&rig);
-    rig.start(&project, false);
-    let agent = Agent::of(&rig, 0);
+    let id = rig.start(&project, false).id;
+    let agent = Agent::of(&rig, &id);
     until("the first prompt", || (rig.prompts().len() == 1).then_some(()));
     let read = || agent.call("read_review_guide", &json!({"number": 7}));
     assert!(read().1.contains("no guide"));

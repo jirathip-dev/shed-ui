@@ -1,8 +1,8 @@
 use crate::own::Agent;
-use crate::rig::{Rig, rig, rows, until};
+use crate::rig::{Rig, rig, rows, told_first, until};
 use serde_json::json;
 use shed_client::proto::Method;
-use shed_ui_core::{Access, Block, Status, ThreadCall};
+use shed_ui_core::{Access, Block, Status};
 use std::process::Command as Shell;
 
 fn code(rig: &Rig) -> String {
@@ -37,8 +37,7 @@ fn project(rig: &Rig) -> shed_ui_core::Project {
 
 fn begun(rig: &Rig, access: Access) -> String {
     let id = rig.start(&project(rig), false).id;
-    let thread = id.clone();
-    rig.call(ThreadCall::SetAccess { thread, access });
+    rig.hub.edit(&id, |r| r.thread.access = access).unwrap();
     rig.emit(
         &id,
         json!({"event": "turn", "prompt": "Fix the login page", "agent": []}),
@@ -58,8 +57,8 @@ fn an_agent_hands_work_to_a_linked_computer_and_gets_the_answer() {
     let (here, there) = (rig(), rig());
     project(&there);
     let far = link(&here, &there, "full");
-    begun(&here, Access::Ask);
-    let agent = Agent::of(&here, 0);
+    let id = begun(&here, Access::Ask);
+    let agent = Agent::of(&here, &id);
     let (fine, all) = agent.call("computers", &json!({}));
     assert!(
         fine && all.contains(&far) && all.contains("Full access, answers"),
@@ -135,7 +134,7 @@ fn a_careful_link_changes_only_what_it_started() {
     });
     send(new).unwrap();
     let listed = here.page(&format!("computer/{far}"));
-    assert_eq!(rows(&listed).len(), 2);
+    assert_eq!(rows(&told_first(&listed)).len(), 2);
 
     let again = link(&here, &there, "read");
     assert_eq!(again, far);
@@ -203,7 +202,13 @@ fn a_terminal_links_a_computer() {
     assert!(said.ends_with("is linked"), "{said}");
     let id = here.hub.computers()[0].id.clone();
     let listed = run(&here, &["computer", "list"]);
-    assert!(listed.starts_with(&id), "{listed}");
+    let computer = here.hub.computers()[0].clone();
+    assert_eq!(listed, format!("{id} {} {}", computer.name, computer.url));
+    let data: serde_json::Value = serde_json::from_str(&run(&here, &["computer", "list", "--json"])).unwrap();
+    assert_eq!(
+        data,
+        json!([{"id": id, "name": computer.name, "address": computer.url}])
+    );
     assert!(run(&here, &["computer", "forget", "Nobody"]).contains("No linked computer is called Nobody"));
     assert_eq!(run(&here, &["computer", "forget", &id]), "");
     assert_eq!(run(&here, &["computer", "list"]), "");
@@ -213,7 +218,7 @@ fn a_terminal_links_a_computer() {
 fn an_agent_asks_for_a_link_and_hears_of_it() {
     let (here, there) = (rig(), rig());
     let id = begun(&here, Access::Ask);
-    let agent = Agent::of(&here, 0);
+    let agent = Agent::of(&here, &id);
     let odd = agent.call("threads", &json!({"computer": "Studio"}));
     assert!(
         !odd.0 && odd.1.contains("No linked computer is called Studio"),

@@ -1,0 +1,75 @@
+# The control thread
+
+One thread can keep an eye on the others. Choose it in its menu or under Settings, Control thread. There is one for each
+computer, and only a person can choose it: agents and other apps have no tool for that.
+
+| What | How |
+|---|---|
+| Place | Above every list, in every order. No rule settles it, and it cannot be settled or snoozed. Archiving it makes it a normal thread, and so does a move to another computer once it arrived |
+| News | A saved list. A line comes on it when a thread fails, needs you, reaches its usage limit or is done, in the same save as that change. A helper counts for the thread it works for. The control thread's own helpers, and a thread that somebody stopped, are no news |
+| Its number | Every line gets a number that no other ever had or gets. A message names the numbers it carries, and only those leave the list |
+| Telling | One message for several lines, at most 20, the oldest first, each with a link. A line leaves the list only when the agent has that message. When something is over by then, the line says so |
+| When | Only while it rests: a minute after its last turn, with nothing waiting, no stop that is not settled, and not while you write to it, also right after a restart. At most one message in 5 minutes, which you can change |
+| Choosing | You choose the kinds. With `control_hear` it can leave some out, or mute threads. What is left out leaves the list too, and does not come later |
+| Orders | Your own text. A new session hears it, with what is open now and the note it wrote with `control_note`. It hears them again when you change them |
+| Starting over | By hand, or by itself when its context is 80 % full. See below |
+| After a restart | When its agent is gone, it hears that shed-ui started again and what is open |
+| Another one takes over | The new one gets the news that nobody has yet, also when there was none in charge for a while. The former one keeps nothing and its tools are refused The question names who was in charge when it was asked; when that has changed, nothing happens and you read who is in charge now |
+| Several questions | Each open question of a thread is a line of its own, also when it came second. It is known by its id and its words together, so another question under an old id counts as new. It then also has another id for the apps, so an answer to the old card is refused |
+| A long list | From 200 lines on, the oldest turns that were done become one line with their count, and then the failures of one thread. A question is never put together with another |
+| Rights | The ones it has as a thread. Being the control thread adds none |
+
+A turn that ends without a word leaves no mark for you to look at.
+
+It hears of the threads of this computer. With `computer`, its tools read and change threads of linked ones, as in every
+thread; see [computers.md](computers.md).
+
+## When a message does not arrive
+
+| What happens | The lines in it |
+|---|---|
+| shed refuses it, or the agent does not start | stay on the list. They are told again after 30 minutes |
+| shed does not answer | stay, unless the agent begins a turn with exactly that message |
+| The service restarts meanwhile | the same |
+| You press Stop before the agent has it | stay |
+| Another thread becomes the control thread meanwhile | go to the new one too |
+
+## Starting over by itself
+
+When its context is 80 % full and nothing of it is under way, helpers too, the thread is asked to write its note. It gets a
+new session only when that turn ended well, the note was written before that turn ended, and nobody wrote to it since, or into that turn. When that does
+not work, it is asked once more after 30 minutes. Then the page says that you have to do it. The conversation stays to read.
+
+A scheduled task that starts a new session each time runs in the session as it is there.
+
+## What is saved together
+
+All of it is one record under the key `control`: your orders and choices, which thread is in charge with its note and
+choices, the list and the last number. `World::write` saves it, in one transaction with the threads that change with it, also
+when the service puts things right at its start. Only `World::delete` writes it too, together with the deletion. `Thread.control` only follows from it. So a stop
+at any moment leaves the state from before a change or the one after it.
+
+A record that cannot be read is put aside under `control unreadable …`, a new one takes its place, and Home tells the person
+once.
+
+A change that already happened, such as the end of a turn, counts at once and is saved as soon as the disk takes it. Its
+line of news is not told before that.
+
+## An app from outside
+
+An app with full access can do the same: it hears of the events in [news.md](news.md), reads and writes on Home, and uses
+`threads`, `thread_read`, `thread_send`, `thread_start`, `thread_stop`, `thread_settle` and `thread_change`. An app that has
+to ask first is refused where a thread acts without asking, and one that may only read changes nothing.
+
+## For the apps
+
+The words and the rules are in `crates/core/src/control.rs`, so both apps only draw:
+
+| What | From core | For Swift |
+|---|---|---|
+| Its part of the list, always the first | `ListKind::Control` in `Store::parts` | `parts` |
+| Its mark | `Thread.control`, labelled `control::NAME` | `controlName()` |
+| What its menu offers, and the menus of the others | `Store::control_menu`; actions like those of a page, with their questions | `controlMenu(thread:)` |
+| Whether a menu offers Settle and Snooze | `Thread::can_be_put_away` | `threadCanBePutAway(thread:)` |
+| What to say while there is none | `Store::control_hint` | `controlHint()` |
+| The person writes | `Session::writes`, on every change of the text in a composer. It tells the service only for the control thread, and at most every 20 seconds, but at once when the control thread changed and 2 seconds after a lost connection | `writes(thread:text:)` |

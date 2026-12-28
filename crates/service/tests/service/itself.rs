@@ -3,7 +3,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use serde_json::json;
 use shed_client::proto::Method;
-use shed_ui_core::{Limit, LimitCall, Status, ThreadCall};
+use shed_ui_core::{Limit, LimitCall, Reply, Status, ThreadCall};
 use shed_ui_service::now;
 
 use crate::answers::Answer::{self, Done, Gone, Nothing, Refused};
@@ -18,7 +18,7 @@ use crate::rig::{Rig, rig, until};
 use crate::schedules::{joining, save};
 use crate::sites::{PULL, on_github};
 use crate::stops::asks;
-use crate::turns::idle;
+use crate::turns::{idle, sent};
 
 const C: &str = "later";
 const NEWS: &str = "The check test failed.";
@@ -26,7 +26,7 @@ const NEWS: &str = "The check test failed.";
 fn watching(rig: &Rig) -> String {
     let id = rig.start(&on_github(rig), false).id;
     let link = json!({"watch": true, "link": "https://github.com/o/r/pull/7"});
-    assert!(Agent::of(rig, 0).call("watch_pull_request", &link).0);
+    assert!(Agent::of(rig, &id).call("watch_pull_request", &link).0);
     until("the prompt", || (rig.prompts().len() == 1).then_some(()));
     rig.finish(&id, "Fix the login page", "Done");
     id
@@ -136,7 +136,11 @@ fn way_back((answer, hurried): (Answer, bool)) {
     if hurried {
         rig.call(call);
         let thread = id.clone();
-        call = ThreadCall::Hurry { thread, index: 0 };
+        call = ThreadCall::Hurry {
+            thread,
+            index: 0,
+            key: None,
+        };
     }
     rig.shed.hold(Method::Upload, None);
     std::thread::scope(|scope| {
@@ -147,10 +151,10 @@ fn way_back((answer, hurried): (Answer, bool)) {
             rig.shed.fail(Method::Upload, error(Gone));
             rig.shed.release(Method::Upload, None);
             until("the way back", || (open() == 0).then_some(()));
+            rig.shed.answer(Method::Upload, json!({"handle": "h", "size": 1}));
         });
         saying.join().unwrap().unwrap();
     });
-    rig.shed.answer(Method::Upload, json!({"handle": "h", "size": 1}));
     rig.hub.send_left();
     if answer == Refused {
         until(B, || (given(&rig, B) == 1).then_some(()));
@@ -180,7 +184,11 @@ fn a_message_that_looks_for_the_agent_as_the_person_stops_it_waits_unless_the_st
         rig.shed.hold(Method::Get, None);
         std::thread::scope(|scope| {
             let (thread, index) = (id.clone(), 0);
-            let hurry = ThreadCall::Hurry { thread, index };
+            let hurry = ThreadCall::Hurry {
+                thread,
+                index,
+                key: None,
+            };
             let saying = scope.spawn(|| rig.hub.call(hurry, "local"));
             until("the look", || (looks() > before).then_some(()));
             crate::stops::replies(&rig, answer);
@@ -218,7 +226,11 @@ fn sending_now_after_a_stop_without_an_answer_lets_the_queue_and_the_watch_go_on
     rig.hub.edit(&id, |r| r.thread.watched = true).unwrap();
     assert!(!asks(&rig, &id, false, Nothing, || {}));
     let (thread, index) = (id.clone(), 0);
-    rig.call(ThreadCall::Hurry { thread, index });
+    rig.call(ThreadCall::Hurry {
+        thread,
+        index,
+        key: None,
+    });
     ends(&rig, &id);
     joins(&rig, &id);
     goes_after(&rig, &id, C);
@@ -260,9 +272,9 @@ fn waits_its_turn((sender, answer): (Sender, Answer)) {
     let rig = rig();
     let (id, own) = (idle(&rig), rig.hub.snapshot().projects[0].clone());
     let task = save(&rig, &[("to", "one"), ("thread", &id)]);
-    rig.start(&own, false);
+    let other = rig.start(&own, false).id;
     until("the other agent", || (rig.prompts().len() == 2).then_some(()));
-    let (agent, app) = (Agent::of(&rig, 1), enter(&rig, "ask"));
+    let (agent, app) = (Agent::of(&rig, &other), enter(&rig, "ask"));
     let ask = json!({"thread": id, "text": "Look for news"});
     asks(&rig, &id, false, answer, || {
         match sender {
@@ -301,4 +313,81 @@ fn a_task_does_not_join_a_turn_whose_stop_had_no_answer() {
     is(&rig, &id, Status::Idle);
     rig.hub.send_left();
     assert_eq!((given(&rig, "Look for news"), queued(&rig, &id).len()), (0, 1));
+}
+
+fn waits(rig: &Rig, id: &str) -> Vec<(u64, String)> {
+    let detail = rig.hub.world().detail(id).unwrap();
+    assert_eq!(detail.keys.len(), detail.queued.len());
+    detail.keys.into_iter().zip(detail.queued).collect()
+}
+
+#[test]
+fn an_app_names_the_message_it_shows_and_not_its_place() {
+    let rig = rig();
+    let id = working(&rig);
+    for text in [C, "second", "third"] {
+        send(&rig, &id, text, false);
+    }
+    let shown = until("the queue in the app", || {
+        Some(rig.detail(&id)).filter(|d| d.keys.len() == 3 && d.queued.len() == 3)
+    });
+    let of = |place: usize| (id.clone(), 0, Some(shown.keys[place]));
+    let take = |(thread, index, key): (String, u32, Option<u64>)| {
+        rig.hub.call(ThreadCall::Unqueue { thread, index, key }, "a")
+    };
+    let hurry =
+        |(thread, index, key): (String, u32, Option<u64>)| rig.hub.call(ThreadCall::Hurry { thread, index, key }, "a");
+    let prompt = |text: &str| Reply::Prompt {
+        text: text.into(),
+        files: Vec::new(),
+    };
+    assert_eq!(take(of(0)).unwrap(), prompt(C));
+    let gone = [take(of(0)), hurry(of(0))].map(|told| told.unwrap_err().0);
+    assert_eq!(gone, ["That message is no longer waiting"; 2]);
+    assert_eq!(waits(&rig, &id).len(), 2);
+    assert_eq!(take(of(2)).unwrap(), prompt("third"));
+    assert_eq!(waits(&rig, &id), [(shown.keys[1], "second".into())]);
+    let again = until("the same in the app", || {
+        Some(rig.detail(&id)).filter(|d| d.keys.len() == 1)
+    });
+    assert_eq!(again.keys, [shown.keys[1]]);
+    assert_eq!(take((id.clone(), 0, None)).unwrap(), prompt("second"));
+}
+
+#[test]
+fn a_hurried_message_goes_although_one_before_it_is_taken_away_meanwhile() {
+    for steered in [true, false] {
+        let rig = rig();
+        let id = working(&rig);
+        if steered {
+            steers(&rig, &id);
+        }
+        for text in [C, "second"] {
+            send(&rig, &id, text, false);
+        }
+        let [first, second] = waits(&rig, &id).try_into().unwrap();
+        rig.shed.hold(Method::Get, None);
+        let looks = || rig.shed.seen().iter().filter(|(m, _)| *m == Method::Get).count();
+        let before = looks();
+        let hurry = ThreadCall::Hurry {
+            thread: id.clone(),
+            index: 1,
+            key: Some(second.0),
+        };
+        std::thread::scope(|scope| {
+            let hurried = scope.spawn(|| rig.hub.call(hurry, "a"));
+            until("the look", || (looks() > before).then_some(()));
+            let (thread, index, key) = (id.clone(), 0, Some(first.0));
+            rig.hub.call(ThreadCall::Unqueue { thread, index, key }, "b").unwrap();
+            rig.shed.release(Method::Get, None);
+            hurried.join().unwrap().unwrap();
+        });
+        if steered {
+            until("the message", || (sent(&rig, "second") == 1).then_some(()));
+            assert_eq!(waits(&rig, &id), []);
+        } else {
+            until("the stop", || cancelled(&rig).then_some(()));
+            assert_eq!(waits(&rig, &id), [second]);
+        }
+    }
 }

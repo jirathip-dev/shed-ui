@@ -195,7 +195,7 @@ impl Hub {
         let narrow = filter != Filter::default();
         if none {
             blocks.push(empty(
-                "None of your projects is on a site this app knows. Add one under Settings, Source control.",
+                "None of your projects is on a site this app knows. Add one under Settings, Projects, Sites.",
             ));
         } else if found.is_empty() && blocks.is_empty() {
             blocks.push(empty(if narrow && all > 0 {

@@ -1,5 +1,6 @@
 use gpui::prelude::*;
 use gpui::{Context, Entity, Window, div, px};
+use shed_ui_core::fmt::upload_name;
 use shed_ui_core::timeline::Row;
 use shed_ui_core::{GitCall, Reply};
 use shed_ui_kit::{Kind, Theme, button};
@@ -74,7 +75,7 @@ impl Chat {
         };
         self.wish(Wish::Dismiss, cx);
         let said = self.rows.iter().find_map(|row| match row {
-            Row::User { id, text, .. } if *id == item => Some(text.clone()),
+            Row::User { id, text, files, .. } if *id == item => Some((text.clone(), files.clone())),
             _ => None,
         });
         let command = GitCall::Rewind {
@@ -83,11 +84,12 @@ impl Chat {
             forget,
         };
         let back = move |cx: &mut gpui::App| {
-            if let Some(text) = said.filter(|_| forget) {
-                let thread = Some(thread);
+            if let Some((text, files)) = said.filter(|_| forget) {
+                let named = files.into_iter().map(|file| (upload_name(&file).to_owned(), file));
                 let back = Back {
-                    thread,
+                    thread: Some(thread),
                     text,
+                    files: named.collect(),
                     ..Back::default()
                 };
                 give_back(back, cx);

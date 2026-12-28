@@ -13,7 +13,10 @@ struct ComposerView: View {
     private var thread: Thread { conversation.thread }
     private var text: String {
         get { model.drafts[thread.id] ?? "" }
-        nonmutating set { model.drafts[thread.id] = newValue }
+        nonmutating set {
+            model.drafts[thread.id] = newValue
+            model.writes(thread.id, newValue)
+        }
     }
 
     private var busy: Bool { thread.status.busy }

@@ -30,16 +30,18 @@ use shed_ui_kit::{Field, FieldEvent};
 
 use crate::base::feature::{Feature, Key, Page};
 use crate::base::here::{Here, News, View, Wish};
+use crate::base::paper::Paper;
 use crate::base::part::{Asks, Part, Slot, on, open};
 use crate::base::returned::Returned;
+use crate::base::stash::Stashed;
 use attach::Attached;
 use chooser::Which;
+use desk::{file_drafts, open_desk};
 use drafts::{Desk, Draft, new_in};
 use follow::Follow;
 use offers::Offered;
-use recall::Stashed;
 use secret::Secret;
-use typing::Sends;
+use typing::{Sends, chips};
 
 const ID: &str = "composer";
 const PLACE: &str = "app/chat";
@@ -74,17 +76,20 @@ pub(crate) const FEATURE: Feature = Feature {
         Key::new::<PickAccess>("pick-access", "Choose what the agent may do", "cmd-alt-a", 68),
         Key::new::<PickBranch>("pick-branch", "Choose the branch of a new thread", "cmd-shift-g", 72),
     ],
-    pages: &[Page::new("Chat", Glyph::Chat, PLACE, 2)],
+    pages: &[Page::new("Chat", Glyph::Chat, PLACE, 2)
+        .about("How you write and send, and what a chat shows")
+        .words("messages steer queue return send tool calls zen markdown file links")],
     ..Feature::new(open::<Composer>)
 };
 
 #[derive(Default, Serialize, Deserialize)]
 #[serde(default)]
 struct Own {
-    stash: Vec<Stashed>,
     follow: Follow,
     sends: Sends,
     plain: bool,
+    #[serde(rename = "stash", skip_serializing_if = "Vec::is_empty")]
+    unmoved: Vec<Stashed>,
 }
 
 type Begun = Desk<Attached>;
@@ -112,7 +117,8 @@ pub struct Composer {
     on: Option<String>,
     moded: Option<(String, String)>,
     secret: Secret,
-    _held: [Subscription; 3],
+    checked: (String, bool),
+    _held: [Subscription; 4],
 }
 
 impl Asks for Composer {
@@ -127,10 +133,12 @@ impl Part for Composer {
             let mut field = Field::new(HINT, cx).many(px(220.));
             field.recalling = true;
             field.long = LONG_PASTE;
+            field.finds = Some(chips);
             field
         });
         let prompt = Some(field.entity_id());
         here.update(cx, |here, _| here.prompt = prompt);
+        open_desk(cx);
         let own = here.read(cx).prefs.own(ID);
         let this = Self {
             here,
@@ -141,6 +149,7 @@ impl Part for Composer {
                 }),
                 cx.observe_global::<Begun>(Self::hear_desk),
                 cx.observe_global::<Returned>(Self::hear_returned),
+                cx.observe_global::<Paper>(Self::hear_paper),
             ],
             field,
             attached: Vec::new(),
@@ -159,6 +168,7 @@ impl Part for Composer {
             on: None,
             moded: None,
             secret: Secret::default(),
+            checked: (String::new(), false),
         };
         this.wear(cx);
         cx.defer_in(window, |this, _, cx| this.collect(cx));
@@ -184,7 +194,7 @@ impl Part for Composer {
         match news {
             News::Leaving => self.leave(cx),
             News::Prefs => {
-                self.own = self.here.read(cx).prefs.own(ID);
+                self.own_now(cx);
                 self.wear(cx);
             }
             News::Entered => self.arrive(window, cx),
@@ -197,6 +207,7 @@ impl Part for Composer {
                 self.show_next(cx);
                 self.put_moved(cx);
                 self.sweep(cx);
+                self.clear_doubts(cx);
             }
             News::Prompt if self.writes(cx) => self.focus(window, cx),
             News::Words(text) => self.add_words(text, window, cx),
@@ -221,7 +232,7 @@ impl Part for Composer {
         let root = on::<_, Attach>(root, this, |this, window, cx| this.pick_files(window, cx));
         let root = on::<_, StopTurn>(root, this, |this, window, cx| this.stop(window, cx));
         let root = on::<_, SendOther>(root, this, |this, window, cx| this.command_enter(window, cx));
-        let root = on::<_, SendQueued>(root, this, |this, window, cx| this.hurry(0, window, cx));
+        let root = on::<_, SendQueued>(root, this, |this, window, cx| this.hurry_first(window, cx));
         let root = on::<_, PickModel>(root, this, |this, window, cx| {
             this.open_chooser(Which::Model, window, cx);
         });
@@ -268,6 +279,7 @@ impl Composer {
             let now = self.lay_down(cx);
             cx.default_global::<Begun>().hide(&key, now);
             self.sweep(cx);
+            file_drafts(cx);
         }
     }
 
@@ -434,6 +446,8 @@ impl Composer {
     fn typed(&mut self, event: FieldEvent, window: &mut Window, cx: &mut Context<Self>) {
         match event {
             FieldEvent::Changed => {
+                self.write_down(cx);
+                self.tell_writing(cx);
                 self.check_recall(cx);
                 self.check_secret(cx);
                 self.look_up(window, cx);
@@ -454,6 +468,13 @@ impl Composer {
             FieldEvent::Files => self.attach_clipboard(window, cx),
             FieldEvent::Take => self.take_next(cx),
             FieldEvent::Focused => {}
+        }
+    }
+
+    fn tell_writing(&self, cx: &gpui::App) {
+        let here = self.here.read(cx);
+        if let (Some(thread), Some(session)) = (here.thread_id(), &here.session) {
+            session.writes(thread, self.field.read(cx).text());
         }
     }
 

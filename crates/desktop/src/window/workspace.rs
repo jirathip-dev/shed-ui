@@ -3,7 +3,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use gpui::prelude::*;
-use gpui::{Context, Entity, FocusHandle, Focusable, Subscription, Window};
+use gpui::{App, Context, Entity, FocusHandle, Focusable, Subscription, Window};
 use shed_ui_client::Session;
 use shed_ui_core::{GitCall, Reply, Status, ThreadCall};
 use shed_ui_kit::{Theme, ends_with};
@@ -11,10 +11,11 @@ use shed_ui_kit::{Theme, ends_with};
 use super::apart::{into, show_in, tell_in};
 use crate::base::apart::main_window;
 use crate::base::here::{Dialog, Here, News, Open, Synced, View, Wish, fresh};
+use crate::base::paper::Paper;
 use crate::base::part::Asks;
 use crate::base::prefs::{Edge, Prefs};
 use crate::base::service;
-use crate::base::stops::inside;
+use crate::base::stops::{inside, up};
 use crate::base::text::lead;
 use crate::features::FEATURES;
 
@@ -33,6 +34,7 @@ pub struct Workspace {
     pub notices: Vec<Notice>,
     pub focus: FocusHandle,
     pub dragged: Option<Edge>,
+    pub unkept: Option<String>,
     _held: Vec<Subscription>,
 }
 
@@ -54,6 +56,7 @@ impl Workspace {
         vec![
             arranged,
             saved,
+            cx.observe_global_in::<Paper>(window, |this, _, cx| this.look_kept(cx)),
             ends_with(here, Here::end, cx),
             cx.subscribe_in(here, window, |this, _, wish, window, cx| this.grant(wish, window, cx)),
             cx.on_focus_lost(window, Self::focus_again),
@@ -86,9 +89,11 @@ impl Workspace {
             notices: Vec::new(),
             focus: cx.focus_handle(),
             dragged: None,
+            unkept: None,
             _held: held,
         };
         window.on_window_should_close(cx, Self::closing(cx));
+        this.look_kept(cx);
         this.connect(window, cx);
         if this.thread_id(cx).is_some() {
             this.spread(&News::Entered, window, cx);
@@ -98,6 +103,14 @@ impl Workspace {
         }
         this.focus_again(window, cx);
         this
+    }
+
+    fn look_kept(&mut self, cx: &mut Context<Self>) {
+        let now = cx.try_global::<Paper>().and_then(Paper::unkept);
+        if self.unkept.as_ref() != now {
+            self.unkept = now.cloned();
+            cx.notify();
+        }
     }
 
     pub fn connect(&mut self, window: &Window, cx: &mut Context<Self>) {
@@ -250,9 +263,15 @@ impl Workspace {
         }
     }
 
+    pub(super) fn back(&self, cx: &App) -> Option<String> {
+        let here = self.here.read(cx);
+        let own = here.page.as_ref().and_then(|(_, back)| back.clone());
+        own.or_else(|| here.page_place().and_then(up).map(str::to_owned))
+    }
+
     pub(crate) fn leave_page(&self, cx: &mut Context<Self>) {
         let here = self.here.read(cx);
-        if let Some(back) = here.page.as_ref().and_then(|(_, back)| back.clone()) {
+        if let Some(back) = self.back(cx) {
             self.go(back, cx);
         } else if here.page_place().is_some_and(inside) {
             let before = here.before.clone();
@@ -390,6 +409,7 @@ fn take(here: &mut Here) -> Option<Synced> {
             commands: d.commands.clone(),
             terminals: d.terminals.clone(),
             queued: d.queued.clone(),
+            keys: d.keys.clone(),
         });
     }
     Some(Synced { before, relinked })

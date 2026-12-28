@@ -23,7 +23,7 @@ generated in `.drover/arch.toml`. Never edit those by hand; on a merge conflict 
 
 | To add | Do this |
 |---|---|
-| A screen or settings page | `crates/service/src/pages/<name>.rs` with an `ENTRY`: the places it shows and the actions it does. Both apps draw it without new code. To put it in a menu add `crates/core/src/stops/<place>.rs` with a rank; leave gaps |
+| A screen or settings page | `crates/service/src/pages/<name>.rs` with an `ENTRY`: the places it shows and the actions it does. Both apps draw it without new code. To put it in a menu add `crates/core/src/stops/<place>.rs` with a rank, leaving gaps, and what it is for in one line; what is seldom needed goes under `.more()`, and pages that belong together share one entry with `.parts()`. First say what a page does for the person; addresses and folders go in `details()` at its end |
 | A feature of the macOS window | `crates/desktop/src/features/<name>.rs` with a `FEATURE`: shortcuts, palette entries, `/` commands, settings page and panel. It fills a `Slot`, hears `News` and sends a `Wish` |
 | A command | A case in its area: `crates/core/src/call`, `crates/service/src/calls`, `crates/ffi/src/shapes` and the tests. Prefer a page's action, which needs none of these |
 | A tool for agents | A file in `crates/service/src/own` with `TOOLS`, and its group in `own/mod.rs` |

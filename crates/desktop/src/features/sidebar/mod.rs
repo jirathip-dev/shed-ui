@@ -1,12 +1,16 @@
+mod carry;
 mod dialogs;
 mod folders;
 mod glance;
+mod groups;
+mod lines;
+mod list;
 mod menu;
 mod nap;
+mod place;
 mod places;
 mod relocate;
 mod row;
-mod shelf;
 mod undo;
 mod view;
 
@@ -14,14 +18,21 @@ use std::collections::BTreeSet;
 use std::time::Duration;
 
 use gpui::prelude::*;
-use gpui::{AnyElement, Context, Div, Entity, Focusable as _, KeyDownEvent, Subscription, Task, Window, actions};
+use gpui::{
+    AnyElement, Context, Div, Entity, FocusHandle, Focusable as _, KeyDownEvent, Subscription, Task, WeakEntity,
+    Window, actions, px,
+};
 use serde::{Deserialize, Serialize};
-use shed_ui_kit::{Field, FieldEvent, Icon};
+use shed_ui_core::{ListOrder, ListPart, Thread};
+use shed_ui_kit::{Field, FieldEvent, Icon, Reel};
 
 use crate::base::apart::own_window;
+use crate::base::carried::Carried;
 use crate::base::feature::{Feature, Key, Offer};
 use crate::base::here::{Here, News, View};
 use crate::base::part::{Asks, Part, Slot, fill, on, open};
+use groups::Renaming;
+use lines::{Folds, Line};
 use undo::Moved;
 
 actions!(
@@ -34,18 +45,25 @@ actions!(
         Next,
         Previous,
         Undo,
+        ByState,
         ByProject,
-        ShowDetails
+        NewestFirst,
+        ShowDetails,
+        ShowList,
+        PickPlace
     ]
 );
 
 const ID: &str = "sidebar";
+const ROW: f32 = 54.;
 const TICK: Duration = Duration::from_secs(20);
 
 #[derive(Default, Serialize, Deserialize)]
 #[serde(default)]
 struct Own {
-    turned: BTreeSet<String>,
+    folds: Folds,
+    order: Option<ListOrder>,
+    #[serde(skip_serializing)]
     by_project: bool,
 }
 
@@ -70,12 +88,24 @@ pub(crate) const FEATURE: Feature = Feature {
             42,
             "Details of the Row",
         ),
+        Key::new::<ShowList>("list", "Go to the list of threads", "cmd-shift-l", 62).item(
+            "View",
+            13,
+            "List of Threads",
+        ),
+        Key::new::<PickPlace>("place", "Put the thread in a group, or move it", "cmd-alt-g", 62).item(
+            "View",
+            48,
+            "Put in a Group…",
+        ),
         Key::new::<Undo>("undo-move", "Take back what moved a thread", "cmd-z", 60),
     ],
     offers: &[
         Offer::new::<NewThread>("New thread", Icon::Compose, 1),
         Offer::new::<NewAlone>("New thread without a project", Icon::Compose, 1),
-        Offer::new::<ByProject>("Group threads by project, or not", Icon::Folder, 7),
+        Offer::new::<ByState>("List threads by state", Icon::Folder, 7),
+        Offer::new::<ByProject>("List threads by project", Icon::Folder, 7),
+        Offer::new::<NewestFirst>("List the newest threads first", Icon::Folder, 7),
         Offer::new::<ToggleSidebar>("Toggle sidebar", Icon::Sidebar, 7),
     ],
     ..Feature::new(open::<Sidebar>)
@@ -89,8 +119,16 @@ pub struct Sidebar {
     tall: f32,
     pointed: Option<String>,
     pointing: Option<(String, Task<()>)>,
-    unfolded: BTreeSet<&'static str>,
     own: Own,
+    parts: Vec<ListPart>,
+    lines: Vec<Line>,
+    reel: Reel,
+    focus: FocusHandle,
+    in_list: bool,
+    cursor: Option<String>,
+    carrying: Option<WeakEntity<Carried>>,
+    renaming: Option<Renaming>,
+    fixed: Option<(String, BTreeSet<String>)>,
     picked: BTreeSet<String>,
     moved: Vec<Moved>,
     _held: Subscription,
@@ -122,7 +160,15 @@ impl Part for Sidebar {
             tall: 0.,
             pointed: None,
             pointing: None,
-            unfolded: BTreeSet::from(["Working"]),
+            parts: Vec::new(),
+            lines: Vec::new(),
+            reel: Reel::new(px(ROW)),
+            focus: cx.focus_handle(),
+            in_list: false,
+            cursor: None,
+            carrying: None,
+            renaming: None,
+            fixed: None,
             _held: held,
         }
     }
@@ -132,18 +178,31 @@ impl Part for Sidebar {
     }
 
     fn slot(&mut self, _: &Slot, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        self.in_list = self.focus.is_focused(window);
         self.tall = f32::from(window.viewport_size().height);
+        if cfg!(feature = "shots") {
+            self.note_spots(cx);
+        }
         let foot = fill(&self.here, &Slot::SidebarFoot, window, cx);
         Some(self.body(foot, cx).into_any_element())
     }
 
     fn hear(&mut self, news: &News, window: &mut Window, cx: &mut Context<Self>) {
         match news {
-            News::Synced(_) => self.resection(cx),
+            News::Synced(synced) if synced.before.is_some() => {
+                self.resection(cx);
+                self.write_name(window, cx);
+            }
             News::Undo => self.undo(window, cx),
             News::Next => self.onward(cx),
             News::Search => self.find(window, cx),
-            News::Entered => self.unpoint(cx),
+            News::Entered => {
+                self.unpoint(cx);
+                self.relist(cx);
+                if let Some(id) = self.here.read(cx).thread_id() {
+                    self.reel.reveal(&format!("thread/{id}"));
+                }
+            }
             _ => {}
         }
     }
@@ -157,7 +216,11 @@ impl Part for Sidebar {
         });
         let root = on::<_, Next>(root, this, |this, _, cx| this.step(true, cx));
         let root = on::<_, Undo>(root, this, |this, _, cx| this.tell_all(News::Undo, cx));
-        let root = on::<_, ByProject>(root, this, |this, _, cx| this.by_project(cx));
+        let root = on::<_, ByProject>(root, this, |this, _, cx| this.set_order(ListOrder::Project, cx));
+        let root = on::<_, ByState>(root, this, |this, _, cx| this.set_order(ListOrder::State, cx));
+        let root = on::<_, NewestFirst>(root, this, |this, _, cx| this.set_order(ListOrder::Newest, cx));
+        let root = on::<_, ShowList>(root, this, Self::show_list);
+        let root = on::<_, PickPlace>(root, this, |this, window, cx| this.choose_place(window, cx));
         let root = on::<_, ShowDetails>(root, this, |this, _, cx| this.point_here(cx));
         let root = on::<_, Previous>(root, this, |this, _, cx| this.step(false, cx));
         let this = this.clone();
@@ -189,7 +252,6 @@ impl Sidebar {
     fn sought(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.seeking = false;
         self.search.update(cx, |field, cx| field.set("", cx));
-        self.resection(cx);
         window.blur(cx);
         cx.notify();
     }
@@ -201,14 +263,16 @@ impl Sidebar {
         window.focus(&handle, cx);
     }
 
-    fn resection(&self, cx: &mut Context<Self>) {
+    fn resection(&mut self, cx: &mut Context<Self>) {
         let query = self.search.read(cx).text().to_owned();
-        self.here.update(cx, |here, cx| {
-            if let Some(session) = &here.session {
-                here.sections = session.store().sections(&query, here.filter.as_deref());
-            }
-            cx.notify();
+        let order = self.order();
+        let here = self.here.read(cx);
+        let parts = here.session.as_ref().map(|session| {
+            let store = session.store();
+            store.parts(&query, here.filter.as_deref(), order)
         });
+        self.parts = parts.unwrap_or_default();
+        self.relist(cx);
     }
 
     fn new_thread(&self, cx: &mut Context<Self>) {
@@ -218,8 +282,7 @@ impl Sidebar {
 
     fn beside(&self, down: bool, cx: &Context<Self>) -> Option<String> {
         let here = self.here.read(cx);
-        let mut all = self.in_order(cx);
-        all.retain(|t| own_window(&t.id, cx).is_none());
+        let all: Vec<&Thread> = self.listed().filter(|t| own_window(&t.id, cx).is_none()).collect();
         let at = all.iter().position(|t| Some(t.id.as_str()) == here.thread_id());
         let to = match (at, down) {
             (None, _) => Some(0),
@@ -243,10 +306,9 @@ impl Sidebar {
     }
 
     fn jump(&self, at: usize, cx: &mut Context<Self>) {
-        let mut all = self.in_order(cx);
-        all.retain(|t| !t.settled && t.snoozed.is_none());
-        if let Some(thread) = all.get(at) {
-            self.show(View::Thread(thread.id.clone()), cx);
+        let mut open = self.in_sight().filter(|t| !t.settled && t.snoozed.is_none());
+        if let Some(id) = open.nth(at).map(|t| t.id.clone()) {
+            self.show(View::Thread(id), cx);
         }
     }
 }

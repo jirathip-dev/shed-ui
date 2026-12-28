@@ -2,12 +2,11 @@ use std::time::Duration;
 
 use gpui::prelude::*;
 use gpui::{AnyElement, Context, Div, FontWeight, Hsla, div, px};
-use shed_ui_core::{Pull, Thread};
+use shed_ui_core::{Pull, RepoTag, Thread};
 use shed_ui_kit::{Icon, ROUND, Relief, Theme, beside, icon, rule};
 
 use super::Sidebar;
 use super::row::{pulls_menu, row_menu};
-use super::shelf::SETTLED;
 use crate::base::look::{pull_color, stand_look};
 use crate::base::part::Asks;
 use crate::base::text::now;
@@ -95,17 +94,14 @@ impl Sidebar {
             self.unpoint(cx);
             return;
         }
-        let s = &here.sections;
-        let folded = [("Working", &s.working), (SETTLED, &s.settled), ("Snoozed", &s.snoozed)];
-        let own = folded.iter().find(|(_, all)| all.iter().any(|t| t.id == id));
-        self.unfolded.extend(own.map(|(name, _)| *name));
+        self.reel.reveal(&format!("thread/{id}"));
         self.set_prefs(|p| p.sidebar_open = true, cx);
         self.no_menu(cx);
         (self.pointing, self.pointed) = (None, Some(id));
         cx.notify();
     }
 
-    pub(super) fn glance(&self, thread: &Thread, project: &str, cx: &Context<Self>) -> Option<AnyElement> {
+    pub(super) fn glance(&self, thread: &Thread, repos: &[RepoTag], cx: &Context<Self>) -> Option<AnyElement> {
         let menu = self.menu(&row_menu(thread), cx) || self.menu(&pulls_menu(thread), cx);
         if self.pointed.as_ref() != Some(&thread.id) || menu {
             return None;
@@ -113,6 +109,14 @@ impl Sidebar {
         let t = Theme::of(cx);
         let host = &self.here.read(cx).snap.host;
         let host = thread.moved.as_ref().map_or(host, |moved| &moved.name);
+        let mut names = repos.iter().map(|r| r.name.as_str());
+        let first = names.next().unwrap_or_default();
+        let others: Vec<&str> = names.collect();
+        let also = if others.is_empty() {
+            String::new()
+        } else {
+            format!(", also {}", others.join(", "))
+        };
         let (mark, color) = stand_look(thread.stand().0, &t);
         let glyph = if thread.worktree { Icon::Tree } else { Icon::Branch };
         let branch = thread.branch.clone().map(|branch| line(glyph, t.muted, branch));
@@ -139,7 +143,7 @@ impl Sidebar {
                     .text_color(t.fg)
                     .child(thread.title.clone()),
             )
-            .child(line(Icon::Machine, t.muted, format!("{project} on {host}")))
+            .child(line(Icon::Machine, t.muted, format!("{first} on {host}{also}")))
             .children(branch)
             .child(line(mark, color, thread.goes(now())))
             .child(line(Icon::Spark, t.muted, thread.hands()))

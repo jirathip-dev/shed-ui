@@ -138,6 +138,8 @@ pub struct Conversation {
     pub commands: Vec<Named>,
     pub terminals: Vec<String>,
     pub queued: Vec<String>,
+    /// The key of each waiting message, in the same order. An older service sends none.
+    pub keys: Vec<u64>,
 }
 
 /// A terminal's visible screen.
@@ -273,6 +275,7 @@ impl Connection {
             commands: detail.commands.clone(),
             terminals: detail.terminals.clone(),
             queued: detail.queued.clone(),
+            keys: detail.keys.clone(),
         })
     }
 

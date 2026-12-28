@@ -112,7 +112,7 @@ struct HomeView: View {
     }
 
     @ViewBuilder private func row(_ entry: Happening) -> some View {
-        let thread = model.snapshot?.threads.first { $0.id == entry.thread }
+        let thread = model.raised.first { $0.id == entry.thread }
         let button = Button { go(entry) } label: { HappeningRow(entry: entry) }.buttonStyle(.plain)
         if let thread {
             button.modifier(Holding(thread: thread, held: $held))
@@ -168,7 +168,7 @@ struct HappeningRow: View {
         HStack(alignment: .center, spacing: 12) {
             Image(systemName: entry.stand.symbol).foregroundStyle(entry.stand.color).frame(width: 22)
             VStack(alignment: .leading, spacing: 3) {
-                name.font(.subheadline).foregroundStyle(Tone.fg).lineLimit(2)
+                name.font(.subheadline).foregroundStyle(Tone.fg)
                 Text(words).font(.caption).foregroundStyle(Tone.muted).lineLimit(3)
                 if !entry.why.isEmpty { Text(entry.why).font(.caption).foregroundStyle(Tone.muted).lineLimit(2) }
             }

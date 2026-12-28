@@ -1,7 +1,9 @@
 use std::cmp::Reverse;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::fmt;
 use crate::model::{Project, Snapshot, Thread};
+use crate::needs::step;
 use crate::store::Sections;
 
 /// The threads of one project, for a list that is grouped by project.
@@ -56,26 +58,26 @@ pub fn folders(sections: &Sections, projects: &[Project]) -> Vec<Folder> {
     let mut threads: Vec<&Thread> = sections.open.iter().filter(|t| !t.pinned).collect();
     threads.extend(&sections.working);
     threads.sort_by_key(|t| Reverse((t.height(), &t.id)));
-    let of = |id: Option<&str>| -> Vec<Thread> {
-        let known = |t: &Thread| projects.iter().any(|p| Some(&p.id) == t.project.as_ref());
-        let own = threads.iter().filter(|t| match id {
-            Some(id) => t.project.as_deref() == Some(id),
-            None => !known(t),
-        });
-        own.map(|t| (*t).clone()).collect()
-    };
+    let known: BTreeSet<&str> = projects.iter().map(|p| p.id.as_str()).collect();
+    let mut by: BTreeMap<Option<&str>, Vec<Thread>> = BTreeMap::new();
+    for thread in threads {
+        let project = step(thread).project.as_deref().filter(|p| known.contains(p));
+        by.entry(project).or_default().push(thread.clone());
+    }
     let own = projects.iter().map(|p| Folder {
         project: Some(p.id.clone()),
         name: p.name.clone(),
         pinned: p.pinned,
-        threads: of(Some(&p.id)),
+        threads: by.remove(&Some(p.id.as_str())).unwrap_or_default(),
     });
-    let loose = Folder {
+    let mut all: Vec<Folder> = own.collect();
+    all.push(Folder {
         name: fmt::NO_PROJECT.to_owned(),
-        threads: of(None),
+        threads: by.remove(&None).unwrap_or_default(),
         ..Folder::default()
-    };
-    own.chain([loose]).filter(|f| !f.threads.is_empty()).collect()
+    });
+    all.retain(|f| !f.threads.is_empty());
+    all
 }
 
 #[cfg(test)]

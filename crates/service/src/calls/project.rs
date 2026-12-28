@@ -136,10 +136,10 @@ impl Hub {
         let old = std::mem::replace(&mut project.path, text.clone());
         let project = project.clone();
         world.db.save_project(&project)?;
-        drop(world);
         self.emit(Event::Project {
             project: Box::new(project.clone()),
         });
+        drop(world);
         self.follow_project(&own, Path::new(&old), &path)?;
         Ok(Reply::Project {
             project: Box::new(project),

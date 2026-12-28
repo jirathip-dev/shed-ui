@@ -5,33 +5,67 @@ use std::path::Path;
 use shed_client::proto::{EventKind, Phase, SteerOutcome};
 use shed_ui_core::{Body, Detail, Event, Item, Named, Project, Status, Thread};
 
-use crate::db::{Db, Record};
-use crate::fold::{Change, Fold};
+use crate::control::{KEY, Ledger};
+use crate::db::{Change, Db, Record};
+use crate::fold::{self, Fold};
 use crate::hub::{Live, World};
 use crate::{Error, fail, now};
 
 impl Live {
-    /// Every thread as it was saved, put right where the service stopped in the middle of something.
+    /// Every thread as it was saved.
     pub fn all(db: &mut Db) -> Result<BTreeMap<String, Self>, Error> {
-        let mut threads = BTreeMap::new();
         let mut records = db.records()?;
         db.learn_crews(&mut records)?;
-        for mut record in records {
-            let unlinked = crate::gone::unlink_trackers(&mut record.thread);
-            let named = record.name_prompts();
-            if let Some(out) = record.recovered() {
-                db.cut(&record, out.item, out.item)?;
-            }
-            if record.older_holds() | record.cut_short() | record.unanswered() | named | unlinked {
-                db.save(&record, &[])?;
-            }
-            threads.insert(record.thread.id.clone(), Self::again(record));
-        }
-        Ok(threads)
+        let live = |record: Record| {
+            let live = Self {
+                record,
+                ..Self::default()
+            };
+            (live.record.thread.id.clone(), live)
+        };
+        Ok(records.into_iter().map(live).collect())
     }
 }
 
 impl World {
+    /// Put right where the service stopped in the middle of something. Each thread is saved with the news in that.
+    pub fn recover(&mut self) -> Result<(), Error> {
+        let ids: Vec<String> = self.threads.keys().cloned().collect();
+        for id in ids {
+            let mut record = self.live(&id)?.record.clone();
+            let was = record.thread.clone();
+            let unlinked = crate::gone::unlink_trackers(&mut record.thread);
+            let named = record.name_prompts();
+            let out = record.recovered();
+            let gone: Vec<u64> = out.iter().map(|o| o.item).collect();
+            if record.older_holds() | record.cut_short() | record.unanswered() | named | unlinked | out.is_some() {
+                let mut ledger = self.ledger.clone();
+                record.line_up(&was, now());
+                self.notice(&was, &mut record).into_iter().for_each(|l| ledger.add(l));
+                ledger.sees(&was, &mut record.thread);
+                let change = Change {
+                    record: &record,
+                    items: &[],
+                    gone: &gone,
+                };
+                self.write(&[change], ledger)?;
+            }
+            let mut live = Live::again(record);
+            live.record.thread.control = self.ledger.in_charge(&id);
+            self.threads.insert(id, live);
+        }
+        Ok(())
+    }
+
+    /// Save threads and what is kept for the control thread, all or nothing. Nothing else writes the latter.
+    pub fn write(&mut self, changes: &[Change<'_>], ledger: Ledger) -> Result<(), Error> {
+        let new = self.unwritten || ledger != self.ledger;
+        let kept = new.then(|| serde_json::to_string(&ledger)).transpose()?;
+        self.db.write(changes, kept.map(|json| (KEY, json)))?;
+        (self.ledger, self.unwritten) = (ledger, false);
+        Ok(())
+    }
+
     pub fn live(&mut self, id: &str) -> Result<&mut Live, Error> {
         self.threads
             .get_mut(id)
@@ -124,6 +158,7 @@ impl World {
             commands: live.offered(),
             terminals: live.shells.clone(),
             queued: live.record.queued(),
+            keys: live.record.keys(),
             at: 0,
         })
     }
@@ -143,17 +178,52 @@ impl World {
 
     /// Change a thread and save it, without a word to the clients.
     pub fn keep(&mut self, id: &str, change: impl FnOnce(&mut Record)) -> Result<(), Error> {
+        self.keep_with(id, change, |_| ())
+    }
+
+    /// The same together with a change of what is kept for the control thread.
+    pub fn keep_with(
+        &mut self,
+        id: &str,
+        change: impl FnOnce(&mut Record),
+        rule: impl FnOnce(&mut Ledger),
+    ) -> Result<(), Error> {
         let mut record = self.live(id)?.record.clone();
         change(&mut record);
-        self.store(id, record, &[])
+        self.store_with(id, record, &[], rule)
     }
 
     /// Save a thread as `record`, with the entries that changed. When the disk refuses, nothing changes here either.
-    pub fn store(&mut self, id: &str, mut record: Record, items: &[Item]) -> Result<(), Error> {
+    pub fn store(&mut self, id: &str, record: Record, items: &[Item]) -> Result<(), Error> {
+        self.store_with(id, record, items, |_| ())
+    }
+
+    /// The same together with a change of what is kept for the control thread.
+    pub fn store_with(
+        &mut self,
+        id: &str,
+        mut record: Record,
+        items: &[Item],
+        rule: impl FnOnce(&mut Ledger),
+    ) -> Result<(), Error> {
         self.catch_up()?;
-        record.line_up(&self.live(id)?.record.thread, now());
-        self.db.save(&record, items)?;
-        self.live(id)?.record = record;
+        let live = self.live(id)?;
+        let (was, fresh) = (live.record.thread.clone(), live.fresh.clone());
+        record.line_up(&was, now());
+        let mut ledger = self.ledger.clone();
+        rule(&mut ledger);
+        ledger.sees(&was, &mut record.thread);
+        let news = self.notice(&was, &mut record);
+        fresh.into_iter().chain(news).for_each(|l| ledger.add(l));
+        let change = Change {
+            record: &record,
+            items,
+            gone: &[],
+        };
+        self.write(&[change], ledger)?;
+        let live = self.live(id)?;
+        live.record = record;
+        live.fresh.clear();
         Ok(())
     }
 
@@ -163,10 +233,30 @@ impl World {
     }
 
     fn flush(&mut self) -> Result<(), (String, Error)> {
-        for (id, live) in self.threads.iter_mut().filter(|(_, l)| l.dirty) {
-            let saved = self.db.mend(&live.record, &live.unsaved, &live.gone);
-            saved.map_err(|why| (id.clone(), why))?;
-            (live.unsaved, live.gone, live.dirty) = (Vec::new(), Vec::new(), false);
+        let owing = self.threads.iter().filter(|(_, l)| l.dirty);
+        let ids: Vec<String> = owing.map(|(id, _)| id.clone()).collect();
+        for id in ids {
+            let Some(mut live) = self.threads.remove(&id) else {
+                continue;
+            };
+            let mut ledger = self.ledger.clone();
+            live.fresh.iter().for_each(|line| ledger.add(line.clone()));
+            let change = Change {
+                record: &live.record,
+                items: &live.unsaved,
+                gone: &live.gone,
+            };
+            let done = self.write(&[change], ledger);
+            if done.is_ok() {
+                live.fresh.clear();
+                (live.unsaved, live.gone, live.dirty) = (Vec::new(), Vec::new(), false);
+            }
+            self.threads.insert(id.clone(), live);
+            done.map_err(|why| (id, why))?;
+        }
+        if self.unwritten {
+            let ledger = self.ledger.clone();
+            self.write(&[], ledger).map_err(|why| (String::new(), why))?;
         }
         Ok(())
     }
@@ -178,6 +268,7 @@ impl World {
         change(&mut live.record);
         live.record.line_up(&was, now());
         live.dirty = true;
+        self.notice_on(id, &was);
         self.catch_up().ok();
         Ok(())
     }
@@ -190,7 +281,7 @@ impl World {
 
     /// Add an entry to a thread's timeline, save it and tell every client.
     pub fn say(&mut self, id: &str, emit: &dyn Fn(Event), body: Body) -> Result<u64, Error> {
-        let Change::Item(item) = self.fold(id)?.add(now(), body) else {
+        let fold::Change::Item(item) = self.fold(id)?.add(now(), body) else {
             return fail("no item");
         };
         let (at, record) = (item.id, self.live(id)?.record.clone());
@@ -282,6 +373,9 @@ impl World {
     }
 
     fn absorb(&mut self, id: &str, kind: &EventKind, emit: &mut dyn FnMut(Event)) -> bool {
+        if let Some(prompt) = heard(kind) {
+            self.takes_off(id, prompt);
+        }
         let Some(live) = self.threads.get_mut(id) else {
             return false;
         };
@@ -305,13 +399,13 @@ impl World {
         for change in fold.apply(kind, now()) {
             next |= live.change(id, change, &mut items, emit);
         }
+        live.hush(&before);
         let turn = matches!(kind, EventKind::Turn { .. });
-        self.follow(id, &items, (&before, turn), now());
+        self.follow(id, &items, (&before, turn), now(), emit);
         let Some(live) = self.threads.get_mut(id) else {
             return next;
         };
         let modes = (live.modes != modes).then(|| live.modes.clone());
-        live.hush(&before);
         if live.record.thread != before {
             emit(Event::Thread {
                 thread: Box::new(live.record.thread.clone()),

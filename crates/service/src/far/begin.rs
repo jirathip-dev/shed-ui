@@ -104,7 +104,7 @@ impl Hub {
 
     fn roomiest(&self, start: &StartThread) -> Result<Option<Goal>, Error> {
         let (spread, needs) = (self.spread(), self.needs(start)?);
-        let bound = start.beside.is_some() || start.group.is_some() || start.repos.is_some();
+        let bound = start.beside.is_some() || start.repos.is_some();
         if !spread.on || bound || needs.repo.is_none() || !self.known_elsewhere(start, &needs) {
             return Ok(None);
         }
@@ -137,9 +137,6 @@ impl Hub {
     fn chosen(&self, start: &StartThread, wanted: &str) -> Result<Goal, Error> {
         let (computer, needs) = (self.computer(wanted)?, self.needs(start)?);
         let name = &computer.name;
-        if start.group.is_some() {
-            return fail("A group holds only threads of this computer. Start this one here");
-        }
         if computer.level < needs.most {
             return fail(format!("The link to {name} only allows threads that ask first"));
         }
@@ -194,6 +191,7 @@ impl Hub {
                 "mode": start.mode.as_deref().filter(|_| same).unwrap_or_default(),
                 "worktree": needs.base.is_some(),
                 "base": needs.base.as_deref().unwrap_or_default(), "repos": start.repos,
+                "group": start.group.as_deref().unwrap_or_default(),
                 "once": once,
                 "access": if start.access == Access::Full { "full" } else { "ask" },
             });

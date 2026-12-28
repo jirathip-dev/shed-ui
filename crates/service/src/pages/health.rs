@@ -1,7 +1,7 @@
 use shed_ui_core::graph::{Graph, GraphKind};
 use shed_ui_core::{Block, Glyph, Outcome, Page, Row, Tone, fmt};
 
-use super::{Args, Doors, done, empty, sure, tabs, unknown};
+use super::{Args, Doors, details, done, empty, long, sure, tabs, unknown};
 use crate::health::{Entry, Level, end, tasks};
 use crate::hub::Hub;
 use crate::{Error, now};
@@ -99,11 +99,12 @@ impl Hub {
         let blocks = if found.is_empty() {
             vec![empty("Nothing was written yet")]
         } else {
-            found.iter().map(line).collect()
+            let file = long("File", journal.file().display().to_string());
+            found.iter().map(line).chain(details(vec![file])).collect()
         };
         back(Page {
             title: "Log".into(),
-            about: journal.file().display().to_string(),
+            about: "What the service did and what went wrong, the latest first.".into(),
             tabs: tabs("log", on, &[("all", "Everything"), ("bad", "Problems")]),
             actions: vec![sure("Clear", "health.clear", "Delete the log?")],
             blocks,

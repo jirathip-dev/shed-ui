@@ -26,7 +26,7 @@ impl EntityInputHandler for Field {
 
     fn set_selected_text_range(&mut self, range: Range<usize>, _: &mut Window, cx: &mut Context<Self>) {
         let range = self.edit.from_utf16(&range);
-        self.edit.select(&range);
+        self.select(&range);
         cx.notify();
     }
 

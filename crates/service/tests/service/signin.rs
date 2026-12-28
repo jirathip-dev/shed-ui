@@ -150,7 +150,7 @@ fn a_person_signs_in_from_the_card_and_the_agent_stays_in() {
     let site = Site::open(&rig, true);
     added(&rig, &site);
     let id = rig.start(&rig.project(false), false).id;
-    let refused = hello(&mut Agent::of(&rig, 0));
+    let refused = hello(&mut Agent::of(&rig, &id));
     assert!(refused["error"]["message"].as_str().unwrap().contains("has to sign in"));
     let card = until("the card", || rig.detail(&id).approval);
     assert_eq!(card.tool, "notes needs you to sign in");
@@ -187,11 +187,11 @@ fn a_person_signs_in_from_the_card_and_the_agent_stays_in() {
         files: Vec::new(),
         now: false,
     });
-    let mut agent = Agent::of(&rig, 1);
+    let mut agent = Agent::again(&rig, &id, 1);
     assert_eq!(hello(&mut agent)["result"]["by"], "Bearer a1");
     site.good.lock().unwrap().0 = 2;
     assert_eq!(agent.ask("tools/list", &json!({}))["by"], "Bearer a2");
-    let mut late = Agent::of(&rig, 1);
+    let mut late = Agent::again(&rig, &id, 1);
     assert_eq!(hello(&mut late)["result"]["by"], "Bearer a2");
     assert_eq!(site.trades(), 2);
 

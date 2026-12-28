@@ -179,6 +179,28 @@ impl Thread {
         }
     }
 
+    /// What is worth telling about a thread that stood at `was` before.
+    #[must_use]
+    pub const fn news(&self, was: Status) -> Option<&'static str> {
+        match (was, self.status) {
+            (Status::Approval, Status::Approval) | (Status::Failed, Status::Failed) => None,
+            (_, Status::Approval) => Some("Needs your answer"),
+            (_, Status::Failed) => Some("Stopped with an error"),
+            (_, Status::Idle) if was.busy() && self.limit.is_some() => Some("Reached its usage limit"),
+            (_, Status::Idle) if was.busy() && !self.settled && (self.unread || !self.control) => Some("Finished"),
+            _ => None,
+        }
+    }
+
+    /// Keep the control thread in the list. One that is put away or goes on elsewhere is none any more.
+    pub fn stay_in_control(&mut self) {
+        let left = self.moved.as_ref().is_some_and(|m| !m.under_way());
+        self.control = self.control && !self.archived && !left && self.parent.is_none();
+        if self.control {
+            (self.settled, self.snoozed) = (false, None);
+        }
+    }
+
     /// What a search says of it.
     #[must_use]
     pub fn found(&self, now: u64) -> String {

@@ -1,6 +1,7 @@
 use shed_ui_core::{GitCall, Linked, Status, Thread, ThreadCall, Tie};
 
 use crate::answers::{Answer::Refused, given};
+use crate::late::handed;
 use crate::own::Agent;
 use crate::rig::{Rig, rig, rows, until};
 use crate::sites::{PULL, on_github};
@@ -22,7 +23,7 @@ fn an_agent_that_watches_its_pull_request_hears_what_happens() {
     let rig = rig();
     let project = on_github(&rig);
     let id = rig.start(&project, false).id;
-    let agent = Agent::of(&rig, 0);
+    let agent = Agent::of(&rig, &id);
     let watch = |link: &str| agent.call("watch_pull_request", &serde_json::json!({"watch": true, "link": link}));
     assert!(!watch("").0 && !watch("seven").0);
     assert!(watch("https://github.com/o/r/pull/7").0);
@@ -30,6 +31,7 @@ fn an_agent_that_watches_its_pull_request_hears_what_happens() {
     rig.hub.mind_pulls();
     assert_eq!(rig.asked(), "");
     until("the prompt", || (rig.prompts().len() == 1).then_some(()));
+    handed(&rig, &id, "Fix the login page");
     rig.finish(&id, "Fix the login page", "Done");
     rig.hub.mind_pulls();
     assert_eq!(rig.prompts().len(), 1);
@@ -40,6 +42,7 @@ fn an_agent_that_watches_its_pull_request_hears_what_happens() {
         heard.contains("The check test failed.") && !heard.contains("Nice"),
         "{heard}"
     );
+    handed(&rig, &id, &heard);
     rig.finish(&id, &heard, "Fixed");
     stands(&rig, "OPEN", "MERGED");
     rig.hub.mind_pulls();
@@ -55,7 +58,7 @@ fn news_of_a_pull_request_waits_until_a_stop_is_settled() {
     let project = on_github(&rig);
     let id = rig.start(&project, false).id;
     let link = serde_json::json!({"watch": true, "link": "https://github.com/o/r/pull/7"});
-    assert!(Agent::of(&rig, 0).call("watch_pull_request", &link).0);
+    assert!(Agent::of(&rig, &id).call("watch_pull_request", &link).0);
     until("the prompt", || (rig.prompts().len() == 1).then_some(()));
     rig.finish(&id, "Fix the login page", "Done");
     stands(&rig, "FAILURE", "");
@@ -135,7 +138,7 @@ fn a_thread_is_linked_to_more_than_its_own_pull_request() {
     site(&PULL.replace("OPEN", "MERGED"));
     rig.hub.look_at_linked();
     assert_eq!(now()[0].state.as_deref(), Some("merged"));
-    let agent = Agent::of(&rig, 0);
+    let agent = Agent::of(&rig, &id);
     let tool = |given: serde_json::Value| agent.call("link_item", &given).0;
     let plan = "https://example.com/plan?x=1";
     let other = "https://example.com/plan?x=2";

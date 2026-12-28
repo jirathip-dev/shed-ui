@@ -7,25 +7,6 @@ use crate::{Error, fail};
 
 const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 
-const OLDEST: (u32, u32) = (2, 31);
-
-fn too_old(said: &str) -> Option<String> {
-    let mut parts = said.split_whitespace().nth(2)?.split('.').map(str::parse::<u32>);
-    let found = (parts.next()?.ok()?, parts.next()?.ok()?);
-    let ((major, minor), (least, more)) = (found, OLDEST);
-    (found < OLDEST).then(|| format!("Git {major}.{minor} is too old. Install {least}.{more} or newer"))
-}
-
-/// Why the git of this computer cannot be used, if so.
-#[must_use]
-pub fn unfit() -> Option<String> {
-    match run(Path::new("/"), "git", &["--version"]) {
-        Ok((true, said, _)) => too_old(&said),
-        Ok((false, _, why)) => Some(why.trim().to_owned()),
-        Err(why) => Some(why.0),
-    }
-}
-
 pub(crate) fn path_var() -> String {
     let home = std::env::var("HOME").unwrap_or_default();
     let have = std::env::var("PATH").unwrap_or_default();
@@ -534,22 +515,6 @@ pub(crate) mod tests {
             ["a.txt", "new file.txt"]
         );
         assert!(commit(at, "  ", &[]).is_err());
-    }
-
-    #[test]
-    fn only_a_git_that_is_too_old_is_turned_away() {
-        for good in [
-            "git version 2.31.0",
-            "git version 2.43.0",
-            "git version 3.0.1 (Apple Git-155)",
-            "git",
-        ] {
-            assert_eq!(too_old(good), None, "{good}");
-        }
-        for bad in ["git version 2.30.9", "git version 1.99.windows.1"] {
-            assert!(too_old(bad).unwrap().contains("Install 2.31"), "{bad}");
-        }
-        assert_eq!(unfit(), None);
     }
 
     #[test]

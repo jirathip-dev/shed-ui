@@ -28,10 +28,12 @@ mkdir -p "$icons"
 trap 'rm -rf "$(dirname "${icons:?}")"' EXIT
 draw() {
     art="$root/apple/macos-icon.png"
-    [ "$1" -ge 48 ] || art="$root/apple/macos-icon-small.png"
+    [ "$1" -gt 64 ] || art="$root/apple/macos-icon-small.png"
     sips -z "$1" "$1" "$art" --out "$icons/icon_$2.png" >/dev/null
 }
-for size in 16 32 128 256 512; do
+# Below 64 pixels macOS puts any picture of its own into a grey frame. Without one it shrinks that of 64.
+draw 64 32x32@2x
+for size in 128 256 512; do
     draw "$size" "${size}x${size}"
     draw "$((size * 2))" "${size}x${size}@2x"
 done

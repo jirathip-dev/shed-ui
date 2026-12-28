@@ -1,6 +1,6 @@
 use shed_ui_core::{Action, Block, Glyph, Outcome, Page, Row, Tone};
 
-use super::{Args, Doors, done, section, sure, unknown};
+use super::{Args, Doors, details, done, long, section, sure, unknown};
 use crate::chrome::{fetch, own};
 use crate::hub::Hub;
 use crate::{Error, fail};
@@ -11,8 +11,10 @@ pub(super) const ENTRY: Doors = Doors {
 };
 
 pub const PLACE: &str = "chrome";
-const ABOUT: &str = "Agents use the browser beside a thread in the macOS app. While no app is open they use one without \
-                     a window on this computer, with an empty profile for each thread and none of your sign-ins. Watch it under Live in the thread.";
+const ABOUT: &str = "Agents see the web with it while no app is open. It has none of your sign-ins. Watch it under Live in \
+                     the thread.";
+const HOW: &str = "In the macOS app agents use the browser beside a thread. Without an app they get one without a window \
+                   on this computer, with an empty profile for each thread";
 
 impl Hub {
     pub(super) fn chrome_page(&self) -> Page {
@@ -25,8 +27,8 @@ impl Hub {
                 .tag("Ready", Tone::Good)
                 .act(get("Update"))
                 .act(sure("Remove", "chrome.drop", "Remove this browser?")),
-            (None, Some(program)) => row
-                .about(program.display().to_string())
+            (None, Some(_)) => row
+                .about("Agents use the one of this computer")
                 .tag("Ready", Tone::Good)
                 .act(get("Get its own")),
             (None, None) => row
@@ -48,8 +50,13 @@ impl Hub {
             row.thread = Some(thread);
             blocks.push(row.into());
         }
+        let program = self.browser().filter(|_| own.is_none());
+        let program = program.map(|p| long("Program", p.display().to_string()));
+        blocks.extend(details(
+            program.into_iter().chain([long("How it works", HOW)]).collect(),
+        ));
         Page {
-            title: "Agents' browser".into(),
+            title: "Browser".into(),
             about: ABOUT.into(),
             blocks,
             refresh: 5,

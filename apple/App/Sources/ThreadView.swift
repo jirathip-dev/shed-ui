@@ -8,9 +8,10 @@ struct ThreadView: View {
     @State private var panel: Panel?
     @State private var renaming: Thread?
     @State private var deleting: Thread?
-    @State private var grouping: Thread?
+    @State private var grouping: [Thread]?
     @State private var napping: Thread?
     @State private var using: Thread?
+    @State private var asking: Asked?
     @State private var browser = Browser()
     @State private var reader = Reader()
     @State private var side: Side?
@@ -56,7 +57,7 @@ struct ThreadView: View {
             }
             .environment(reader)
             .onDisappear { if panel == nil { reader.stop() } }
-            .modifier(ThreadDialogs(renaming: $renaming, deleting: $deleting, grouping: $grouping, napping: $napping, using: $using))
+            .modifier(ThreadDialogs(renaming: $renaming, deleting: $deleting, grouping: $grouping, napping: $napping, using: $using, asking: $asking))
             .modifier(LinkDialog(thread: id, shown: $linking))
             .sheet(item: $asked) { AskView(asked: $0) { _ in Task { await model.refreshGit() } } }
             .sheet(item: $side) { SideForm(side: $0) }
@@ -109,7 +110,7 @@ struct ThreadView: View {
                     Button("Publish repository", systemImage: "arrow.up.circle") { publish(project) }
                 }
                 Divider()
-                ThreadMenu(thread: thread, rename: { renaming = thread }, delete: { deleting = thread }, group: { grouping = thread }, nap: { napping = thread }, use: { using = thread }, open: { panel = .pull($0) })
+                ThreadMenu(thread: thread, rename: { renaming = thread }, delete: { deleting = thread }, group: { grouping = [thread] }, nap: { napping = thread }, use: { using = thread }, open: { panel = .pull($0) }, ask: { asking = Asked(action: $0) })
             }
         }
     }

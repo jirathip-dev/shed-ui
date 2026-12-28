@@ -10,6 +10,7 @@ use crate::home::Home;
 use crate::job::Job;
 use crate::linked::Linked;
 use crate::mention;
+use crate::repos::WorkedIn;
 use crate::screen::Screen;
 use crate::shared::{Extent, Script, Shared};
 use crate::sketch::Sketch;
@@ -102,6 +103,8 @@ pub struct Thread {
     pub working_since: Option<u64>,
     pub settled: bool,
     pub pinned: bool,
+    /// It keeps an eye on the others for the person; there is at most one.
+    pub control: bool,
     /// Finished since it was last opened.
     pub unread: bool,
     pub error: Option<String>,
@@ -153,6 +156,8 @@ pub struct Thread {
     pub merged: Option<u64>,
     /// The agents it had, in order, the current one last; [`Thread::crew`] reads them.
     pub agents: Vec<Hand>,
+    /// Where it changed files or opened a pull request, the latest first; [`Thread::repositories`] reads them.
+    pub repos: Vec<WorkedIn>,
 }
 
 /// The other computer a thread moved to.
@@ -161,6 +166,14 @@ pub struct Moved {
     pub name: String,
     /// The page that shows it there.
     pub place: String,
+}
+
+impl Moved {
+    /// Whether the other computer did not say yet that the thread arrived.
+    #[must_use]
+    pub fn under_way(&self) -> bool {
+        self.place.starts_with("computer/")
+    }
 }
 
 /// A usage limit a thread ran into.
@@ -177,19 +190,6 @@ impl Thread {
     #[must_use]
     pub fn link(&self) -> String {
         mention::link(&self.title, &format!("{}{}", mention::THREAD_LINK, self.id))
-    }
-
-    /// What is worth telling about a thread that stood at `was` before.
-    #[must_use]
-    pub const fn news(&self, was: Status) -> Option<&'static str> {
-        match (was, self.status) {
-            (Status::Approval, Status::Approval) | (Status::Failed, Status::Failed) => None,
-            (_, Status::Approval) => Some("Needs your answer"),
-            (_, Status::Failed) => Some("Stopped with an error"),
-            (_, Status::Idle) if was.busy() && self.limit.is_some() => Some("Reached its usage limit"),
-            (_, Status::Idle) if was.busy() && !self.settled => Some("Finished"),
-            _ => None,
-        }
     }
 }
 
@@ -331,6 +331,9 @@ pub struct Detail {
     pub terminals: Vec<String>,
     /// Prompts held until the running turn ends.
     pub queued: Vec<String>,
+    /// What tells each of them from every other one, in the same order. An older service sends none.
+    #[serde(default)]
+    pub keys: Vec<u64>,
     /// The number of the last event it already holds.
     #[serde(default)]
     pub at: u64,
@@ -397,59 +400,6 @@ pub struct Snapshot {
     pub home: Option<Home>,
 }
 
-/// A checkout's git state.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Git {
-    pub repo: bool,
-    pub branch: String,
-    pub base: Option<String>,
-    /// Commits the base branch does not have.
-    pub commits: u32,
-    pub ahead: u32,
-    pub behind: u32,
-    pub upstream: bool,
-    pub remote: Option<String>,
-    pub additions: u32,
-    pub deletions: u32,
-    pub files: Vec<Changed>,
-    /// The repository this is about, when it is not the folder itself.
-    #[serde(default)]
-    pub at: Option<String>,
-    /// Every repository there is, when there are several.
-    #[serde(default)]
-    pub repos: Vec<Repo>,
-}
-
-/// One of the repositories of a thread.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Repo {
-    /// None: the folder itself.
-    pub name: Option<String>,
-    pub branch: String,
-    pub changed: u32,
-    /// The thread's worktree does not have it yet.
-    pub missing: bool,
-    pub pull_request: Option<String>,
-}
-
-impl Git {
-    /// Whether there is something left to commit, push or open a pull request for.
-    #[must_use]
-    pub fn unfinished(&self, pull_request: bool) -> bool {
-        let unseen = (self.commits > 0 && !pull_request) || (!self.upstream && self.base.is_none());
-        !self.files.is_empty() || self.ahead > 0 || (self.remote.is_some() && unseen)
-    }
-}
-
-/// One changed file.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Changed {
-    pub path: String,
-    pub code: String,
-    pub additions: u32,
-    pub deletions: u32,
-}
-
 /// One entry of a folder.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Entry {
@@ -494,6 +444,8 @@ pub enum Event {
     Queue {
         thread: String,
         queued: Vec<String>,
+        #[serde(default)]
+        keys: Vec<u64>,
     },
     Offers {
         thread: String,
@@ -528,7 +480,7 @@ pub enum Event {
 
 #[cfg(test)]
 mod tests {
-    use super::{Approval, Choice, Git, Status, Thread};
+    use super::{Approval, Choice, Status, Thread};
 
     #[test]
     fn only_a_change_is_news() {
@@ -544,19 +496,13 @@ mod tests {
         assert_eq!(news(Status::Working, Status::Approval), Some("Needs your answer"));
         assert_eq!(news(Status::Approval, Status::Approval), None);
         assert_eq!(news(Status::Approval, Status::Working), None);
-    }
-
-    #[test]
-    fn a_pushed_branch_still_needs_its_pull_request() {
-        let pushed = Git {
-            base: Some("origin/main".into()),
-            commits: 1,
-            upstream: true,
-            remote: Some("origin".into()),
-            ..Git::default()
+        let control = |unread| Thread {
+            control: true,
+            unread,
+            ..Thread::default()
         };
-        assert!(pushed.unfinished(false));
-        assert!(!pushed.unfinished(true));
+        assert_eq!(control(true).news(Status::Working), Some("Finished"));
+        assert_eq!(control(false).news(Status::Working), None);
     }
 
     #[test]

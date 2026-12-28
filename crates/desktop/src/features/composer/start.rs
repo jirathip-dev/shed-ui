@@ -1,11 +1,12 @@
 use gpui::{App, Context, Window};
 use shed_ui_core::call::{Picked, StartThread};
-use shed_ui_core::{Named, Reply, ThreadCall};
+use shed_ui_core::{Named, Reply, ThreadCall, keys};
 
 use super::Composer;
 use super::attach::Attached;
-use super::desk::came_back;
+use super::desk::{came_back, uploaded};
 use crate::base::here::{News, View};
+use crate::base::paper::leaves;
 use crate::base::part::Asks;
 
 #[derive(Clone)]
@@ -16,6 +17,11 @@ struct Unsent {
 }
 
 impl Unsent {
+    fn leaves(&self, cx: &mut App) -> String {
+        let holds = !keys::within(&self.text).is_empty();
+        leaves(&self.key, &self.text, uploaded(self.files.clone()), holds, cx)
+    }
+
     fn refused(self, why: String, cx: &mut App) {
         came_back(&self.key, (self.text, self.files), Some(why), cx);
     }
@@ -68,8 +74,8 @@ impl Composer {
         if text.is_empty() && self.attached.is_empty() || !self.writes(cx) || self.command(&text, cx) {
             return;
         }
-        if self.attached.iter().any(|a| a.upload.is_none()) {
-            self.notice("Wait until the attachments are ready", true, cx);
+        if let Some(why) = self.unready() {
+            self.notice(why, true, cx);
             return;
         }
         let unsent = Unsent {
@@ -106,7 +112,8 @@ impl Composer {
                 unsent.refused(why, cx);
             }
         };
-        self.ask_safely(call, window, cx, then, |result, cx| {
+        let sending = (gone.leaves(cx), call.into());
+        self.send_safely(sending, window, cx, then, |result, cx| {
             if let Err(why) = result {
                 gone.refused(why, cx);
             }
@@ -125,7 +132,7 @@ impl Composer {
         cx: &mut Context<Self>,
     ) -> bool {
         let Some(start) = self.beginning(project, &unsent, cx) else {
-            self.notice("Install an agent first, under Settings, Agents", true, cx);
+            self.notice("Install an agent first, under Settings, Agents and accounts", true, cx);
             return false;
         };
         if std::mem::replace(&mut self.starting, true) {
@@ -148,7 +155,8 @@ impl Composer {
                 this.show(view, cx);
             }
         };
-        self.ask_safely(ThreadCall::Start(start), window, cx, then, |result, cx| {
+        let sending = (gone.leaves(cx), ThreadCall::Start(start).into());
+        self.send_safely(sending, window, cx, then, |result, cx| {
             if let Err(why) = result {
                 gone.refused(why, cx);
             }

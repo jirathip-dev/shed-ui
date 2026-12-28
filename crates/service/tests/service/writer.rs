@@ -87,7 +87,7 @@ fn a_title_is_only_written_when_it_is_wanted() {
     assert_eq!(title(&rig, &short), "Fix the lamp");
     assert_eq!(title(&rig, &long), "The lamp in the hall");
     assert!(
-        rows(&rig.page("source"))
+        rows(&rig.page("writer"))
             .iter()
             .any(|r| r.about.contains("New threads keep"))
     );

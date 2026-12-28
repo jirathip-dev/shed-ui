@@ -95,7 +95,7 @@ fn ask(hub: &Arc<Hub>, own: &str, given: &Value) -> Result<String, Error> {
     }
     hub.settle_offer(own, CARD)?;
     let title = format!("Link {name}?");
-    let why = "This agent would like to use another computer of yours. Make a code there under Settings, Other apps.";
+    let why = "This agent would like to use another computer of yours. Make a code there under Settings, Devices and other apps.";
     let form = link_form(text(given, "address")).arg("thread", own);
     hub.offer(own, [&title, why], form, CARD)?;
     Ok("The person sees a card for it. End your turn; a message comes when it is linked".into())

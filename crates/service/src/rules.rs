@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use shed_ui_core::{Status, Thread, Tie};
 
 use crate::awake::Awake;
+use crate::ground::holder;
 use crate::health::{Level, Reading};
 use crate::hub::Hub;
 use crate::{Error, moment, now};
@@ -69,7 +70,13 @@ fn due(thread: &Thread, rules: &Rules, now: u64) -> Option<Due> {
     if thread.snoozed.is_some_and(|at| at <= now) {
         return Some(Due::Wake);
     }
-    if thread.status.busy() || thread.pinned || thread.watched || thread.archived || thread.snoozed.is_some() {
+    if thread.status.busy()
+        || thread.pinned
+        || thread.control
+        || thread.watched
+        || thread.archived
+        || thread.snoozed.is_some()
+    {
         return None;
     }
     if thread.settled {
@@ -88,6 +95,18 @@ impl Hub {
         self.world().db.get("rules").ok().flatten().unwrap_or_default()
     }
 
+    fn mind_all(self: &Arc<Self>, up: u64) {
+        self.tidy(now());
+        self.mind_limits(now());
+        self.mind_control(now());
+        self.mind_deeds(now());
+        self.show_home(now());
+        self.mind_open(now(), up);
+        self.run_due(now());
+        self.drop_old_secrets();
+        self.mind_leaves(now());
+    }
+
     /// Do what has come due, for as long as the service runs.
     pub fn keep(self: Arc<Self>) {
         let started = format!("Started version {}", env!("CARGO_PKG_VERSION"));
@@ -103,7 +122,7 @@ impl Hub {
             }
         });
         std::thread::spawn(move || {
-            let git = git::unfit();
+            let git = shed_ui_forge::fit::unfit();
             loop {
                 nurse.mark_online(now()).ok();
                 nurse.feel(Reading {
@@ -117,14 +136,7 @@ impl Hub {
             let (mut awake, born) = (Awake::default(), Instant::now());
             loop {
                 awake.mind(&self);
-                self.tidy(now());
-                self.mind_limits(now());
-                self.mind_deeds(now());
-                self.show_home(now());
-                self.mind_open(now(), born.elapsed().as_secs());
-                self.run_due(now());
-                self.drop_old_secrets();
-                self.mind_leaves(now());
+                self.mind_all(born.elapsed().as_secs());
                 std::thread::sleep(Duration::from_secs(5));
             }
         });
@@ -247,10 +259,13 @@ impl Hub {
         } else {
             let all = self.checkouts(&thread.id).ok()?.into_iter();
             let mut all = all.filter(|c| !c.missing && c.kind != Kind::Module);
-            let (name, found) = all.find_map(|c| Some((c.name, look(&c.path)?)))?;
+            let (at, found) = all.find_map(|c| look(&c.path).map(|found| (c, found)))?;
             let link = text(&found, "/url");
-            let keep = |r: &mut Record| drop(r.pulls.insert(name.unwrap_or_default(), link));
-            self.edit(&thread.id, keep).ok();
+            let mut world = self.world();
+            let ground = holder(&at.path, &world.projects);
+            world.work_in(&thread.id, ground.as_slice(), &mut |e| self.emit(e));
+            let keep = |r: &mut Record| drop(r.pulls.insert(at.name.unwrap_or_default(), link));
+            world.edit(&thread.id, &|e| self.emit(e), keep).ok();
             found
         };
         Some((text(&found, "/url"), text(&found, "/state").to_lowercase()))

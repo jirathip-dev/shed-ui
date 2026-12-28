@@ -248,6 +248,29 @@ impl Rig {
         self.shed.with(|w| w.emit(&name, kind));
     }
 
+    fn asks(&self, wanted: Method, id: &str) -> Vec<Value> {
+        let name = format!("ui-{id}");
+        let ours = |to: &Value| {
+            let rest = to.as_str().and_then(|to| to.strip_prefix(&name));
+            rest.is_some_and(|rest| rest.is_empty() || rest.starts_with('-'))
+        };
+        let seen = self.shed.seen().into_iter();
+        let own = seen.filter(|(m, p)| *m == wanted && ours(&p["name"]));
+        own.map(|(_, p)| p).collect()
+    }
+
+    /// What the program was asked for at each start of the agent of this thread
+    pub fn starts(&self, id: &str) -> Vec<Value> {
+        self.asks(Method::Run, id)
+    }
+
+    /// What the agent of this thread was sent, in order
+    pub fn told(&self, id: &str) -> Vec<String> {
+        let sent = self.asks(Method::Send, id).into_iter();
+        sent.map(|p| p["text"].as_str().unwrap().to_owned()).collect()
+    }
+
+    /// What all agents were sent, in the order it arrived: two threads that start together have none
     pub fn prompts(&self) -> Vec<String> {
         let sent = self.shed.seen().into_iter().filter(|(m, _)| *m == Method::Send);
         sent.map(|(_, p)| p["text"].as_str().unwrap().to_owned()).collect()
@@ -342,6 +365,14 @@ pub fn texts(detail: &Detail) -> Vec<String> {
         _ => None,
     };
     detail.items.iter().filter_map(|i| text(&i.body)).collect()
+}
+
+pub fn told_first(page: &Page) -> Page {
+    let is_end = |b: &Block| matches!(b, Block::Section { title, .. } if title == "Details");
+    let mut page = page.clone();
+    let end = page.blocks.iter().position(is_end).unwrap_or(page.blocks.len());
+    page.blocks.truncate(end);
+    page
 }
 
 pub fn rows<'a>(page: &'a Page) -> Vec<&'a Row> {

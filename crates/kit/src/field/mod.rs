@@ -17,7 +17,8 @@ use crate::edit::Edit;
 
 use body::{Body, index_at, spot};
 use dress::Hidden;
-pub use dress::{Change, Ink, Manner, Press, Touch};
+use dress::outside;
+pub use dress::{Change, Chip, Ink, Manner, Press, Touch};
 pub use hold::Hold;
 pub use keys::Copy;
 pub(crate) use keys::bind;
@@ -70,6 +71,9 @@ pub struct Field {
     pub long: usize,
     manner: Option<Manner>,
     touches: Vec<Touch>,
+    /// Finds what is shown as a small box with a name.
+    pub finds: Option<fn(&str) -> Vec<Chip>>,
+    chips: Vec<Chip>,
     max_height: Pixels,
     dragging: bool,
     laid: Option<Laid>,
@@ -101,6 +105,8 @@ impl Field {
             long: usize::MAX,
             manner: None,
             touches: Vec::new(),
+            finds: None,
+            chips: Vec::new(),
             max_height: px(200.),
             dragging: false,
             laid: None,
@@ -156,6 +162,7 @@ impl Field {
     fn dress(&mut self) {
         let dress = |m: Manner| (m.dress)(self.edit.text());
         self.touches = self.manner.map_or_default(dress);
+        self.chips = self.finds.map_or_default(|find| find(self.edit.text()));
     }
 
     fn press(&mut self, press: Press, cx: &mut Context<Self>) -> bool {
@@ -171,13 +178,28 @@ impl Field {
 
     fn changed(&mut self, cx: &mut Context<Self>) {
         self.dress();
+        self.widen();
         self.reveal = true;
         cx.emit(FieldEvent::Changed);
         cx.notify();
     }
 
+    fn widen(&mut self) {
+        let held = self.edit.selection();
+        let whole = outside(&self.chips, held.start, held.is_empty())..outside(&self.chips, held.end, true);
+        if whole != held {
+            self.edit.select(&whole);
+        }
+    }
+
+    fn select(&mut self, range: &Range<usize>) {
+        self.edit.select(range);
+        self.widen();
+    }
+
     fn go(&mut self, to: usize, select: bool, cx: &mut Context<Self>) {
-        self.edit.go(to, select);
+        let forward = to > self.edit.head();
+        self.edit.go(outside(&self.chips, to, forward), select);
         self.reveal = true;
         cx.notify();
     }
@@ -228,11 +250,25 @@ impl Field {
         })
     }
 
+    fn crossed(&self, position: Point<Pixels>) -> Option<Range<usize>> {
+        let laid = self.laid.as_ref()?;
+        let local = position - laid.bounds.origin;
+        let shown = index_at(&laid.lines, local, laid.line_height);
+        laid.hidden.crossed(shown)
+    }
+
     fn mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus, cx);
+        if let Some(chip) = self.crossed(event.position) {
+            self.replace(chip, "", cx);
+            return;
+        }
         let at = self.at_mouse(event.position);
         match event.click_count {
-            2 => self.edit.select_word(at),
+            2 => {
+                self.edit.select_word(at);
+                self.widen();
+            }
             3.. => self.edit.select(&(self.edit.line_start(at)..self.edit.line_end(at))),
             _ => {
                 self.edit.go(at, event.modifiers.shift);
@@ -348,7 +384,8 @@ impl Field {
     }
 
     fn delete(&mut self, to: usize, cx: &mut Context<Self>) {
-        self.edit.delete_to(to);
+        let forward = to > self.edit.head();
+        self.edit.delete_to(outside(&self.chips, to, forward));
         self.changed(cx);
     }
 }
@@ -406,5 +443,64 @@ mod tests {
         assert_eq!(paste("four", "cmd-v"), ("four".to_owned(), 0));
         assert_eq!(paste("-five", "cmd-v"), ("four".to_owned(), 1));
         assert_eq!(paste("-five", "cmd-shift-v"), ("four-five".to_owned(), 1));
+    }
+
+    fn stars(text: &str) -> Vec<Chip> {
+        let marks: Vec<usize> = text.match_indices('*').map(|(i, _)| i).collect();
+        let pairs = marks.as_chunks::<2>().0.iter();
+        let chips = pairs.map(|[from, to]| Chip {
+            range: *from..to + 1,
+            name: "Fix it".into(),
+        });
+        chips.collect()
+    }
+
+    #[gpui::test]
+    fn a_chip_is_crossed_removed_and_copied_as_one(cx: &mut TestAppContext) {
+        let (field, cx) = cx.add_window_view(|_, cx| {
+            crate::init(cx);
+            let mut field = Field::new("", cx).many(px(200.));
+            field.finds = Some(stars);
+            field.set("a *one two* b", cx);
+            field
+        });
+        cx.update(|window, cx| window.focus(&field.focus_handle(cx), cx));
+        let mut press = |keys: &str| {
+            cx.simulate_keystrokes(keys);
+            field.read_with(cx, |f, _| (f.text().to_owned(), f.edit.selection()))
+        };
+        let whole = "a *one two* b".to_owned();
+        assert_eq!(press("left left"), (whole.clone(), 11..11));
+        assert_eq!(press("left"), (whole.clone(), 2..2));
+        assert_eq!(press("right"), (whole.clone(), 11..11));
+        assert_eq!(press("alt-left"), (whole.clone(), 2..2));
+        assert_eq!(press("shift-right cmd-c"), (whole.clone(), 2..11));
+        assert_eq!(press("right backspace"), ("a  b".to_owned(), 2..2));
+        assert_eq!(press("cmd-v"), (whole, 11..11));
+        assert_eq!(press("left delete"), ("a  b".to_owned(), 2..2));
+    }
+
+    #[gpui::test]
+    fn the_cross_of_a_chip_takes_it_out(cx: &mut TestAppContext) {
+        let (field, cx) = cx.add_window_view(|_, cx| {
+            crate::init(cx);
+            let mut field = Field::new("", cx).many(px(200.));
+            field.finds = Some(stars);
+            field.set("a *one two* b", cx);
+            field
+        });
+        let at = |cx: &mut gpui::VisualTestContext, shown: usize| {
+            field.read_with(cx, |f, _| {
+                let laid = f.laid.as_ref().unwrap();
+                laid.bounds.origin + spot(&laid.lines, shown, laid.line_height).unwrap() + point(px(1.), px(4.))
+            })
+        };
+        let end = field.read_with(cx, |f, _| f.laid.as_ref().unwrap().hidden.shown(11));
+        let name = at(cx, 6);
+        cx.simulate_click(name, gpui::Modifiers::default());
+        assert_eq!(field.read_with(cx, |f, _| f.text().len()), 13);
+        let cross = at(cx, end - "×\u{a0}".len());
+        cx.simulate_click(cross, gpui::Modifiers::default());
+        assert_eq!(field.read_with(cx, |f, _| f.text().to_owned()), "a  b");
     }
 }

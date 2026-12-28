@@ -1,16 +1,13 @@
 use gpui::prelude::*;
-use gpui::{AnyElement, Context, Div, FontWeight, Stateful, Window, div, px};
-use shed_ui_core::folders::{Folder, folders};
-use shed_ui_core::{ProjectCall, Thread};
+use gpui::{AnyElement, Context, Div, FontWeight, MouseButton, SharedString, Stateful, Window, div, px};
+use shed_ui_core::{ListPart, ProjectCall, Status, Thread};
 use shed_ui_kit::{Icon, Relief, Side, Theme, icon, icon_button, item, menu, popover, rule};
 
 use super::Sidebar;
-use super::shelf::{OPEN, urgency};
+use super::lines::{is_open, key};
 use crate::base::here::View;
 use crate::base::look::project_badge;
 use crate::base::part::Asks;
-
-pub(super) const FOLDER: &str = "Folder";
 
 #[derive(Clone)]
 struct Moving {
@@ -33,105 +30,99 @@ impl Render for Moving {
     }
 }
 
+const fn urgency(thread: &Thread) -> u8 {
+    match thread.status {
+        Status::Approval => 4,
+        Status::Failed => 3,
+        Status::Starting | Status::Working => 2,
+        Status::Idle if thread.unread => 1,
+        Status::Idle => 0,
+    }
+}
+
 impl Sidebar {
-    pub(super) fn in_order(&self, cx: &Context<Self>) -> Vec<Thread> {
-        let here = self.here.read(cx);
-        let s = &here.sections;
-        let mut out: Vec<Thread> = if self.own.by_project {
-            let folders = folders(s, &here.snap.projects);
-            let pinned = s.open.iter().filter(|t| t.pinned).cloned();
-            pinned.chain(folders.into_iter().flat_map(|f| f.threads)).collect()
-        } else {
-            s.open.iter().chain(&s.working).cloned().collect()
-        };
-        out.extend(s.settled.iter().chain(&s.snoozed).cloned());
-        out
-    }
-
-    pub(super) fn by_project(&mut self, cx: &mut Context<Self>) {
-        self.own.by_project = !self.own.by_project;
-        self.remember(super::ID, &self.own, cx);
-        self.no_menu(cx);
-        cx.notify();
-    }
-
-    pub(super) fn foldered(&self, cx: &Context<Self>) -> Vec<AnyElement> {
-        let here = self.here.read(cx);
-        let pinned: Vec<Thread> = here.sections.open.iter().filter(|t| t.pinned).cloned().collect();
-        let mut out = self.shelved(OPEN, &pinned, cx);
-        let all = folders(&here.sections, &here.snap.projects);
-        out.extend(all.iter().map(|folder| self.folder(folder, cx)));
-        out
-    }
-
-    fn folder(&self, folder: &Folder, cx: &Context<Self>) -> AnyElement {
-        let key = format!("folder/{}", folder.project.as_deref().unwrap_or_default());
-        let open = !self.own.turned.contains(&key);
-        let here = self.here.read(cx).thread_id();
-        let shown = folder.threads.iter().filter(|x| open || here == Some(&x.id));
-        let rows: Vec<AnyElement> = shown.map(|x| self.row(FOLDER, x, cx)).collect();
-        div()
-            .flex()
-            .flex_col()
-            .flex_none()
-            .gap(px(1.))
-            .mt(px(6.))
-            .child(self.folder_head(folder, &key, open, cx))
-            .children(rows)
-            .into_any_element()
-    }
-
-    fn folder_side(folder: &Folder, open: bool, cx: &Context<Self>) -> AnyElement {
-        let urgent = folder.threads.iter().max_by_key(|x| urgency(x));
+    fn project_side(part: &ListPart, open: bool, cx: &Context<Self>) -> AnyElement {
+        let urgent = part.threads.iter().max_by_key(|x| urgency(x));
         let count = div().flex_none().text_size(px(11.)).text_color(Theme::of(cx).faint);
         match urgent.filter(|x| !open && urgency(x) > 0) {
             Some(thread) => Self::status(thread, cx),
-            None => count.child(folder.threads.len().to_string()).into_any_element(),
+            None => count.child(part.count.to_string()).into_any_element(),
         }
     }
 
-    fn folder_head(&self, folder: &Folder, key: &str, open: bool, cx: &Context<Self>) -> Stateful<Div> {
-        let t = Theme::of(cx);
-        let project = folder.project.clone();
-        let body = project.as_ref().filter(|_| self.menu(key, cx)).map(|id| {
-            let body = Self::folder_menu(id, folder.pinned, cx);
-            popover("folder-menu", Side::BelowLeft, body, self.closer(key), cx)
-        });
-        let new = icon_button(format!("{key}-new"), Icon::Compose, "New thread here", cx)
+    fn new_here(part: &ListPart, cx: &Context<Self>) -> Stateful<Div> {
+        let project = part.project.clone();
+        let (id, about) = (format!("{}-new", key(part)), format!("New thread in {}", part.name));
+        icon_button(id, Icon::Compose, about, cx)
             .size(px(22.))
             .on_click(cx.listener(move |this, _, _, cx| {
                 cx.stop_propagation();
                 this.show(View::Draft(project.clone()), cx);
-            }));
+            }))
+    }
+
+    pub(super) fn project_head(&self, part: &ListPart, cx: &Context<Self>) -> Stateful<Div> {
+        let t = Theme::of(cx);
+        let key = key(part);
+        let open = is_open(part, &self.own.folds);
+        let id = part.project.clone();
+        let known = id.as_deref().and_then(|id| self.here.read(cx).project(id));
+        let pinned = known.is_some_and(|p| p.pinned);
+        let menu_here = format!("folder-{}", id.as_deref().unwrap_or_default());
+        let body = id.as_ref().filter(|_| self.menu(&menu_here, cx)).map(|id| {
+            let body = Self::folder_menu(id, pinned, cx);
+            popover("folder-menu", Side::BelowLeft, body, self.closer(&menu_here), cx)
+        });
+        let new = Self::new_here(part, cx);
         let hidden = div().absolute().right(px(4.)).invisible();
         let new = hidden.group_hover("heading", gpui::Styled::visible).child(new);
         let side = div().group_hover("heading", gpui::Styled::invisible);
-        let name = folder.name.clone();
-        let base = Self::head(key, key.to_owned(), &name, open, cx)
-            .child(project_badge(&name, 15., cx))
+        let base = div()
+            .id(SharedString::from(key.clone()))
+            .group("heading")
+            .relative()
+            .role(gpui::accesskit::Role::Button)
+            .aria_label(format!("{}, {} threads", part.name, part.count))
+            .aria_expanded(open)
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .mt(px(6.))
+            .min_h(px(28.))
+            .py(px(4.))
+            .px(px(8.))
+            .rounded(px(8.))
+            .cursor_pointer()
+            .hover(move |s| s.bg(t.hover))
+            .on_click(cx.listener(move |this, _, _, cx| this.turn(&key, cx)))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, _, _, cx| this.toggle_menu(menu_here.clone(), cx)),
+            )
+            .child(icon(if open { Icon::Down } else { Icon::Right }, 12., t.faint))
+            .child(project_badge(&part.name, 15., cx))
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
-                    .truncate()
                     .font_weight(FontWeight::MEDIUM)
-                    .child(name),
+                    .child(part.name.clone()),
             )
-            .when(folder.pinned, |s| s.child(icon(Icon::Pin, 11., t.faint)))
-            .child(side.child(Self::folder_side(folder, open, cx)))
+            .when(pinned, |s| s.child(icon(Icon::Pin, 11., t.faint)))
+            .child(side.child(Self::project_side(part, open, cx)))
             .child(new)
             .children(body);
-        Self::folder_drag(base, folder, cx)
+        Self::project_drag(base, part, cx)
     }
 
-    fn folder_drag(base: Stateful<Div>, folder: &Folder, cx: &Context<Self>) -> Stateful<Div> {
-        let Some(id) = folder.project.clone() else {
+    fn project_drag(base: Stateful<Div>, part: &ListPart, cx: &Context<Self>) -> Stateful<Div> {
+        let Some(id) = part.project.clone() else {
             return base;
         };
         let t = Theme::of(cx);
         let moving = Moving {
             id: id.clone(),
-            name: folder.name.clone(),
+            name: part.name.clone(),
         };
         base.on_drag(moving, |moving, _, _, cx| cx.new(|_| moving.clone()))
             .drag_over::<Moving>(move |s, _, _, _| s.bg(t.active))

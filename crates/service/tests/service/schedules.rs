@@ -338,6 +338,7 @@ fn a_task_that_joins_while_a_stop_is_on_its_way_waits_for_the_person_and_runs_on
         rig.call(ThreadCall::Hurry {
             thread: id.clone(),
             index: u32::from(open),
+            key: None,
         });
         until("the task by hand", || (asked(&rig.shed) == 1).then_some(()));
     }

@@ -1,4 +1,4 @@
-use crate::rig::{Rig, rig, rows, until};
+use crate::rig::{Rig, rig, rows, told_first, until};
 use serde_json::{Value, json};
 use shed_client::proto::Method;
 use shed_ui_core::call::StartThread;
@@ -44,7 +44,7 @@ fn a_hidden_skill_is_left_out_of_the_next_start_and_a_project_can_bring_it_back(
     );
     let place = format!("In {}", project.name);
     assert_eq!(
-        told(&rig.page("skills")),
+        told(&told_first(&rig.page("skills"))),
         [("ship".to_owned(), vec![place]), ("tidy".to_owned(), vec![])]
     );
 
@@ -64,7 +64,9 @@ fn a_hidden_skill_is_left_out_of_the_next_start_and_a_project_can_bring_it_back(
     rig.start(&project, false);
     assert_eq!(off(&started(&rig, 3)), json!({"neat": "off", "tidy": "off"}));
     let shown = format!("Shown in {}", project.name);
-    let ship = told(&rig.page("skills")).into_iter().find(|(name, _)| name == "ship");
+    let ship = told(&told_first(&rig.page("skills")))
+        .into_iter()
+        .find(|(name, _)| name == "ship");
     assert!(ship.unwrap().1.contains(&shown));
 
     let gone = [("name", "ship"), ("project", "gone"), ("way", "show")];

@@ -5,7 +5,7 @@ use shed_client::Calls as _;
 use shed_client::proto::{CheckParams, Ref, Tools, Why};
 use shed_ui_core::{Action, Block, Glyph, Input, InputKind, Outcome, Page, Row, Thread, Tone};
 
-use super::{Args, Doors, done, empty, line, pick, section, sure, text, unknown};
+use super::{Args, Doors, details, done, empty, line, long, pick, section, sure, text, unknown};
 use crate::hub::Hub;
 use crate::oauth;
 use crate::own::{GROUPS, OWN};
@@ -115,7 +115,10 @@ impl Hub {
         tools.servers.extend::<Vec<_>>(own);
         let names = missing.iter().map(|m| m.name.as_str()).filter(|n| *n != OWN);
         let names: Vec<&str> = names.collect();
-        let told = format!("Started without {}. Settings, MCP servers says why.", names.join(", "));
+        let told = format!(
+            "Started without {}. Settings, Tools and secrets says why.",
+            names.join(", ")
+        );
         (
             (!tools.servers.is_empty()).then_some(tools),
             (!names.is_empty()).then_some(told),
@@ -156,7 +159,7 @@ impl Hub {
                 .arg("name", &kept.server.name)
                 .arg("project", &project)
         };
-        let mut row = Row::new(Glyph::Terminal, &kept.server.name).about(shown(&kept.server.source));
+        let mut row = Row::new(Glyph::Terminal, &kept.server.name);
         if let Some(project) = &kept.project {
             row = row.tag(format!("Only in {}", name(project)), Tone::Plain);
         }
@@ -248,10 +251,14 @@ impl Hub {
                     .into()
             }));
         }
+        let mut more: Vec<Block> = Vec::new();
+        more.extend(all.iter().map(|k| long(&k.server.name, shown(&k.server.source))));
+        more.push(long("Where values are", "In this computer's keychain"));
+        blocks.extend(details(more));
         let add = Action::new("Add a server", "tool.add").input(line("name", "Name").hint("playwright"));
         Page {
             title: "MCP servers".into(),
-            about: "Tools for every agent, from its next start on. Values are kept in this computer's keychain.".into(),
+            about: "Tools that every agent can use, from its next start on.".into(),
             actions: vec![
                 fields(add, None).input(place()),
                 Action::new("Paste from its docs", "tool.paste")

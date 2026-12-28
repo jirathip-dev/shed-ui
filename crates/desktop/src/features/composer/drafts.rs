@@ -5,6 +5,7 @@ pub trait Sent {
     fn id(&self) -> u64;
     fn waits(&self) -> bool;
     fn arrive(&mut self, name: &str);
+    fn fail(&mut self, why: &str);
 }
 
 pub type Draft<T> = (String, Vec<T>);
@@ -22,7 +23,7 @@ pub struct Desk<T> {
     unsaid: Vec<String>,
     shown: BTreeSet<String>,
     back: Vec<(String, Back<T>)>,
-    aside: Vec<Draft<T>>,
+    aside: Vec<(Draft<T>, bool)>,
 }
 
 impl<T> Default for Desk<T> {
@@ -53,19 +54,18 @@ pub fn is_empty<T>((text, files): &Draft<T>) -> bool {
     text.trim().is_empty() && files.is_empty()
 }
 
-fn settle<T: Sent>(sent: &BTreeMap<u64, Result<String, String>>, files: &mut Vec<T>) -> Vec<String> {
+fn settle<T: Sent>(sent: &BTreeMap<u64, Result<String, String>>, files: &mut [T]) -> Vec<String> {
     let mut lost = Vec::new();
-    files.retain_mut(|file| match sent.get(&file.id()).filter(|_| file.waits()) {
-        Some(Ok(name)) => {
-            file.arrive(name);
-            true
+    for file in files.iter_mut().filter(|file| file.waits()) {
+        match sent.get(&file.id()) {
+            Some(Ok(name)) => file.arrive(name),
+            Some(Err(why)) => {
+                file.fail(why);
+                lost.push(why.clone());
+            }
+            None => {}
         }
-        Some(Err(why)) => {
-            lost.push(why.clone());
-            false
-        }
-        None => true,
-    });
+    }
     lost
 }
 
@@ -108,9 +108,10 @@ impl<T: Sent> Desk<T> {
     }
 
     fn lay_back(&mut self, key: &str, back: Back<T>) {
+        let taken = back.why.is_none();
         self.unsaid.extend(back.why);
         if self.has(key) {
-            self.aside.push(back.draft);
+            self.aside.push((back.draft, taken));
         } else {
             self.keep(key, back.draft);
         }
@@ -135,8 +136,8 @@ impl<T: Sent> Desk<T> {
         own.map(|(_, back)| back).collect()
     }
 
-    /// The messages that have no place left but aside.
-    pub fn aside(&mut self) -> Vec<Draft<T>> {
+    /// The messages that have no place left but aside, and whether the person took each back.
+    pub fn aside(&mut self) -> Vec<(Draft<T>, bool)> {
         std::mem::take(&mut self.aside)
     }
 
@@ -152,11 +153,19 @@ impl<T: Sent> Desk<T> {
         for (_, files) in self.drafts.values_mut() {
             self.unsaid.extend(settle(&self.sent, files));
         }
-        self.drafts.retain(|_, draft| !is_empty(draft));
+    }
+
+    /// The drafts that no field shows.
+    pub fn drafts(&self) -> impl Iterator<Item = (&String, &Draft<T>)> {
+        self.drafts.iter()
+    }
+
+    pub fn shows(&self, key: &str) -> bool {
+        self.shown.contains(key)
     }
 
     /// Bring the files of a shown message up to date. The answer says why some are not there.
-    pub fn settle(&self, files: &mut Vec<T>) -> Vec<String> {
+    pub fn settle(&self, files: &mut [T]) -> Vec<String> {
         settle(&self.sent, files)
     }
 
@@ -183,7 +192,7 @@ mod tests {
     use super::*;
 
     #[derive(Debug, Clone, PartialEq, Eq)]
-    struct File(u64, Option<String>);
+    struct File(u64, Option<Result<String, String>>);
 
     impl Sent for File {
         fn id(&self) -> u64 {
@@ -195,7 +204,11 @@ mod tests {
         }
 
         fn arrive(&mut self, name: &str) {
-            self.1 = Some(name.to_owned());
+            self.1 = Some(Ok(name.to_owned()));
+        }
+
+        fn fail(&mut self, why: &str) {
+            self.1 = Some(Err(why.to_owned()));
         }
     }
 
@@ -203,8 +216,12 @@ mod tests {
         (text.to_owned(), files.iter().map(|id| File(*id, None)).collect())
     }
 
+    fn failed(id: u64, why: &str) -> File {
+        File(id, Some(Err(why.to_owned())))
+    }
+
     fn there(id: u64) -> File {
-        File(id, Some(format!("f{id}")))
+        File(id, Some(Ok(format!("f{id}"))))
     }
 
     #[test]
@@ -233,22 +250,27 @@ mod tests {
         assert_eq!(shown, [there(1), File(2, None)]);
         all.done(2, Err("too large".into()));
         assert_eq!(all.settle(&mut shown), ["too large"]);
-        assert_eq!((shown.as_slice(), all.is_quiet()), (&[there(1)][..], true));
+        assert_eq!(all.settle(&mut shown), Vec::<String>::new());
+        assert_eq!(
+            (shown.as_slice(), all.is_quiet()),
+            (&[there(1), failed(2, "too large")][..], true)
+        );
         all.done(3, Ok("f3".into()));
         all.keep("t2", draft("Late", &[3]));
         assert_eq!(all.take("t2").1, [there(3)]);
     }
 
     #[test]
-    fn a_file_that_is_lost_out_of_sight_is_told_once() {
+    fn a_file_that_fails_out_of_sight_is_told_once_and_stays_with_its_message() {
         let mut all = Desk::default();
         all.keep("t1", draft("See", &[1]));
         all.keep("t2", draft("", &[2]));
         all.done(1, Err("no room".into()));
         all.done(2, Err("too large".into()));
         assert_eq!(all.unsaid(), ["no room", "too large"]);
-        assert!(all.is_quiet() && !all.has("t2"));
-        assert_eq!(all.take("t1"), draft("See", &[]));
+        assert!(all.is_quiet());
+        assert_eq!(all.take("t1"), ("See".into(), vec![failed(1, "no room")]));
+        assert_eq!(all.take("t2"), (String::new(), vec![failed(2, "too large")]));
     }
 
     #[test]
@@ -285,7 +307,8 @@ mod tests {
         all.refused("t1", draft("One", &[1]), why());
         assert_eq!((all.unsaid(), all.aside().len()), (vec!["offline".to_owned()], 0));
         all.refused("t1", draft("Two", &[]), why());
-        assert_eq!(all.aside(), [draft("Two", &[])]);
+        all.refused("t1", draft("Three", &[]), None);
+        assert_eq!(all.aside(), [(draft("Two", &[]), false), (draft("Three", &[]), true)]);
         assert_eq!(all.take("t1"), draft("One", &[1]));
     }
 
@@ -310,7 +333,7 @@ mod tests {
         all.refused("t1", draft("Sent", &[1]), Some("offline".into()));
         all.hide("t1", draft("Typed since", &[]));
         assert_eq!(all.take("t1"), draft("Typed since", &[]));
-        assert_eq!(all.aside(), [draft("Sent", &[1])]);
+        assert_eq!(all.aside(), [(draft("Sent", &[1]), false)]);
         all.show("t2");
         all.hide("t2", draft("", &[]));
         all.refused("t2", draft("Sent", &[]), None);

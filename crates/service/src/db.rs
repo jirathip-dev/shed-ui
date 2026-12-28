@@ -1,110 +1,24 @@
 mod devices;
+mod held;
 mod holds;
 mod kept;
 
 use std::collections::BTreeMap;
 use std::path::Path;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use rusqlite::types::ValueRef;
 use rusqlite::{Connection, Transaction, params};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
-use shed_ui_core::linked::same_item;
-use shed_ui_core::{Approval, Body, Item, Project, Status, Thread, Tie};
+use shed_ui_core::shelf::group_name;
+use shed_ui_core::{Approval, Body, Item, Project, Status, Thread, WorkedIn};
 
 use crate::early::{ROOM, Start};
 use crate::far::{Trip, Way};
 use crate::watch::Watch;
-use crate::{Error, fail};
-
-/// A prompt with what is attached to it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(from = "Saved")]
-pub struct Held {
-    /// What tells it from every other one, also from one with the same words. It never changes.
-    pub key: u64,
-    pub text: String,
-    pub files: Vec<String>,
-    /// The name its client gave it, by which it knows one that comes twice.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub once: Option<String>,
-    /// It goes out only when the person sends it.
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub by_hand: bool,
-    /// It was queued when the person stopped the thread, and stays until the person goes on.
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub rests: bool,
-}
-
-#[derive(Deserialize)]
-struct Saved {
-    #[serde(default)]
-    key: u64,
-    text: String,
-    files: Vec<String>,
-    #[serde(default)]
-    once: Option<String>,
-    #[serde(default)]
-    by_hand: bool,
-    #[serde(default)]
-    alone: bool,
-    #[serde(default)]
-    rests: bool,
-}
-
-impl From<Saved> for Held {
-    fn from(saved: Saved) -> Self {
-        Self {
-            key: saved.key,
-            text: saved.text,
-            files: saved.files,
-            once: saved.once,
-            by_hand: saved.by_hand || saved.alone,
-            rests: saved.rests,
-        }
-    }
-}
-
-impl Default for Held {
-    fn default() -> Self {
-        Self {
-            key: new_key(),
-            text: String::new(),
-            files: Vec::new(),
-            once: None,
-            by_hand: false,
-            rests: false,
-        }
-    }
-}
-
-static LAST: AtomicU64 = AtomicU64::new(0);
-
-fn new_key() -> u64 {
-    LAST.fetch_max(crate::moment(), Ordering::SeqCst);
-    LAST.fetch_add(1, Ordering::SeqCst) + 1
-}
-
-impl Held {
-    pub fn new(text: String, files: Vec<String>) -> Self {
-        Self {
-            text,
-            files,
-            ..Self::default()
-        }
-    }
-
-    /// Whether it is the same prompt, whatever it waits for.
-    pub const fn is(&self, other: &Self) -> bool {
-        self.key == other.key
-    }
-
-    /// Whether it has to wait for the running turn to end.
-    pub fn keeps_out(&self) -> bool {
-        self.text.starts_with('/')
-    }
-}
+use crate::{Error, fail, now};
+pub use held::{Held, News};
+use held::{LAST, new_key};
 
 /// A prompt on its way to the agent, with its entry in the timeline.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -262,11 +176,37 @@ pub struct Record {
     pub review: bool,
     /// Its agent has changed files.
     pub wrote: bool,
+    /// Where it changed files or opened a pull request, always the latest first.
+    pub ground: Vec<WorkedIn>,
+    /// The requests to the person that were seen last, by what tells each from every other one.
+    pub called: Vec<String>,
+    /// The id under which shed knows the open request for a permission.
+    pub request: Option<String>,
+    /// The first request to the person under each id of shed: the id, and a mark of its words.
+    pub firsts: Vec<(String, String)>,
 }
 
 const TOOK: usize = 40;
+const FIRSTS: usize = 40;
+const MARK: usize = 16;
 
 impl Record {
+    /// Under which id the apps know a request to the person: that of shed, or one of its own when shed used that before for another one, or when it is too late to know. So an answer to a card that is gone never counts for the next.
+    pub fn name_request(&mut self, id: &str, words: &impl Serialize) -> String {
+        let words = serde_json::to_string(words).unwrap_or_default();
+        let mark: String = crate::auth::hash(&words).chars().take(MARK).collect();
+        let first = self.firsts.iter().find(|(known, _)| known == id);
+        if let Some((_, first)) = first {
+            let same = *first == mark;
+            return if same { id.to_owned() } else { format!("{id} {mark}") };
+        }
+        if self.firsts.len() == FIRSTS {
+            return format!("{id} {mark}");
+        }
+        self.firsts.push((id.to_owned(), mark));
+        id.to_owned()
+    }
+
     pub fn take(&mut self, prompt: &Held) {
         self.note_name(prompt.once.as_deref());
     }
@@ -299,8 +239,15 @@ impl Record {
     pub fn recovered(&mut self) -> Option<Out> {
         self.out.take_if(|_| self.thread.status != Status::Starting);
         let out = self.out.take_if(|o| !o.handed)?;
-        self.held.insert(0, out.prompt.clone());
         self.doubt = Some(out.clone()).filter(|o| o.text.is_some());
+        if out.prompt.news.is_some() {
+            if self.thread.status == Status::Starting {
+                (self.thread.status, self.thread.working_since) = (Status::Idle, None);
+            }
+            self.thread.updated = now();
+            return Some(out);
+        }
+        self.held.insert(0, out.prompt.clone());
         self.hold_all();
         if self.thread.status == Status::Starting {
             (self.thread.status, self.thread.working_since) = (Status::Failed, None);
@@ -333,34 +280,6 @@ impl Record {
         self.thread.pull_repo = of.map(|(name, _)| name.clone()).filter(|n| !n.is_empty());
     }
 
-    fn mark_merged(&mut self, was: &Thread, now: u64) {
-        let thread = &mut self.thread;
-        let of = |t: &Thread| (t.pull_request.clone(), t.pull_state.clone());
-        if of(thread) == of(was) && thread.linked == was.linked {
-            return;
-        }
-        let open = |link: &str| {
-            was.pulls()
-                .iter()
-                .any(|p| same_item(&p.link, link) && p.state.as_deref() == Some("open"))
-        };
-        let known = |link: &str| {
-            was.pulls()
-                .iter()
-                .find(|p| same_item(&p.link, link))
-                .and_then(|p| p.merged)
-        };
-        let since = |link: &str, state: Option<&str>| {
-            let merged = state == Some("merged");
-            merged.then(|| known(link).or(open(link).then_some(now))).flatten()
-        };
-        let own = thread.pull_request.as_deref();
-        thread.merged = own.and_then(|link| since(link, thread.pull_state.as_deref()));
-        for linked in thread.linked.iter_mut().filter(|l| l.kind == Tie::Pull) {
-            linked.merged = since(&linked.link, linked.state.as_deref());
-        }
-    }
-
     /// Bring what follows from the rest up to date, when the thread was `was` before.
     pub fn line_up(&mut self, was: &Thread, now: u64) {
         if self.thread.status != was.status {
@@ -369,15 +288,26 @@ impl Record {
         self.mode.take_if(|m| m.trim().is_empty());
         self.mark_merged(was, now);
         self.place_pull();
+        self.order_repos();
         let waits = self.thread.status == Status::Idle && self.waits_for_person();
         self.thread.unsent = waits.then(|| was.unsent.unwrap_or(now));
         let works = self.thread.status == Status::Working;
         self.thread.doing.take_if(|_| !works);
         self.thread.sign_on();
+        self.thread.stay_in_control();
     }
 
     pub fn queued(&self) -> Vec<String> {
         self.held.iter().map(|h| h.text.clone()).collect()
+    }
+
+    pub fn keys(&self) -> Vec<u64> {
+        self.held.iter().map(|h| h.key).collect()
+    }
+
+    /// Where a prompt waits now.
+    pub fn place(&self, prompt: &Held) -> Option<usize> {
+        self.held.iter().position(|h| h.is(prompt))
     }
 }
 
@@ -403,6 +333,46 @@ fn entry(id: ValueRef<'_>, json: ValueRef<'_>) -> Option<(u64, Option<Item>)> {
     let id = u64::try_from(id.as_i64().ok()?).ok()?;
     let read = json.as_bytes().ok().and_then(|text| serde_json::from_slice(text).ok());
     Some((id, read.filter(|i: &Item| i.id == id)))
+}
+
+/// A thread to save, with the entries that changed and without those that are gone.
+#[derive(Clone, Copy)]
+pub struct Change<'a> {
+    pub record: &'a Record,
+    pub items: &'a [Item],
+    pub gone: &'a [u64],
+}
+
+impl<'a> Change<'a> {
+    pub const fn of(record: &'a Record) -> Self {
+        Self {
+            record,
+            items: &[],
+            gone: &[],
+        }
+    }
+
+    fn save(&self, tx: &Transaction<'_>) -> Result<(), Error> {
+        keep(tx, self.record)?;
+        let thread = &self.record.thread.id;
+        for item in self.items {
+            let id = i64::try_from(item.id).unwrap_or(i64::MAX);
+            tx.prepare_cached("REPLACE INTO items (thread, id, json) VALUES (?1, ?2, ?3)")?
+                .execute(params![thread, id, serde_json::to_string(item)?])?;
+        }
+        for id in self.gone {
+            let id = i64::try_from(*id).unwrap_or(i64::MAX);
+            tx.execute("DELETE FROM items WHERE thread = ?1 AND id = ?2", params![thread, id])?;
+        }
+        Ok(())
+    }
+}
+
+fn set(tx: &Transaction<'_>, kept: Option<(&str, String)>) -> Result<(), Error> {
+    if let Some((key, json)) = kept {
+        tx.execute("REPLACE INTO kv (key, json) VALUES (?1, ?2)", params![key, json])?;
+    }
+    Ok(())
 }
 
 fn keep(tx: &Transaction<'_>, record: &Record) -> Result<(), Error> {
@@ -434,8 +404,9 @@ impl Db {
 
     pub fn records(&self) -> Result<Vec<Record>, Error> {
         let mut all: Vec<Record> = self.all("SELECT json FROM threads")?;
-        for record in all.iter_mut().filter(|r| r.start.is_some()) {
-            if record.seq != 0 || self.spoke(&record.thread.id)? {
+        for record in &mut all {
+            record.thread.group = record.thread.group.as_deref().and_then(group_name);
+            if record.start.is_some() && (record.seq != 0 || self.spoke(&record.thread.id)?) {
                 record.start.iter_mut().for_each(Start::goes_on);
             }
         }
@@ -516,47 +487,29 @@ impl Db {
 
     /// Save a thread with the items that changed, all or nothing.
     pub fn save(&mut self, record: &Record, items: &[Item]) -> Result<(), Error> {
-        self.mend(record, items, &[])
+        self.write(
+            &[Change {
+                record,
+                items,
+                gone: &[],
+            }],
+            None,
+        )
     }
 
     /// Save a thread together with something kept under a key, all or nothing.
     pub fn save_with<T: Serialize>(&mut self, record: &Record, key: &str, value: &T) -> Result<(), Error> {
         let json = serde_json::to_string(value)?;
-        let tx = self.0.transaction()?;
-        keep(&tx, record)?;
-        tx.execute("REPLACE INTO kv (key, json) VALUES (?1, ?2)", params![key, json])?;
-        Ok(tx.commit()?)
+        self.write(&[Change::of(record)], Some((key, json)))
     }
 
-    /// Save a thread with the items that changed and without those that are `gone`, all or nothing.
-    pub fn mend(&mut self, record: &Record, items: &[Item], gone: &[u64]) -> Result<(), Error> {
+    /// Save threads together, and something kept under a key, all or nothing.
+    pub fn write(&mut self, changes: &[Change<'_>], kept: Option<(&str, String)>) -> Result<(), Error> {
         let tx = self.0.transaction()?;
-        keep(&tx, record)?;
-        for item in items {
-            let id = i64::try_from(item.id).unwrap_or(i64::MAX);
-            tx.prepare_cached("REPLACE INTO items (thread, id, json) VALUES (?1, ?2, ?3)")?
-                .execute(params![record.thread.id, id, serde_json::to_string(item)?])?;
+        for change in changes {
+            change.save(&tx)?;
         }
-        for id in gone {
-            let id = i64::try_from(*id).unwrap_or(i64::MAX);
-            tx.execute(
-                "DELETE FROM items WHERE thread = ?1 AND id = ?2",
-                params![record.thread.id, id],
-            )?;
-        }
-        tx.commit()?;
-        Ok(())
-    }
-
-    /// Save a thread without its entries `from` to `to`, all or nothing.
-    pub fn cut(&mut self, record: &Record, from: u64, to: u64) -> Result<(), Error> {
-        let [from, to] = [from, to].map(|id| i64::try_from(id).unwrap_or(i64::MAX));
-        let tx = self.0.transaction()?;
-        keep(&tx, record)?;
-        tx.execute(
-            "DELETE FROM items WHERE thread = ?1 AND id BETWEEN ?2 AND ?3",
-            params![record.thread.id, from, to],
-        )?;
+        set(&tx, kept)?;
         Ok(tx.commit()?)
     }
 
@@ -576,12 +529,35 @@ impl Db {
         Ok(())
     }
 
-    pub fn remove_thread(&mut self, id: &str) -> Result<(), Error> {
+    /// Delete a thread, and save something kept under a key with that.
+    pub fn remove_thread(&mut self, id: &str, kept: Option<(&str, String)>) -> Result<(), Error> {
         let tx = self.0.transaction()?;
         tx.execute("DELETE FROM items WHERE thread = ?1", [id])?;
         tx.execute("DELETE FROM threads WHERE id = ?1", [id])?;
         tx.execute("DELETE FROM kv WHERE key = 'applets/' || ?1", [id])?;
+        set(&tx, kept)?;
         tx.commit()?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{FIRSTS, Record};
+
+    #[test]
+    fn another_question_never_gets_the_name_of_an_earlier_one() {
+        let mut record = Record::default();
+        assert_eq!(record.name_request("q1", &"Push it"), "q1");
+        for n in 0..FIRSTS * 2 {
+            record.name_request(&format!("other-{n}"), &n);
+        }
+        let new = record.name_request("q1", &"Merge it");
+        assert_ne!(new, "q1");
+        assert_eq!(record.name_request("q1", &"Push it"), "q1");
+        assert_eq!(record.firsts.len(), FIRSTS);
+        let late = record.name_request("late", &"Push it");
+        assert_eq!(late, record.name_request("late", &"Push it"));
+        assert_ne!(late, record.name_request("late", &"Merge it"));
     }
 }

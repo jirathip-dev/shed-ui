@@ -296,7 +296,6 @@ impl Hub {
         }
         if world.agents != agents {
             world.agents.clone_from(&agents);
-            drop(world);
             self.emit(Event::Agents { agents });
         }
         Ok(())

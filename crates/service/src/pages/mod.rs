@@ -2,6 +2,7 @@ pub mod accounts;
 pub mod agents;
 pub mod chrome;
 pub mod computers;
+pub mod control;
 pub mod edits;
 pub mod extents;
 pub mod github;
@@ -14,6 +15,7 @@ pub mod issues;
 pub mod linked;
 pub mod machines;
 pub mod models;
+pub mod more;
 pub mod moves;
 pub mod old;
 pub mod outside;
@@ -50,6 +52,7 @@ pub(crate) const ENTRIES: &[Doors] = &[
     agents::ENTRY,
     chrome::ENTRY,
     computers::ENTRY,
+    control::ENTRY,
     github::ENTRY,
     going::ENTRY,
     guides::ENTRY,
@@ -60,6 +63,7 @@ pub(crate) const ENTRIES: &[Doors] = &[
     linked::ENTRY,
     machines::ENTRY,
     models::ENTRY,
+    more::ENTRY,
     moves::ENTRY,
     outside::ENTRY,
     patches::ENTRY,

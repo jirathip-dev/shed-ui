@@ -20,7 +20,7 @@ pub use door::{Gate, about, enter, given, register, resource, ticket};
 pub use link::{Ask, Back, Me, join, part};
 
 use crate::auth::{LOCAL, hash};
-use crate::hub::Hub;
+use crate::hub::{Hub, World};
 use crate::own::{answer, lacking, talk, text};
 use crate::{Error, now, tidings};
 
@@ -99,12 +99,25 @@ impl Outsider {
     }
 }
 
+impl World {
+    fn outsiders(&self) -> Vec<Outsider> {
+        let mut all: Vec<Outsider> = self.db.get(PLACE).ok().flatten().unwrap_or_default();
+        all.retain(|o| o.until() > now());
+        all
+    }
+
+    /// Whether a thread belongs to a computer whose link does not have full access.
+    pub fn bounded(&self, thread: &str) -> bool {
+        let by = self.threads.get(thread).and_then(|l| l.record.by.clone());
+        let full = |o: &Outsider| o.computer == by && o.level == Level::Full;
+        by.is_some() && !self.outsiders().iter().any(full)
+    }
+}
+
 impl Hub {
     /// The apps that may use this service, without the ones whose time is over.
     pub fn outsiders(&self) -> Vec<Outsider> {
-        let mut all: Vec<Outsider> = self.world().db.get(PLACE).ok().flatten().unwrap_or_default();
-        all.retain(|o| o.until() > now());
-        all
+        self.world().outsiders()
     }
 
     /// Whether an app with this id may still use this service.
@@ -112,11 +125,9 @@ impl Hub {
         id == LOCAL || self.outsiders().iter().any(|o| o.id == id)
     }
 
-    /// Whether a thread belongs to a computer whose link does not have full access.
+    /// The same as [`World::bounded`].
     pub fn bounded(&self, thread: &str) -> bool {
-        let by = self.world().threads.get(thread).and_then(|l| l.record.by.clone());
-        let full = |o: &Outsider| o.computer == by && o.level == Level::Full;
-        by.is_some() && !self.outsiders().iter().any(full)
+        self.world().bounded(thread)
     }
 
     fn change_outsiders(&self, change: impl FnOnce(&mut Vec<Outsider>)) -> Result<(), Error> {

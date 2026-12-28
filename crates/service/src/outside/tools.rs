@@ -6,12 +6,14 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 use shed_ui_core::call::StartThread;
 use shed_ui_core::place::{parted, within};
-use shed_ui_core::{Access, Project, Reply, Status, Thread, ThreadCall};
+use shed_ui_core::shelf::group_name;
+use shed_ui_core::{Access, Project, Reply, Status, Thread};
 
 use super::{Level, Outsider};
 use crate::calls::spoken;
-use crate::hub::{Hub, Seat};
-use crate::own::{flag, pick, state, text};
+use crate::db::Held;
+use crate::hub::{Hub, Seat, World};
+use crate::own::{change_when, changes, flag, pick, state, stopped, text};
 use crate::{Error, fail};
 
 const LOOK: Duration = Duration::from_secs(5);
@@ -116,9 +118,12 @@ pub const TOOLS: &[Tool] = &[
         needs: &["thread", "text"],
         level: Level::Ask,
         run: |hub, who, given| {
-            let thread = who.reach(hub, given)?;
-            hub.send_itself(&thread.id, text(given, "text"))?;
-            Ok(short("Sent", &thread))
+            let (id, text) = (text(given, "thread"), text(given, "text").to_owned());
+            hub.accept_itself(id, Held::new(text, Vec::new()), |world| {
+                who.reach(world, id)?;
+                world.has_room(id)
+            })?;
+            Ok(short("Sent", id))
         },
     },
     Tool {
@@ -128,9 +133,9 @@ pub const TOOLS: &[Tool] = &[
         needs: &["thread"],
         level: Level::Ask,
         run: |hub, who, given| {
-            let thread = who.reach(hub, given)?;
-            hub.stop(&thread.id)?;
-            Ok(short("Stopped", &thread))
+            let id = text(given, "thread");
+            let left = hub.stop_when(id, &|world, id| who.reach(world, id).map(drop))?;
+            Ok(short(&stopped(left), id))
         },
     },
     Tool {
@@ -143,19 +148,37 @@ pub const TOOLS: &[Tool] = &[
         needs: &["thread"],
         level: Level::Ask,
         run: |hub, who, given| {
-            let thread = who.reach(hub, given)?;
-            let settled = flag(given, "settled") != Some(false);
-            let id = thread.id.clone();
-            hub.call(ThreadCall::Settle { thread: id, settled }, "")?;
-            Ok(short(if settled { "Settled" } else { "Open again" }, &thread))
+            let (id, settled) = (text(given, "thread"), flag(given, "settled") != Some(false));
+            let mut world = hub.world();
+            who.reach(&world, id)?;
+            world.put_away(id, settled, &|e| hub.emit(e))?;
+            Ok(short(if settled { "Settled" } else { "Open again" }, id))
+        },
+    },
+    Tool {
+        name: "thread_change",
+        about: "Rename a thread, settle several, or list threads in a group with others that share their goal, also \
+                across projects. A new name makes a new group.",
+        takes: changes,
+        needs: &[],
+        level: Level::Ask,
+        run: |hub, who, given| {
+            let may = |world: &World, ids: &[String]| {
+                if ids.iter().any(String::is_empty) {
+                    return fail("Give thread or threads");
+                }
+                ids.iter().try_for_each(|id| who.reach(world, id).map(drop))
+            };
+            let text = change_when(hub, "", given, &may)?;
+            Ok(Said { text, data: json!({}) })
         },
     },
 ];
 
-fn short(done: &str, thread: &Thread) -> Said {
+fn short(done: &str, thread: &str) -> Said {
     Said {
         text: done.to_owned(),
-        data: json!({"thread": thread.id}),
+        data: json!({"thread": thread}),
     }
 }
 
@@ -262,12 +285,13 @@ fn detailed(start: &mut StartThread, who: &Outsider, given: &Value) -> Result<()
     if who.computer.is_some() {
         start.files = list("files").unwrap_or_default();
         start.repos = list("repos");
+        start.group = group_name(text(given, "group"));
     }
     Ok(())
 }
 
 fn begun(thread: &Thread) -> Said {
-    short(&format!("Started as thread {}", thread.id), thread)
+    short(&format!("Started as thread {}", thread.id), &thread.id)
 }
 
 fn start(hub: &Arc<Hub>, who: &Outsider, given: &Value) -> Result<Said, Error> {
@@ -331,12 +355,12 @@ fn start_as(hub: &Arc<Hub>, who: &Outsider, given: &Value, name: Option<String>)
 }
 
 impl Outsider {
-    pub(super) fn reach(&self, hub: &Hub, given: &Value) -> Result<Thread, Error> {
-        let id = text(given, "thread");
-        let thread = hub.world().thread(id)?.clone();
+    /// A thread that this app may direct, or why not. What it then does to it goes under the same lock.
+    pub fn reach<'a>(&self, world: &'a World, id: &str) -> Result<&'a Thread, Error> {
+        let thread = world.thread(id)?;
         if self.computer.is_some() && self.level < Level::Full {
-            let by = hub.world().threads.get(id).and_then(|l| l.record.by.clone());
-            if by != self.computer {
+            let by = world.threads.get(id).and_then(|l| l.record.by.as_ref());
+            if by != self.computer.as_ref() {
                 return fail("With this link that computer only changes threads it started itself");
             }
         }

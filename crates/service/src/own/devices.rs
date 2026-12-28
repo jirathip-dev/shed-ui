@@ -117,7 +117,7 @@ impl Hub {
     fn told_devices(&self, own: &str) -> Result<String, Error> {
         if !self.devices_on() {
             return fail(
-                "Simulators and phones are off. The person turns them on under Settings, Simulators and phones",
+                "Simulators and phones are off. The person turns them on under Settings, More, Simulators and phones",
             );
         }
         let mut out = String::new();

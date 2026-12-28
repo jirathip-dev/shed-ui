@@ -6,7 +6,7 @@ pub enum Letting {
     Never,
 }
 
-const RETURN: [&str; 28] = [
+const RETURN: [&str; 30] = [
     "around::Back",
     "around::Forward",
     "around::LastThread",
@@ -29,9 +29,11 @@ const RETURN: [&str; 28] = [
     "sidebar::NewAlone",
     "sidebar::NewThread",
     "sidebar::Next",
+    "sidebar::PickPlace",
     "sidebar::Previous",
     "sidebar::Search",
     "sidebar::ShowDetails",
+    "sidebar::ShowList",
     "welcome::OpenWelcome",
     "pages::OpenPulls",
     "pages::OpenUsage",

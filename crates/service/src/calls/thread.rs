@@ -2,15 +2,38 @@ use std::sync::Arc;
 
 use shed_client::Calls as _;
 use shed_client::proto::{Applied, Method, SetParams, Setting};
-use shed_ui_core::{Access, Defaults, Event, Reply, Status, ThreadCall};
+use shed_ui_core::{Access, Defaults, Event, Reply, Status, Thread, ThreadCall};
 
 use super::turn::policy;
 use crate::db::{Held, Record};
-use crate::hub::Hub;
+use crate::hub::{Hub, World};
 use crate::marks::Trace;
+use crate::own::OVER;
 use crate::repos::Wish;
 use crate::{Error, fail};
 use shed_ui_forge::git;
+
+const STAYS: &str = "The control thread stays in the list. Take that part from it first";
+
+impl World {
+    pub fn rename(&mut self, thread: &str, title: &str, emit: &dyn Fn(Event)) -> Result<Thread, Error> {
+        let title = title.trim();
+        if title.is_empty() {
+            return fail("A thread needs a title");
+        }
+        self.edit(thread, emit, |r| title.clone_into(&mut r.thread.title))
+    }
+
+    pub fn put_away(&mut self, thread: &str, settled: bool, emit: &dyn Fn(Event)) -> Result<Thread, Error> {
+        if settled && self.is_control(thread) {
+            return fail(STAYS);
+        }
+        self.edit(thread, emit, |r| {
+            r.thread.settled = settled;
+            r.thread.unread &= !settled;
+        })
+    }
+}
 
 impl Hub {
     pub(super) fn thread_call(self: &Arc<Self>, call: ThreadCall) -> Result<Reply, Error> {
@@ -25,9 +48,9 @@ impl Hub {
                 files,
                 now,
             } => self.send_call(&thread, Held::new(text, files), now),
-            ThreadCall::Hurry { thread, index } => self.hurry(&thread, index),
+            ThreadCall::Hurry { thread, index, key } => self.hurry(&thread, (index, key)),
             ThreadCall::Resume { thread } => self.resume(&thread),
-            ThreadCall::Unqueue { thread, index } => self.unqueue(&thread, index),
+            ThreadCall::Unqueue { thread, index, key } => self.unqueue(&thread, (index, key)),
             ThreadCall::Stop { thread } => self.stop(&thread).map(|()| Reply::Done),
             ThreadCall::Answer {
                 thread,
@@ -42,12 +65,19 @@ impl Hub {
             ThreadCall::Fork { thread, item } => self.fork(&thread, item),
             ThreadCall::Clear { thread } => self.clear(&thread),
             ThreadCall::Restart { thread } => self.rest(&thread),
-            ThreadCall::Rename { thread, title } => self.rename_thread(&thread, title.trim()),
+            ThreadCall::Rename { thread, title } => {
+                let thread = self.world().rename(&thread, &title, &|e| self.emit(e))?;
+                Ok(Reply::Thread {
+                    thread: Box::new(thread),
+                })
+            }
             ThreadCall::Retitle { thread } => self.retitle(&thread),
-            ThreadCall::Settle { thread, settled } => self.edit(&thread, |r| {
-                r.thread.settled = settled;
-                r.thread.unread &= !settled;
-            }),
+            ThreadCall::Settle { thread, settled } => {
+                let thread = self.world().put_away(&thread, settled, &|e| self.emit(e))?;
+                Ok(Reply::Thread {
+                    thread: Box::new(thread),
+                })
+            }
             ThreadCall::Pin { thread, pinned } => self.edit(&thread, |r| r.thread.pinned = pinned),
             ThreadCall::Snooze { thread, until } => self.snooze(&thread, until, None),
             ThreadCall::SnoozeTill { thread, when } => self.snooze_till(&thread, &when, None),
@@ -98,12 +128,15 @@ impl Hub {
         if let Some(reply) = self.answer_ask(thread, approval, choice)? {
             return Ok(reply);
         }
-        let asked = self.world().live(thread)?.record.approval.clone();
-        if asked.is_none_or(|asked| asked.id != approval) {
-            return fail("That request is over, so your answer went to nobody");
-        }
+        let request = {
+            let mut world = self.world();
+            let record = &world.live(thread)?.record;
+            let asked = record.approval.as_ref().filter(|asked| asked.id == approval);
+            asked.map(|asked| record.request.clone().unwrap_or_else(|| asked.id.clone()))
+        };
+        let Some(request) = request else { return fail(OVER) };
         let name = self.terminal(thread)?;
-        self.shed().approve(&name, choice, Some(approval))?;
+        self.shed().approve(&name, choice, Some(&request))?;
         Ok(Reply::Done)
     }
 
@@ -166,16 +199,12 @@ impl Hub {
         }
     }
 
-    fn rename_thread(&self, thread: &str, title: &str) -> Result<Reply, Error> {
-        if title.is_empty() {
-            return fail("A thread needs a title");
-        }
-        self.edit(thread, |r| title.clone_into(&mut r.thread.title))
-    }
-
     pub(super) fn snooze(&self, thread: &str, until: Option<u64>, once: Option<&str>) -> Result<Reply, Error> {
         if self.world().thread(thread)?.status == Status::Approval {
             return fail("It waits for your answer, so it cannot be snoozed");
+        }
+        if until.is_some() && self.world().is_control(thread) {
+            return fail(STAYS);
         }
         self.edit(thread, |r| {
             (r.thread.snoozed, r.thread.unread) = (until, false);
@@ -234,7 +263,7 @@ impl Hub {
         let mut world = self.world();
         world.outlive(&record)?;
         world.hide(record.thread.session)?;
-        world.db.remove_thread(id)?;
+        world.delete(id)?;
         world.threads.remove(id);
         drop(world);
         self.emit(Event::ThreadRemoved { id: id.to_owned() });

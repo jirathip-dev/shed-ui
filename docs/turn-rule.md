@@ -98,7 +98,7 @@ A new thread has nothing to hold back: a side chat, the work an agent hands to a
 
 `due` is no hold. It only says that the last turn ended in a way that lets the next prompt go. An older service wrote one hold for the whole thread, `halted`. It is read as `rests` on everything that waits, and so is a queue that such a service left without any sign of why it waits. A time that the person chose for going on after a usage limit still counts.
 
-Each waiting prompt has a `key` that never changes. It is found again by that and never by its words, so two with the same words are not mixed up.
+Each waiting prompt has a `key` that never changes while it waits. It is found again by that and never by its words or its place, so two with the same words are not mixed up, and an app that shows an older list never hits another message. A message that went out and comes back, because nobody knows whether it arrived, is a new entry with a new key. Whoever still asks for the old one hears that it is no longer waiting. With an older app or an older service only the place is known, and that counts then: when the queue changed meanwhile, the wrong message can be hit, as before.
 
 **A scheduled task comes by itself.** One that would begin a turn while a stop is asked, or while a message looks for its place, is C and waits in the queue. One that is set to join joins the running turn as B, but not while a stop is asked: then it is C as well.
 
@@ -126,6 +126,7 @@ They run only in state 5, while the service is connected to shed and the compute
 - **The agent is gone before shed confirmed C:** the turn ends the way the agent did. When shed can't say whether the agent is gone, the service asks again.
 - **Two messages that both came too late:** shed starts both turns one after the other. The thread is over when the last one has ended.
 - **The agent is gone while B is still being handed over:** the next agent gets a terminal name that was never used, so a late B can't reach it.
+- **Eight helpers:** an agent can have at most eight helpers start to work at once. What was promised before goes on beside them: a message that waited in the queue of a helper, and a helper that goes on after a usage limit.
 - **The service restarts:** the state is saved, with the number of turns that still have to end, and the thread is still "Working", so it asks shed what happened meanwhile.
 - **The timeline of a thread cannot be read for a moment:** what shed says is not taken then. The thread stands as before, and the service hears it again from shed. A stop that ends the turn stays asked then.
 - **"Send now" on C:** while A runs, C joins it as a B. When A has ended and B is open, C goes first in the queue. The turn is not stopped in either case. An agent that takes no messages into a turn is stopped, and C goes next (#142).

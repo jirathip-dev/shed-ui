@@ -36,7 +36,8 @@ pub fn begin(rig: &Rig, id: &str) {
 pub fn writing(rig: &Rig) -> (String, Agent) {
     let id = rig.start(&rig.project(false), false).id;
     begin(rig, &id);
-    (id, Agent::of(rig, 0))
+    let agent = Agent::of(rig, &id);
+    (id, agent)
 }
 
 #[test]
@@ -195,7 +196,7 @@ fn what_is_written_survives_a_restart_and_the_person_can_remove_it() {
     let rig = rig();
     let id = rig.start(&rig.project(false), false).id;
     begin(&rig, &id);
-    let agent = Agent::of(&rig, 0);
+    let agent = Agent::of(&rig, &id);
     let card = json!({"title": "Launch", "parts": [{"part": "fact", "name": "Testers", "value": "38"}]});
     assert!(agent.call("widget_save", &card).0);
     let words = json!({"headline": "Calm", "entry": {"went": "done", "title": "Released"}});
@@ -321,6 +322,7 @@ fn a_message_that_waits_for_the_person_needs_them() {
     rig.call(ThreadCall::Unqueue {
         thread: id.clone(),
         index: 0,
+        key: None,
     });
     let calm = home(&rig, "it is taken back", |h| h.count.asking == 0);
     assert_eq!((calm.headline.text.as_str(), calm.count.done), ("All good", 1));

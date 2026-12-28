@@ -459,6 +459,7 @@ fn a_waiting_message_that_is_hurried_joins_the_running_turn() {
     rig.call(ThreadCall::Hurry {
         thread: id.clone(),
         index: 1,
+        key: None,
     });
     let steer = steer_id(&rig, B);
     assert_eq!((queued(&rig, &id), cancelled(&rig)), (vec!["second".into()], false));
@@ -475,6 +476,7 @@ fn a_waiting_message_that_is_hurried_while_one_is_open_goes_first_and_stops_noth
     rig.call(ThreadCall::Hurry {
         thread: id.clone(),
         index: 1,
+        key: None,
     });
     assert_eq!(
         (queued(&rig, &id), cancelled(&rig)),

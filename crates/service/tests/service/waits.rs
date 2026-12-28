@@ -223,7 +223,7 @@ fn what_was_done_counts_as_done_when_only_the_rest_of_it_was_not_saved() {
 
     let disk = rig.refuse("INSERT ON items WHEN NEW.json LIKE '%Bags%'");
     let wants = json!({"title": "Trip", "parts": [{"part": "count", "name": "Bags", "count": 2}]});
-    let (fine, said) = Agent::of(&rig, 0).call("widget_save", &wants);
+    let (fine, said) = Agent::of(&rig, &one).call("widget_save", &wants);
     assert!(fine, "{said}");
     assert_eq!(rig.hub.world().boards().unwrap().len(), 1);
     allow(&disk);
@@ -234,7 +234,7 @@ fn what_touches_the_same_thing_goes_in_the_order_it_was_asked_for() {
     let rig = rig();
     let thread = quiet(&rig);
     let wants = json!({"title": "Trip", "parts": [{"part": "check", "name": "Passport"}]});
-    assert!(Agent::of(&rig, 0).call("widget_save", &wants).0);
+    assert!(Agent::of(&rig, &thread).call("widget_save", &wants).0);
     let (_between, phone) = through(&rig);
     let card = || rig.hub.world().boards().unwrap().remove(0);
     let tick = |on: bool| {

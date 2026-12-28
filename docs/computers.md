@@ -2,7 +2,7 @@
 
 Two computers that both run shed-ui can be linked. Agents on this one can then start, read, message and stop threads on the other, and you see those threads here.
 
-1. On the other computer, open Settings, Other apps, and press Make a code. Without a screen, run `shed-ui computer code` there. A code works once, for five minutes.
+1. On the other computer, open Settings, Devices and other apps, and press Make a code. Without a screen, run `shed-ui computer code` there. A code works once, for five minutes.
 2. Here, open Settings, Machines, and press Link next to "Another computer with shed-ui". Enter the address your phone uses for that computer, and the code. In a terminal: `shed-ui computer link ADDRESS CODE`.
 
 The address has to be https. [Tailscale Serve](phone.md) gives each computer one.
@@ -13,7 +13,7 @@ The address has to be https. [Tailscale Serve](phone.md) gives each computer one
 | Work that asks first | Also start threads whose agents ask you before they act, and change the ones it started. The project's preparation command does not run for them |
 | Full access | Also start threads whose agents act without asking, change every thread and add projects |
 
-A link goes one way. Give this computer's own address in the same form to link both ways. It ends after 30 days without use, when you press Forget here, or when you press Remove there under Other apps. Links do not chain: a linked computer cannot use the links of the other one.
+A link goes one way. Give this computer's own address in the same form to link both ways. It ends after 30 days without use, when you press Forget here, or when you press Remove there under Devices and other apps. Links do not chain: a linked computer cannot use the links of the other one.
 
 ## Over SSH
 
@@ -47,7 +47,7 @@ The service works on a Linux computer as it does on a Mac. It needs Git 2.31 or 
 
 ## What agents do with it
 
-The tool `computers` lists the linked ones. With one as `computer`, the tools `delegate`, `threads`, `thread_start`, `thread_read`, `thread_send` and `thread_stop` work there. An agent never gets more there than the link allows, and never more than its own thread may do here. The project is found by the repository it comes from, so the folders can have different names. The other computer has its own copy, so an agent has to push what the work there needs.
+The tool `computers` lists the linked ones. With one as `computer`, the tools `delegate`, `threads`, `thread_start`, `thread_read`, `thread_send`, `thread_stop` and `thread_change` work there. An agent never gets more there than the link allows, and never more than its own thread may do here. The project is found by the repository it comes from, so the folders can have different names. The other computer has its own copy, so an agent has to push what the work there needs.
 
 When you name a computer that is not linked, the agent can put a card for it in the thread.
 
@@ -61,7 +61,7 @@ The project has to be there too. With full access, Add a project on the computer
 
 Turn on "Start new threads where there is room" under Settings, Machines. A new thread then goes to the computer with the most free processor and memory, unless you choose one yourself. Say for each computer whether it is preferred, normal, taken less often, or only when you choose it.
 
-A thread only goes to a computer that has its project, agent and model, that answers within five seconds, and whose link allows what the thread may do. It stays here when it depends on work that was not pushed, joins a group, or has no project. A computer that is off for more than two hours on most days, such as a laptop, is only taken when no other has room. shed-ui learns that by itself in two days.
+A thread only goes to a computer that has its project, agent and model, that answers within five seconds, and whose link allows what the thread may do. It stays here when it depends on work that was not pushed, or has no project. Its group goes along. A computer that is off for more than two hours on most days, such as a laptop, is only taken when no other has room. shed-ui learns that by itself in two days.
 
 ## Continue a thread there
 

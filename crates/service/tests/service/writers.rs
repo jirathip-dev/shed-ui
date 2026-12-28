@@ -27,7 +27,7 @@ fn an_app_writes_only_when_it_may_and_changes_only_its_own() {
     let project = rig.project(false);
     let id = rig.start(&project, false).id;
     begin(&rig, &id);
-    let agent = Agent::of(&rig, 0);
+    let agent = Agent::of(&rig, &id);
     assert!(agent.call("home_write", &json!({"headline": "Calm", "line": "Half"})).0);
     let card = json!({"title": "Own", "parts": [{"part": "text", "text": "Hi"}]});
 
@@ -101,7 +101,7 @@ fn a_thread_that_may_only_read_cannot_write_there_and_a_careful_link_changes_onl
     let (here, there) = (rig(), rig());
     let own = there.start(&there.project(false), false).id;
     begin(&there, &own);
-    let first = Agent::of(&there, 0);
+    let first = Agent::of(&there, &own);
     assert!(first.call("home_write", &json!({"line": "Mine"})).0);
     let far = link(&here, &there, "ask");
     let begun = [
@@ -110,8 +110,8 @@ fn a_thread_that_may_only_read_cannot_write_there_and_a_careful_link_changes_onl
         ("project", ""),
         ("worktree", ""),
     ];
-    here.act("far.start", &begun).unwrap();
-    let guest = Agent::of(&there, 1);
+    let place = here.act("far.start", &begun).unwrap().place.unwrap();
+    let guest = Agent::of(&there, place.rsplit('/').next().unwrap());
     let (fine, said) = guest.call("home_write", &json!({"thread": own, "line": "Theirs"}));
     assert!(!fine && said.contains("only changes threads"), "{said}");
     assert!(guest.call("home_write", &json!({"headline": "From afar"})).0);
@@ -183,7 +183,7 @@ fn a_blank_mode_is_none_when_a_thread_starts_and_in_an_older_database() {
     });
     let (hub, ..) = serve(&rig.shed, &data);
     assert_eq!(hub.world().live(&thread.id).unwrap().record.mode, None);
-    assert!(hub.writer_of(&thread.id).is_err());
+    assert!(hub.world().writer_of(&thread.id).is_err());
 }
 
 #[test]
@@ -201,11 +201,11 @@ fn a_mode_is_forgotten_when_shed_goes_and_comes_back_only_from_shed() {
             w.close_streams();
         });
         hears(false);
-        assert!(rig.hub.writer_of(&id).is_err(), "nobody hears from shed");
+        assert!(rig.hub.world().writer_of(&id).is_err(), "nobody hears from shed");
         hears(true);
-        rig.hub.writer_of(&id).is_ok()
+        rig.hub.world().writer_of(&id).is_ok()
     };
-    assert!(rig.hub.writer_of(&id).is_ok());
+    assert!(rig.hub.world().writer_of(&id).is_ok());
     assert!(!again(Some("plan")));
     assert!(again(Some("default")));
     assert!(!again(None), "its terminal has no session any more");
@@ -225,7 +225,7 @@ fn after_a_restart_the_mode_shed_names_counts_then_the_saved_one_and_else_nobody
         });
         std::fs::remove_dir_all(rig.dir.path().join("again")).ok();
         let (hub, ..) = serve(&rig.shed, &kept(&rig));
-        hub.writer_of(&id).is_ok()
+        hub.world().writer_of(&id).is_ok()
     };
     for (named, saved, writes) in [
         (None, None, false),
@@ -247,14 +247,14 @@ fn after_a_restart_the_mode_shed_names_counts_then_the_saved_one_and_else_nobody
     std::fs::remove_dir_all(rig.dir.path().join("again")).ok();
     let (hub, ..) = serve(&rig.shed, &kept(&rig));
     hub.world().live(&id).unwrap().record.mode = None;
-    assert!(hub.writer_of(&id).is_err(), "its agent is not there");
+    assert!(hub.world().writer_of(&id).is_err(), "its agent is not there");
 }
 
 #[test]
 fn an_agent_that_starts_anew_or_is_gone_has_no_known_mode() {
     let rig = rig();
     let (id, _) = writing(&rig);
-    let may = || rig.hub.writer_of(&id).is_ok();
+    let may = || rig.hub.world().writer_of(&id).is_ok();
     let hears = |event: serde_json::Value, knows: bool| {
         rig.emit(&id, event);
         until("the mode", || (may() == knows).then_some(()));
@@ -308,7 +308,7 @@ fn a_thread_that_asks_first_changes_nothing_of_one_that_acts_freely() {
     let full = rig.start(&rig.project(false), false).id;
     begin(&rig, &full);
     rig.hub.edit(&full, |r| r.thread.access = Access::Full).unwrap();
-    let free = Agent::of(&rig, 1);
+    let free = Agent::of(&rig, &full);
     let card = json!({"title": "Own", "parts": [{"part": "button", "name": "Go", "push": {"say": "Next"}}]});
     assert!(free.call("widget_save", &card).0);
     let entry = json!({"went": "done", "title": "Released"});

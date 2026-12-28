@@ -209,3 +209,34 @@ fn a_fork_has_nothing_of_the_turn_it_leaves_behind() {
     };
     assert_eq!(*fork, want);
 }
+
+#[test]
+fn a_helper_of_a_side_chat_goes_and_comes_back_with_the_thread_at_the_top() {
+    let rig = rig();
+    let project = rig.project(false);
+    let [top, aside, helper, other] = [0; 4].map(|_| rig.start(&project, false).id);
+    for (id, above) in [(&aside, &top), (&helper, &aside)] {
+        rig.hub.edit(id, |r| r.thread.parent = Some(above.clone())).unwrap();
+    }
+    let archived = || {
+        let all = rig.hub.snapshot().threads;
+        all.iter().filter(|t| t.archived).count()
+    };
+    for id in [&top, &aside, &helper] {
+        crate::late::handed(&rig, id, "Fix the login page");
+        rig.finish(id, "Fix the login page", "Done");
+    }
+    for (gone, count) in [(true, 3), (false, 0)] {
+        rig.call(ThreadCall::Archive {
+            thread: top.clone(),
+            archived: gone,
+        });
+        assert_eq!(archived(), count);
+    }
+    rig.call(ThreadCall::Delete {
+        thread: top,
+        remove_worktree: false,
+    });
+    let left: Vec<String> = rig.hub.snapshot().threads.into_iter().map(|t| t.id).collect();
+    assert_eq!(left, [other]);
+}

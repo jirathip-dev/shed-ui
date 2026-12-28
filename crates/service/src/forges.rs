@@ -23,7 +23,8 @@ impl Hub {
     pub fn forge_at(&self, dir: &Path) -> Result<Box<dyn Forge>, Error> {
         self.forge_of(dir).ok_or_else(|| {
             Error(
-                "This project's remote is on no site that shed-ui knows. Add it under Settings, Source control.".into(),
+                "This project's remote is on no site that shed-ui knows. Add it under Settings, Projects, Sites."
+                    .into(),
             )
         })
     }

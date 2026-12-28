@@ -129,6 +129,7 @@ fn another_agent_keeps_working_until_the_prompt_is_hurried() {
     rig.call(ThreadCall::Hurry {
         thread: id.clone(),
         index: 1,
+        key: None,
     });
     until("the stop", || cancelled(&rig).then_some(()));
     until("the order", || {
@@ -219,6 +220,7 @@ fn a_hurried_prompt_goes_out_although_the_agent_is_gone_and_nobody_says_so() {
     rig.call(ThreadCall::Hurry {
         thread: id.clone(),
         index: 1,
+        key: None,
     });
     until("the hurried prompt", || (sent(&rig, "first") == 1).then_some(()));
     assert_eq!(rig.hub.world().live(&id).unwrap().record.queued(), ["later"]);
@@ -242,6 +244,7 @@ fn a_hurried_prompt_goes_out_when_the_agent_is_gone_between_two_looks_at_it() {
     rig.call(ThreadCall::Hurry {
         thread: id.clone(),
         index: 0,
+        key: None,
     });
     until("the hurried prompt", || (sent(&rig, "first") == 1).then_some(()));
     assert_eq!(queued(&rig, &id), [""; 0]);
@@ -263,6 +266,7 @@ fn a_hurried_prompt_goes_out_when_the_agent_is_gone_as_it_is_handed_over() {
     rig.call(ThreadCall::Hurry {
         thread: id.clone(),
         index: 0,
+        key: None,
     });
     until("both tries", || (sent(&rig, "first") == 2).then_some(()));
     assert_eq!(queued(&rig, &id), [""; 0]);
@@ -298,6 +302,7 @@ fn an_agent_that_failed_before_the_receipt_reads_as_failed_although_the_next_pro
     rig.call(ThreadCall::Hurry {
         thread: id.clone(),
         index: 0,
+        key: None,
     });
     until("the third", || (sent(&rig, "third") == 1).then_some(()));
     let stood = std::iter::from_fn(|| news.try_recv().ok());
@@ -358,6 +363,7 @@ fn a_message_that_waits_for_the_person_goes_out_when_it_is_hurried() {
     rig.call(ThreadCall::Hurry {
         thread: id.clone(),
         index: 0,
+        key: None,
     });
     until("the stop", || cancelled(&rig).then_some(()));
     rig.emit(&id, json!({"event": "reply", "text": "", "stop_reason": "cancelled"}));
@@ -423,7 +429,11 @@ fn a_held_prompt_comes_back_with_its_files() {
         files: vec!["0123abcd/a.txt".into()],
         now: false,
     });
-    let back = rig.call(ThreadCall::Unqueue { thread: id, index: 0 });
+    let back = rig.call(ThreadCall::Unqueue {
+        thread: id,
+        index: 0,
+        key: None,
+    });
     let (text, files) = ("see this".into(), vec!["0123abcd/a.txt".into()]);
     assert_eq!(back, Reply::Prompt { text, files });
 }

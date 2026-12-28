@@ -61,15 +61,17 @@ impl Limits {
         };
         let ahead = limit.resets.filter(|at| *at > now());
         let later = ahead.filter(|_| limit.resume.is_none());
-        let away = ahead.filter(|_| thread.snoozed.is_none()).map(|at| {
-            let (thread, until) = (thread.id.clone(), Some(at));
-            button("snooze-limit", "Snooze until reset", Kind::Ghost, cx).on_click(cx.listener(
-                move |this, _, window, cx| {
-                    let thread = thread.clone();
-                    this.tell(ThreadCall::Snooze { thread, until }, window, cx);
-                },
-            ))
-        });
+        let away = ahead
+            .filter(|_| thread.snoozed.is_none() && thread.can_be_put_away())
+            .map(|at| {
+                let (thread, until) = (thread.id.clone(), Some(at));
+                button("snooze-limit", "Snooze until reset", Kind::Ghost, cx).on_click(cx.listener(
+                    move |this, _, window, cx| {
+                        let thread = thread.clone();
+                        this.tell(ThreadCall::Snooze { thread, until }, window, cx);
+                    },
+                ))
+            });
         let go_on = LimitCall::Resume { thread: id.clone() };
         div()
             .flex()

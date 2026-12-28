@@ -1,6 +1,6 @@
 use std::io::{Read as _, Write as _};
 use std::net::{TcpListener, TcpStream};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 
 use crate::rig::{Rig, rig, ring, texts, until};
@@ -16,12 +16,14 @@ pub fn away(rig: &Rig, port: u16) -> Session {
     Session::open_kept(&format!("http://127.0.0.1:{port}"), &token, &folder, ring).unwrap()
 }
 
-pub fn back(rig: &Rig, port: u16) {
+/// The service answers on this port from now on. 0: on one that nobody has.
+pub fn back(rig: &Rig, port: u16) -> u16 {
     let app = shed_ui_service::router(Arc::clone(&rig.hub));
-    rig.runtime.spawn(async move {
-        let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await.unwrap();
-        axum::serve(listener, app).await.unwrap();
-    });
+    let door = rig.runtime.block_on(tokio::net::TcpListener::bind(("127.0.0.1", port)));
+    let door = door.unwrap();
+    let port = door.local_addr().unwrap().port();
+    rig.runtime.spawn(async move { axum::serve(door, app).await });
+    port
 }
 
 fn told(rig: &Rig, text: &str) -> usize {
@@ -47,22 +49,13 @@ fn what_was_read_and_written_while_away_is_there_after_a_restart_and_sent_once_b
     let thread = rig.start(&project, false).id;
     let prompt = until("the prompt", || rig.prompts().first().cloned());
     rig.finish(&thread, &prompt, "Done with it");
-    let port = std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
-    back(&rig, port);
+    let port = back(&rig, 0);
     let phone = away(&rig, port);
     until("online", || (phone.link() == Link::Online).then_some(()));
     phone.call(ThreadCall::Open { thread: thread.clone() }).unwrap();
     phone.keep();
     drop(phone);
-    let gone = std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
+    let gone = free();
     let phone = away(&rig, gone);
     assert_eq!(phone.store().thread(&thread).unwrap().id, thread);
     phone.call(ThreadCall::Open { thread: thread.clone() }).unwrap();
@@ -102,9 +95,16 @@ fn what_was_read_and_written_while_away_is_there_after_a_restart_and_sent_once_b
     assert_eq!((told(&rig, "And the hall"), told(&rig, "0-lamp.txt")), (1, 1));
 }
 
+/// A port that nobody has, and that the system gives to nobody by itself before this test takes it.
 pub fn free() -> u16 {
-    let any = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    any.local_addr().unwrap().port()
+    static NEXT: AtomicU32 = AtomicU32::new(0);
+    let own = std::process::id() % 2_500 * 8;
+    let mut ports = std::iter::repeat_with(|| 10_240 + (own + NEXT.fetch_add(1, Ordering::Relaxed)) % 20_000);
+    let free = ports.find_map(|port| {
+        let port = u16::try_from(port).ok()?;
+        TcpListener::bind(("127.0.0.1", port)).is_ok().then_some(port)
+    });
+    free.unwrap()
 }
 
 pub fn quiet(rig: &Rig) -> String {
@@ -131,8 +131,7 @@ pub fn prompted(rig: &Rig, text: &str) -> usize {
 fn a_message_that_a_full_disk_did_not_keep_goes_out_only_when_it_is_sent_again() {
     let rig = rig();
     let thread = quiet(&rig);
-    let port = free();
-    back(&rig, port);
+    let port = back(&rig, 0);
     let phone = away(&rig, port);
     until("online", || (phone.link() == Link::Online).then_some(()));
     let write = |text: &str| {
@@ -266,25 +265,24 @@ impl Between {
         }
     }
 
-    fn hold(&self, path: &'static str) {
+    pub fn hold(&self, path: &'static str) {
         (*self.held.lock().unwrap(), *self.holds.lock().unwrap()) = (0, Some(path));
     }
 
-    fn wait(&self) {
+    pub fn wait(&self) {
         until("an answer that is held", || {
             (*self.held.lock().unwrap() > 0).then_some(())
         });
     }
 
-    fn release(&self) {
+    pub fn release(&self) {
         *self.holds.lock().unwrap() = None;
         ring();
     }
 }
 
 pub fn through(rig: &Rig) -> (Between, Session) {
-    let port = free();
-    back(rig, port);
+    let port = back(rig, 0);
     let between = Between::at(port);
     let phone = away(rig, between.port);
     until("online", || (phone.link() == Link::Online).then_some(()));
@@ -477,4 +475,68 @@ fn a_command_heard_twice_under_one_name_is_done_once() {
     until("it", || (sent() > 0).then_some(()));
     rig.finish(&thread, "Once", "ok");
     assert_eq!(sent(), 1);
+}
+
+#[test]
+fn what_was_kept_of_a_thread_gives_way_to_the_answer_and_stays_away_once_it_is_removed() {
+    let rig = rig();
+    let id = rig.start(&rig.project(false), false).id;
+    let port = rig.url.rsplit_once(':').unwrap().1.parse().unwrap();
+    let phone = away(&rig, port);
+    until("the list", || phone.store().thread(&id).map(drop));
+    let open = || phone.call(ThreadCall::Open { thread: id.clone() });
+    open().unwrap();
+    phone.store().details.get_mut(&id).unwrap().at = 99_999;
+    phone.close(&id);
+    open().unwrap();
+    assert!(phone.store().details[&id].at < 99_999);
+    phone.close(&id);
+    rig.call(ThreadCall::Delete {
+        thread: id.clone(),
+        remove_worktree: false,
+    });
+    until("the removal", || phone.store().thread(&id).is_none().then_some(()));
+    assert!(open().is_err());
+    assert!(!phone.store().details.contains_key(&id));
+}
+
+#[test]
+fn a_message_whose_answer_was_lost_is_found_or_can_never_arrive_any_more() {
+    let rig = rig();
+    let thread = quiet(&rig);
+    let app = &rig.session;
+    app.call_as("a-1", send(&thread, "Heard")).unwrap();
+    until("it", || (prompted(&rig, "Heard") == 1).then_some(()));
+    rig.finish(&thread, "Heard", "ok");
+    assert!(app.arrived("a-1").unwrap() && app.arrived("a-1").unwrap());
+    assert!(!app.arrived("a-2").unwrap());
+    let late = app.call_as("a-2", send(&thread, "Too late"));
+    assert!(matches!(late, Err(Error::Refused(_))));
+    assert!(!app.arrived("a-2").unwrap());
+    let texts = texts(&rig.detail(&thread));
+    assert_eq!(texts.iter().filter(|t| *t == "Heard").count(), 1);
+    assert!(!texts.contains(&"Too late".to_owned()) && prompted(&rig, "Too late") == 0);
+}
+
+#[test]
+fn a_send_that_is_repeated_after_a_lost_answer_is_one_message() {
+    let rig = rig();
+    let thread = quiet(&rig);
+    let (between, app) = through(&rig);
+    between.hold("Only once");
+    std::thread::scope(|scope| {
+        let sent = scope.spawn(|| app.call_as("b-1", send(&thread, "Only once")));
+        between.wait();
+        between.drops.store(true, Ordering::SeqCst);
+        between.release();
+        assert!(sent.join().unwrap().unwrap_err().leaves_open());
+    });
+    until("online", || (app.link() == Link::Online).then_some(()));
+    assert!(app.call_as("b-1", send(&thread, "Only once")).is_ok());
+    until("it", || (prompted(&rig, "Only once") == 1).then_some(()));
+    rig.finish(&thread, "Only once", "ok");
+    let all = texts(&rig.detail(&thread));
+    assert_eq!(all.iter().filter(|t| *t == "Only once").count(), 1);
+    let nowhere = app.call_as("b-2", send("nowhere", "Hi")).unwrap_err();
+    assert!(!nowhere.leaves_open());
 }

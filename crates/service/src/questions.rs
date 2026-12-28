@@ -37,7 +37,7 @@ fn means(field: &QuestionField) -> Vec<String> {
     said.map(|(o, d)| format!("{}: {d}", o.title)).collect()
 }
 
-fn card(q: &Question) -> Approval {
+fn card(id: String, q: &Question) -> Approval {
     let mut lines: Vec<String> = q.title.iter().chain(&q.description).cloned().collect();
     let mut options = vec![choice("decline", "Do not answer", "reject_once")];
     if let Some(field) = single(q) {
@@ -53,7 +53,7 @@ fn card(q: &Question) -> Approval {
         options.push(choice(FILL, "Answer", "allow_once"));
     }
     Approval {
-        id: q.id.clone(),
+        id,
         tool: q.message.trim().to_owned(),
         detail: lines.join("\n"),
         options,
@@ -107,10 +107,8 @@ fn input(field: &QuestionField, alone: bool) -> Input {
     input
 }
 
-fn form(thread: &str, q: &Question) -> Action {
-    let form = Action::new("Answer", "ask.fill")
-        .arg("thread", thread)
-        .arg("ask", &q.id);
+fn form(thread: &str, id: &str, q: &Question) -> Action {
+    let form = Action::new("Answer", "ask.fill").arg("thread", thread).arg("ask", id);
     let inputs = q.fields.iter().map(|f| input(f, q.fields.len() == 1));
     inputs.fold(form, Action::input)
 }
@@ -155,21 +153,27 @@ fn content(q: &Question, args: &[Arg]) -> Result<Map<String, Value>, Error> {
     Ok(out)
 }
 
-fn asks_of(live: &Live) -> Vec<String> {
-    let own = live.asks.iter().filter_map(Ask::question);
-    own.map(|q| q.id.clone()).collect()
-}
-
 impl Live {
     fn add_question(&mut self, thread: &str, q: &Question) -> bool {
-        if asks_of(self).contains(&q.id) {
+        let known = |a: &&mut Ask| a.question().is_some_and(|o| o.id == q.id);
+        let old = self.asks.iter_mut().find(known);
+        if old.as_ref().is_some_and(|a| a.question() == Some(q)) {
             return false;
         }
-        self.asks.push(Ask::of_agent(q.clone(), card(q), form(thread, q)));
+        let shown = Question {
+            tool_call: None,
+            ..q.clone()
+        };
+        let id = self.record.name_request(&q.id, &shown);
+        let new = Ask::of_agent(q.clone(), card(id.clone(), q), form(thread, &id, q));
+        match old {
+            Some(old) => *old = new,
+            None => self.asks.push(new),
+        }
         true
     }
 
-    /// Show a form of the agent.
+    /// Show a form of the agent, in the place of another one under its id.
     pub fn put_question(&mut self, id: &str, q: &Question, emit: &mut dyn FnMut(Event)) {
         if !self.add_question(id, q) {
             return;
@@ -204,8 +208,8 @@ impl Hub {
 
     fn question(&self, thread: &str, ask: &str) -> Result<Option<Question>, Error> {
         let mut world = self.world();
-        let mut open = world.live(thread)?.asks.iter().filter_map(Ask::question);
-        Ok(open.find(|q| q.id == ask).cloned())
+        let card = world.live(thread)?.asks.iter().find(|a| a.is(ask));
+        Ok(card.and_then(Ask::question).cloned())
     }
 
     fn settle_question(&self, thread: &str, q: &Question, with: Option<Map<String, Value>>) -> Result<(), Error> {
@@ -221,7 +225,7 @@ impl Hub {
             content: with.unwrap_or_default(),
         })?;
         self.change_asks(thread, |live| {
-            live.asks.retain(|a| a.question().is_none_or(|o| o.id != q.id));
+            live.asks.retain(|a| a.question() != Some(q));
         })
     }
 

@@ -1,12 +1,12 @@
 mod view;
 
 use gpui::{AnyElement, App, Context, Div, Entity, Window, actions};
+use shed_ui_core::Command;
 use shed_ui_core::home::Happening;
-use shed_ui_core::{Action, Command, PageCall, Reply};
 use shed_ui_kit::Icon;
 
 use crate::base::feature::{Feature, Key, Offer};
-use crate::base::here::{Here, News, View};
+use crate::base::here::{Here, View};
 use crate::base::part::{Asks, Part, Slot, on, open};
 use crate::base::text::safe;
 
@@ -56,22 +56,6 @@ impl Home {
         } else if let Some(link) = entry.link.as_ref().filter(|l| safe(l)) {
             cx.open_url(link);
         }
-    }
-
-    fn act(&self, action: &Action, window: &Window, cx: &mut Context<Self>) {
-        self.no_menu(cx);
-        if !action.inputs.is_empty() || action.confirm.is_some() {
-            self.tell_all(News::Fill(action.clone(), None), cx);
-            return;
-        }
-        let (act, args) = (action.act.clone(), action.args.clone());
-        self.ask(PageCall::Act { act, args }, window, cx, |this, reply, _, cx| {
-            if let Reply::Outcome { outcome } = reply
-                && let Some(text) = outcome.text
-            {
-                this.notice(text, false, cx);
-            }
-        });
     }
 
     fn send(&self, call: impl Into<Command>, said: &'static str, window: &Window, cx: &mut Context<Self>) {

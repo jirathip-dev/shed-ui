@@ -5,6 +5,7 @@ use serde_json::{Value, json};
 use shed_ui_core::Board;
 
 use super::{Tool, text};
+use crate::home::By;
 use crate::hub::Hub;
 use crate::{Error, now};
 
@@ -32,8 +33,7 @@ pub const TOOLS: &[Tool] = &[
         takes: || json!({"id": {"type": "string"}}),
         needs: &["id"],
         run: |hub, own, given| {
-            let writer = hub.writer_of(own)?;
-            hub.remove_board(text(given, "id"), Some(&writer))
+            hub.remove_board(text(given, "id"), Some(By::Thread(own)))
                 .map(|()| "Removed".into())
         },
     },
@@ -77,7 +77,7 @@ pub fn made(thread: &str, given: &Value) -> Result<Board, Error> {
 }
 
 fn save(hub: &Arc<Hub>, own: &str, given: &Value) -> Result<String, Error> {
-    let board = hub.save_board(made(own, given)?, &hub.writer_of(own)?)?;
+    let board = hub.save_board(made(own, given)?, By::Thread(own))?;
     Ok(format!(
         "Saved as {}. The person sees it on Home and in the thread, and can add it to their Home Screen in the \
          iPhone app",

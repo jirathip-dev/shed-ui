@@ -73,7 +73,7 @@ impl World {
         &mut self,
         id: &str,
         prompt: &Held,
-        (sent, from): (&str, Option<usize>),
+        (sent, waits): (&str, bool),
         way: &Entering<'_>,
         emit: &dyn Fn(Event),
     ) -> Result<Option<u64>, Error> {
@@ -88,11 +88,11 @@ impl World {
         if !status.busy() || status == Status::Starting || record.end.is_some() || giving {
             return Ok(None);
         }
-        if let Some(at) = from {
-            if !record.held.get(at).is_some_and(|h| h.is(prompt)) {
-                return fail(GONE);
-            }
-            record.held.remove(at);
+        let from = record.place(prompt).filter(|_| waits);
+        match from {
+            Some(at) => drop(record.held.remove(at)),
+            None if waits => return fail(GONE),
+            None => {}
         }
         let said = Body::User {
             text: prompt.text.clone(),
@@ -119,7 +119,7 @@ impl World {
         record.seq = record.seq.max(self.live(id)?.heard);
         (record.thread.updated, record.quiet) = (now(), false);
         let changed: Vec<Item> = grown.iter().chain([&item]).cloned().collect();
-        if let Err(e) = self.store(id, record, &changed) {
+        if let Err(e) = self.store_with(id, record, &changed, |ledger| ledger.begins(id, prompt)) {
             self.fold(id)?.take_off(item.id);
             let live = self.live(id)?;
             live.record.seq = live.record.seq.max(live.heard);
@@ -140,23 +140,31 @@ impl World {
     }
 }
 
+impl World {
+    fn waiting(&mut self, id: &str, (index, key): (u32, Option<u64>)) -> Result<(usize, Held), Error> {
+        let mut held = self.live(id)?.record.held.iter().enumerate();
+        let found = match key {
+            Some(key) => held.find(|(_, h)| h.key == key),
+            None => held.nth(usize::try_from(index).unwrap_or(usize::MAX)),
+        };
+        let (at, prompt) = found.ok_or_else(|| Error(GONE.into()))?;
+        Ok((at, prompt.clone()))
+    }
+}
+
 impl Hub {
-    pub(super) fn unqueue(&self, id: &str, index: u32) -> Result<Reply, Error> {
-        let at = usize::try_from(index).unwrap_or(usize::MAX);
+    pub(super) fn unqueue(&self, id: &str, named: (u32, Option<u64>)) -> Result<Reply, Error> {
         let mut world = self.world();
-        let held = world.live(id)?.record.held.get(at).cloned();
-        let Held { text, files, .. } = held.ok_or_else(|| Error(GONE.into()))?;
+        let (at, Held { text, files, .. }) = world.waiting(id, named)?;
         world.edit(id, &|e| self.emit(e), |r| drop(r.held.remove(at)))?;
         self.emit(world.live(id)?.waits(id));
         Ok(Reply::Prompt { text, files })
     }
 
-    pub(super) fn hurry(self: &Arc<Self>, id: &str, index: u32) -> Result<Reply, Error> {
-        let at = usize::try_from(index).unwrap_or(usize::MAX);
-        let held = self.world().live(id)?.record.held.get(at).cloned();
-        let prompt = held.ok_or_else(|| Error(GONE.into()))?;
+    pub(super) fn hurry(self: &Arc<Self>, id: &str, named: (u32, Option<u64>)) -> Result<Reply, Error> {
+        let (_, prompt) = self.world().waiting(id, named)?;
         let way = loop {
-            if self.send_waiting(id, at, Some(&prompt))? {
+            if self.send_waiting(id, Some(&prompt))? {
                 return Ok(Reply::Done);
             }
             if let Some(way) = self.entering(id, By::Person)? {
@@ -164,23 +172,22 @@ impl Hub {
             }
         };
         let turn = way.turn;
-        match self.joins(&way, &prompt, Some(at), &|_| Ok(()))? {
+        match self.joins(&way, &prompt, true, &|_| Ok(()))? {
             Joined::Yes => return Ok(Reply::Done),
-            Joined::No => self.goes_first(&way, at, prompt)?,
+            Joined::No => self.goes_first(&way, prompt)?,
             Joined::Gone => {
                 self.found_gone(id, turn)?;
-                let held = self.world().live(id)?.record.held.iter().position(|h| h.is(&prompt));
-                self.goes_first(&way, held.unwrap_or(usize::MAX), prompt)?;
+                self.goes_first(&way, prompt)?;
             }
         }
         Ok(Reply::Done)
     }
 
-    fn goes_first(self: &Arc<Self>, way: &Entering<'_>, at: usize, mut prompt: Held) -> Result<(), Error> {
+    fn goes_first(self: &Arc<Self>, way: &Entering<'_>, mut prompt: Held) -> Result<(), Error> {
         let (id, mut world) = (way.id, self.world());
-        if !world.live(id)?.record.held.get(at).is_some_and(|h| h.is(&prompt)) {
+        let Some(at) = world.live(id)?.record.place(&prompt) else {
             return fail(GONE);
-        }
+        };
         (prompt.by_hand, prompt.rests) = (false, false);
         let live = world.live(id)?;
         let awaits = live.awaits.is_some();
@@ -196,7 +203,7 @@ impl Hub {
         let live = world.live(id)?;
         let (turn, open) = (live.turn, !live.record.joining.is_empty());
         drop(world);
-        match self.send_waiting(id, 0, Some(&prompt)) {
+        match self.send_waiting(id, Some(&prompt)) {
             Ok(false) => {}
             Err(e) if e.0 != GONE => return Err(e),
             Ok(true) | Err(_) => return Ok(()),
@@ -208,7 +215,7 @@ impl Hub {
     }
 
     pub(super) fn resume(self: &Arc<Self>, id: &str) -> Result<Reply, Error> {
-        self.send_waiting(id, 0, None).map(|_| Reply::Done)
+        self.send_waiting(id, None).map(|_| Reply::Done)
     }
 
     /// Stop agents that say nothing for 2 minutes while a message is open, but only tell of those that still load. `awake` is a clock that stands still while the computer sleeps. Returns how many it stops.
@@ -303,7 +310,7 @@ impl Hub {
         self: &Arc<Self>,
         way: &Entering<'_>,
         prompt: &Held,
-        from: Option<usize>,
+        waits: bool,
         may: &dyn Fn(&World) -> Result<(), Error>,
     ) -> Result<Joined, Error> {
         let id = way.id;
@@ -325,7 +332,7 @@ impl Hub {
         self.after_a_stop(way)?;
         let mut world = self.world();
         may(&world)?;
-        let Some(item) = world.join(id, prompt, (&whole.text, from), way, &emit)? else {
+        let Some(item) = world.join(id, prompt, (&whole.text, waits), way, &emit)? else {
             return Ok(Joined::No);
         };
         way.looks(&mut world, false);
@@ -389,7 +396,7 @@ impl Hub {
         let Some(way) = way else {
             return self.take_up(id, prompt, (by, None), |w| may(w)).map(|()| Reply::Done);
         };
-        match self.joins(&way, &prompt, None, may)? {
+        match self.joins(&way, &prompt, false, may)? {
             Joined::Yes => return Ok(Reply::Done),
             Joined::No => {}
             Joined::Gone => drop(self.found_gone(id, way.turn)?),

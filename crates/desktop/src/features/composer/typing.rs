@@ -3,14 +3,16 @@ use std::ops::Range;
 use gpui::prelude::*;
 use gpui::{Context, Div, Window, div, px};
 use serde::{Deserialize, Serialize};
+use shed_ui_core::mention::thread_links;
 use shed_ui_core::rich;
 use shed_ui_core::timeline::Noise;
-use shed_ui_kit::{Change, Ink, Manner, Press, Touch, segment, switch};
+use shed_ui_kit::{Change, Chip, Ink, Manner, Press, Touch, segment, switch};
 
 use super::follow::Follow;
 use super::{Composer, ID, Own};
 use crate::base::look::{card, line};
 use crate::base::part::Asks;
+use crate::base::stash::stash_moved;
 
 /// Which key sends the prompt.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -54,6 +56,11 @@ fn dress(text: &str) -> Vec<Touch> {
     rich::touches(text).into_iter().map(touch).collect()
 }
 
+pub(super) fn chips(text: &str) -> Vec<Chip> {
+    let links = thread_links(text).into_iter();
+    links.map(|(range, name)| Chip { range, name }).collect()
+}
+
 fn press(text: &str, select: &Range<usize>, press: Press) -> Option<Change> {
     let press = match press {
         Press::Enter => rich::Press::Enter,
@@ -67,6 +74,14 @@ fn press(text: &str, select: &Range<usize>, press: Press) -> Option<Change> {
         text: c.text,
         select: c.select,
     })
+}
+
+impl Own {
+    fn let_go(&mut self, moved: bool) {
+        if moved {
+            self.unmoved.clear();
+        }
+    }
 }
 
 impl Composer {
@@ -93,6 +108,7 @@ impl Composer {
     fn set(&mut self, change: impl FnOnce(&mut Own), cx: &mut Context<Self>) {
         self.own_now(cx);
         change(&mut self.own);
+        self.own.let_go(stash_moved(cx));
         self.remember(ID, &self.own, cx);
         self.wear(cx);
     }
@@ -156,7 +172,21 @@ impl Composer {
 
 #[cfg(test)]
 mod tests {
-    use super::Sends;
+    use super::{Own, Sends};
+
+    #[test]
+    fn the_settings_hold_the_old_stash_until_it_has_its_own_file() {
+        let old = r#"{"plain":false,"stash":[{"text":"Put aside before the update"}]}"#;
+        let saved = |moved: bool| {
+            let mut own: Own = serde_json::from_str(old).unwrap();
+            own.plain = true;
+            own.let_go(moved);
+            serde_json::to_string(&own).unwrap()
+        };
+        assert!(saved(false).contains("Put aside before the update"));
+        assert!(!saved(true).contains("stash"));
+        assert!(saved(true).contains(r#""plain":true"#));
+    }
 
     #[test]
     fn return_breaks_the_line_where_command_return_sends() {

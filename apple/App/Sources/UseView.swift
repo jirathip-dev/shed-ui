@@ -8,7 +8,7 @@ struct UseView: View {
     @State private var query = ""
 
     private var others: [Thread] {
-        let all = model.snapshot?.threads.filter { $0.id != thread.id && $0.moved == nil && !$0.archived } ?? []
+        let all = model.raised.filter { $0.id != thread.id && $0.moved == nil && !$0.archived }
         let named = all.filter { query.isEmpty ? !$0.settled : $0.title.localizedCaseInsensitiveContains(query) }
         return named.sorted { $0.updated > $1.updated }
     }
@@ -19,7 +19,7 @@ struct UseView: View {
                 Section {
                     ForEach(others, id: \.id) { other in
                         Button { put(into: other) } label: {
-                            ThreadRow(thread: other, project: model.project(of: other)).contentShape(.rect)
+                            ThreadRow(thread: other, repos: model.repos(of: other)).contentShape(.rect)
                         }
                         .foregroundStyle(Tone.fg)
                         .listRowBackground(Tone.card)

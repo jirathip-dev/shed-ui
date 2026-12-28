@@ -1,6 +1,6 @@
 use shed_ui_core::{Action, Glyph, Input, InputKind, Outcome, Page, Row, Tone};
 
-use super::{Args, Doors, done, line, section, sure, switch, text as area, unknown};
+use super::{Args, Doors, details, done, line, long, section, sure, switch, text as area, unknown};
 use crate::hub::Hub;
 use crate::scribe::{SCRIBES, Scribe, spellings};
 use crate::{Error, fail};
@@ -82,13 +82,8 @@ impl Hub {
             Some(s) => {
                 let name = SCRIBES.iter().find(|(id, ..)| *id == s.kind);
                 let name = name.map_or(s.kind.as_str(), |(_, name, ..)| *name);
-                let about = if s.kind == "own" {
-                    format!("{} at {}", s.model, s.address)
-                } else {
-                    s.model.clone()
-                };
                 Row::new(Glyph::Key, name)
-                    .about(about)
+                    .about(s.model.clone())
                     .tone(Tone::Good)
                     .act(choose(scribe.as_ref()))
                     .act(sure("Remove", "speech.forget", "Forget this service and its key?"))
@@ -97,11 +92,12 @@ impl Hub {
                 .about("Dictation then works on the device you speak to")
                 .act(choose(None)),
         };
+        let own = scribe.as_ref().filter(|s| s.kind == "own");
+        let own = own.map(|s| long("Address of the speech service", &s.address));
         Page {
-            title: "Speech".into(),
+            title: "Voice".into(),
             about: "What this computer does with dictation, for all your devices.".into(),
-            back: Some("app/voice".into()),
-            blocks: vec![
+            blocks: [
                 section(
                     "Words",
                     "Dictation listens for these, and corrections spell them this way",
@@ -113,7 +109,10 @@ impl Hub {
                      Neither keeps it",
                 ),
                 service.into(),
-            ],
+            ]
+            .into_iter()
+            .chain(details(own.into_iter().collect()))
+            .collect(),
             ..Page::default()
         }
     }

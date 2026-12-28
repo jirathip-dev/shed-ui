@@ -127,7 +127,7 @@ impl Hub {
         let bytes = self.read_upload(upload);
         self.drop_upload(upload);
         let Some(scribe) = self.scribe() else {
-            return fail("Choose a speech service first, under Settings, Voice");
+            return fail("Choose a speech service first, under Settings, More, Voice");
         };
         let key = self.opened(&scribe.key)?;
         let words = spellings(&self.writer().words);

@@ -1,24 +1,89 @@
-use shed_ui_core::folders::{self, Folder};
+use shed_ui_core::control;
 use shed_ui_core::home::{Headline, Tally};
-use shed_ui_core::shelf::{self, Run};
-use shed_ui_core::store::Sections;
+use shed_ui_core::repos::TINTS;
 use shed_ui_core::{
-    Agent, Defaults, Git, Hand, Home, Linked, Project, Pull, Pulls, Script, Stand, Status, Thread, fmt as text, place,
+    Action, Agent, Defaults, Git, Hand, Home, Linked, ListKind, ListOrder, ListPart, Project, Pull, Pulls, RepoTag,
+    Script, Stand, Status, Thread, fmt as text, place,
 };
 
-/// A list in order, cut where the group changes.
+use crate::Connection;
+
 #[uniffi::export]
-#[must_use]
-pub fn thread_runs(threads: Vec<Thread>) -> Vec<Run> {
-    shelf::runs(threads)
+impl Connection {
+    /// The parts of the list of threads, from the top down. No thread is in two of them.
+    #[expect(clippy::needless_pass_by_value, reason = "Swift hands over what it passes")]
+    pub fn parts(&self, query: &str, project: Option<String>, order: ListOrder) -> Vec<ListPart> {
+        self.session.store().parts(query, project.as_deref(), order)
+    }
+
+    /// What the menu of a thread offers about the control thread, from the top down. Empty for one that cannot be it.
+    pub fn control_menu(&self, thread: &str) -> Vec<Action> {
+        self.session.store().control_menu(thread)
+    }
+
+    /// What to say where the control thread would be, while there is none.
+    pub fn control_hint(&self) -> Option<String> {
+        self.session.store().control_hint()
+    }
+
+    /// Say that the person has this text in the composer of a thread, on every change of it. It is cheap to call.
+    pub fn writes(&self, thread: &str, text: &str) {
+        self.session.writes(thread, text);
+    }
+
+    /// Every thread as the lists show it. A widget, a Live Activity or a card takes how a thread stands from here.
+    pub fn raised(&self) -> Vec<Thread> {
+        self.session.store().raised()
+    }
 }
 
-/// The open and working threads by project.
+/// The orders to choose from, from the top down.
 #[uniffi::export]
 #[must_use]
-#[expect(clippy::needless_pass_by_value, reason = "Swift hands over what it passes")]
-pub fn project_folders(sections: Sections, projects: Vec<Project>) -> Vec<Folder> {
-    folders::folders(&sections, &projects)
+pub fn list_orders() -> Vec<ListOrder> {
+    ListOrder::ALL.to_vec()
+}
+
+/// What the menu calls an order.
+#[uniffi::export]
+#[must_use]
+pub fn list_order_name(order: ListOrder) -> String {
+    order.name().to_owned()
+}
+
+/// What the control thread is called, also as the label of its mark.
+#[uniffi::export]
+#[must_use]
+pub fn control_name() -> String {
+    control::NAME.to_owned()
+}
+
+/// Whether the menu of a thread offers to settle and to snooze it.
+#[uniffi::export]
+#[must_use]
+pub fn thread_can_be_put_away(thread: &Thread) -> bool {
+    thread.can_be_put_away()
+}
+
+/// What stands above parts of this kind.
+#[uniffi::export]
+#[must_use]
+pub fn list_heading(kind: ListKind) -> String {
+    kind.heading().to_owned()
+}
+
+/// Where a thread works, the latest first; its project while it changed nothing.
+#[uniffi::export]
+#[must_use]
+pub fn thread_repositories(thread: &Thread, projects: &[Project]) -> Vec<RepoTag> {
+    thread.repositories(projects)
+}
+
+/// How many colours repositories have. A tint counts steps of this many around the colour wheel.
+#[uniffi::export]
+#[must_use]
+pub fn repository_tints() -> u32 {
+    TINTS
 }
 
 /// Whether there is something left to commit, push or open a pull request for.

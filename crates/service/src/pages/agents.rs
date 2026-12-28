@@ -4,7 +4,7 @@ use shed_client::Calls as _;
 use shed_client::proto::{AgentInfo, AgentsInstall, LsParams, Method, ReadParams};
 use shed_ui_core::{Action, Block, Glyph, InputKind, Outcome, Page, Row, Tone, fmt};
 
-use super::{Args, Doors, done, empty, section, unknown};
+use super::{Args, Doors, details, done, empty, fact, section, unknown};
 use crate::hub::Hub;
 use crate::{Error, fail};
 
@@ -32,9 +32,7 @@ fn name(agent: &AgentInfo) -> String {
 fn listed(agent: &AgentInfo, installing: bool, first: Option<&String>) -> Row {
     let mut row = Row::new(Glyph::Agent, name(agent)).to(format!("agent/{}", agent.id));
     row = match &agent.installed {
-        Some(at) => row
-            .about(format!("Version {} · {}", at.version, at.distribution))
-            .tone(Tone::Good),
+        Some(at) => row.about(format!("Version {}", at.version)).tone(Tone::Good),
         None => row.about("Not installed"),
     };
     if installing {
@@ -84,10 +82,7 @@ impl Hub {
         let ready = agents.iter().filter(|a| a.installed.is_some()).count();
         for (index, agent) in agents.iter().enumerate() {
             if index == ready {
-                blocks.push(section(
-                    "Available",
-                    "shed can install these from the public agent registry",
-                ));
+                blocks.push(section("Available", "You can install these here"));
             }
             let busy = running.contains(&install(&agent.id));
             blocks.push(listed(agent, busy, first.as_ref()).into());
@@ -95,11 +90,11 @@ impl Hub {
         if ready == 0 {
             blocks.insert(0, empty("Install an agent to start your first thread"));
         }
-        let other = Action::new("Install by id", "agent.install")
+        let other = Action::new("Install another one", "agent.install")
             .input(super::line("id", "Agent id").hint("An id from the Agent Client Protocol registry"));
         Ok(Page {
             title: "Agents".into(),
-            about: "What your threads run on. Sign them in under Accounts.".into(),
+            about: "Who works in your threads. One is enough to start. Sign them in under Accounts.".into(),
             actions: vec![other],
             blocks,
             refresh: 5,
@@ -118,6 +113,13 @@ impl Hub {
         row.place = None;
         let mut blocks: Vec<Block> = vec![row.into()];
         blocks.extend(agent.medians.as_ref().map_or_default(speed));
+        let mut more: Vec<Block> = Vec::new();
+        more.extend(
+            agent
+                .installed
+                .as_ref()
+                .map(|at| fact("Installed as", &at.distribution)),
+        );
         let read = self.shed().read(&ReadParams {
             name: install(id),
             ..ReadParams::default()
@@ -125,8 +127,8 @@ impl Hub {
         if let Ok(read) = read
             && !read.text.trim().is_empty()
         {
-            blocks.push(section("Last installation", ""));
-            blocks.push(Block::Code { text: read.text });
+            more.push(section("Last installation", ""));
+            more.push(Block::Code { text: read.text });
         }
         let known = self.world().agents.iter().find(|a| a.id == id).cloned();
         let known = known.unwrap_or_default();
@@ -135,6 +137,7 @@ impl Hub {
             let model = |m: &shed_ui_core::Named| Row::new(Glyph::None, &m.name).side(&m.id).into();
             blocks.extend(known.models.iter().map(model));
         }
+        blocks.extend(if busy { more } else { details(more) });
         let mut actions = Vec::new();
         if known.installed {
             let models = known.models.into_iter().map(|m| (m.id, m.name)).collect();
@@ -202,7 +205,7 @@ impl Hub {
             .input(shed_ui_core::Input::new("value", "Value", InputKind::Secret));
         Ok(Page {
             title: "Secrets".into(),
-            about: "Keys shed itself needs, kept in the computer's keychain. A value is never shown again.".into(),
+            about: "Keys your tools and sites need. They stay in this computer's keychain, and a value is never shown again.".into(),
             actions: vec![add],
             blocks,
             ..Page::default()

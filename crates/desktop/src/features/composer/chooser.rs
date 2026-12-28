@@ -4,6 +4,7 @@ use shed_ui_core::{Access, Named, ThreadCall, fmt};
 use shed_ui_kit::{Field, FieldEvent, Icon, Theme, icon, item, menu_label, rule};
 
 use super::Composer;
+use crate::base::choosing::{Pressed, hits, pressed};
 use crate::base::here::{Here, Wish};
 use crate::base::part::{Asks, cover};
 
@@ -209,11 +210,6 @@ impl Composer {
     }
 }
 
-fn hits(query: &str, name: &str) -> bool {
-    let name = name.to_lowercase();
-    query.to_lowercase().split_whitespace().all(|w| name.contains(w))
-}
-
 impl Chooser {
     fn shown(&self, cx: &App) -> Vec<&Offer> {
         let query = self.field.read(cx).text();
@@ -221,20 +217,16 @@ impl Chooser {
     }
 
     fn typed(&mut self, event: FieldEvent, window: &mut Window, cx: &mut Context<Self>) {
-        match event {
-            FieldEvent::Changed => self.at = 0,
-            FieldEvent::Move(down) => {
-                let count = self.shown(cx).len().max(1);
-                self.at = (self.at + if down { 1 } else { count - 1 }) % count;
-            }
-            FieldEvent::Submit => {
+        let count = self.shown(cx).len();
+        match pressed(event, &mut self.at, count) {
+            Pressed::Take => {
                 let choice = self.shown(cx).get(self.at).map(|o| o.choice.clone());
                 if let Some(choice) = choice {
                     self.take(choice, window, cx);
                 }
             }
-            FieldEvent::Escape => self.wish(Wish::Dismiss, cx),
-            FieldEvent::Focused | FieldEvent::Files | FieldEvent::Take => {}
+            Pressed::Leave => self.wish(Wish::Dismiss, cx),
+            Pressed::Stay => {}
         }
         cx.notify();
     }

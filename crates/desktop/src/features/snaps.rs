@@ -24,7 +24,9 @@ const KEY: Key = Key::new::<Snap>("window-picture", "Picture of a window", "ctrl
 pub(crate) const FEATURE: Feature = Feature {
     keys: &[KEY],
     offers: &[Offer::new::<Snap>("Attach a picture of a window", Icon::Window, 41)],
-    pages: &[Page::new("Window pictures", Glyph::Machine, PLACE, 7)],
+    pages: &[Page::new("Window pictures", Glyph::Machine, PLACE, 7)
+        .about("Show an agent the window of another app")
+        .words("screenshot screen recording accessibility sound permission")],
     ..Feature::new(open::<Snaps>)
 };
 

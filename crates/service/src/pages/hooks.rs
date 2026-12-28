@@ -1,6 +1,6 @@
 use shed_ui_core::{Action, Block, Glyph, Input, InputKind, Outcome, Page, Row, Tone, fmt};
 
-use super::{Args, Doors, done, empty, line, section, sure, switch, text, unknown};
+use super::{Args, Doors, details, done, empty, line, long, section, sure, switch, text, unknown};
 use crate::hooks::{End, Hook, check};
 use crate::hub::Hub;
 use crate::outside::Level;
@@ -105,15 +105,14 @@ impl Hub {
         let calls = Row::new(Glyph::Flow, "Calls")
             .about("What arrived and what came of it")
             .to(format!("schedule/{}/calls", task.id));
-        let mut out = vec![
-            section("Address", format!("{signed}. Send a POST to it")),
+        let mut more = vec![
+            long("Address to call", format!("{signed}. Send a POST to it")),
             Block::Code {
                 text: format!("http://127.0.0.1:{port}/hook/{}", hook.key),
             },
         ];
-        out.extend(self.held_blocks(&hook.key));
-        out.push(calls.into());
-        out
+        more.extend(self.held_blocks(&hook.key));
+        std::iter::once(calls.into()).chain(details(more)).collect()
     }
 
     pub(super) fn held_blocks(&self, key: &str) -> Vec<Block> {

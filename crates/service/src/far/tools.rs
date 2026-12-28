@@ -21,6 +21,7 @@ pub const CARRIED: &[&str] = &[
     "thread_send",
     "thread_start",
     "thread_stop",
+    "thread_change",
 ];
 
 /// What agents read about the parameter that names one.
@@ -72,6 +73,11 @@ impl<'a> Far<'a> {
             "threads" => self
                 .call("threads", &json!({"query": text(given, "query")}))
                 .map(|t| said(&t)),
+            "thread_change" => {
+                let mut there = given.clone();
+                there.as_object_mut().and_then(|t| t.remove("computer"));
+                self.call("thread_change", &there).map(|t| said(&t))
+            }
             "thread_stop" => self.call("thread_stop", &json!({"thread": thread})).map(|t| said(&t)),
             "thread_read" if waits(false) => self.wait(thread),
             "thread_read" => self.read(thread),

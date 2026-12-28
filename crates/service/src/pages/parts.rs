@@ -1,7 +1,8 @@
 use std::sync::Arc;
 
 use shed_ui_core::call::StartThread;
-use shed_ui_core::{Action, Arg, Block, Input, InputKind, Outcome, Page, Project, Tab};
+use shed_ui_core::page::Part;
+use shed_ui_core::{Action, Arg, Block, Glyph, Input, InputKind, Outcome, Page, Project, Row, Tab, menu};
 
 use super::ENTRIES;
 use crate::hub::Hub;
@@ -74,6 +75,21 @@ pub fn section(title: impl Into<String>, about: impl Into<String>) -> Block {
     }
 }
 
+/// What only some people need to know, such as an address or a folder, at the end of a page.
+pub fn details(blocks: Vec<Block>) -> Vec<Block> {
+    let title = (!blocks.is_empty()).then(|| section("Details", ""));
+    title.into_iter().chain(blocks).collect()
+}
+
+pub fn fact(name: &str, value: impl Into<String>) -> Block {
+    Row::new(Glyph::None, name).side(value).into()
+}
+
+/// A fact that may be long, such as a folder or an address.
+pub fn long(name: &str, value: impl Into<String>) -> Block {
+    Row::new(Glyph::None, name).about(value).into()
+}
+
 pub fn empty(text: impl Into<String>) -> Block {
     Block::Empty { text: text.into() }
 }
@@ -134,6 +150,15 @@ impl Hub {
         };
         let mut page = show(self, rest)?;
         place.clone_into(&mut page.place);
+        if page.tabs.is_empty() {
+            let tab = |part: &Part| Tab {
+                name: part.name.to_owned(),
+                place: part.place.to_owned(),
+                on: part.place == place,
+            };
+            page.tabs = menu::beside(place).iter().map(tab).collect();
+        }
+        page.back = page.back.or_else(|| menu::above(place).map(str::to_owned));
         Ok(page)
     }
 
@@ -179,7 +204,7 @@ impl Hub {
         let ready = |id: &String| world.agents.iter().any(|a| a.installed && a.id == *id);
         let first = world.agents.iter().find(|a| a.installed).map(|a| a.id.clone());
         let Some(agent) = defaults.agent.clone().filter(ready).or(first) else {
-            return fail("Install an agent first, under Settings, Agents");
+            return fail("Install an agent first, under Settings, Agents and accounts");
         };
         let same = defaults.agent.as_ref() == Some(&agent);
         Ok(StartThread {

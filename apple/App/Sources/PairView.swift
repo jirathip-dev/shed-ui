@@ -14,7 +14,7 @@ struct PairView: View {
                     VStack(spacing: 10) {
                         Image("Shed").resizable().frame(width: 72, height: 72).clipShape(.rect(cornerRadius: 17)).accessibilityHidden(true)
                         Text("Connect to your computer").font(.title2.bold())
-                        Text("On your computer, open shed-ui, then Settings, Devices, and make a pairing code.")
+                        Text("On your computer, open shed-ui, then Settings, Pair a phone, and make a pairing code.")
                             .font(.subheadline)
                             .foregroundStyle(Tone.muted)
                             .multilineTextAlignment(.center)

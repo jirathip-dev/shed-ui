@@ -1,6 +1,6 @@
 use shed_ui_core::Hit;
-use shed_ui_core::shelf::{Run, Shelf};
-use shed_ui_core::{ShelfCall, Thread};
+use shed_ui_core::shelf::Shelf;
+use shed_ui_core::{ListKind, ListOrder, ListPart, RepoTag, ShelfCall, Thread, WorkedIn};
 
 #[uniffi::remote(Enum)]
 pub enum ShelfCall {
@@ -17,6 +17,10 @@ pub enum ShelfCall {
     Regroup {
         group: String,
         name: Option<String>,
+    },
+    Arrange {
+        group: String,
+        above: Option<String>,
     },
     Seek {
         query: String,
@@ -38,14 +42,53 @@ pub struct Shelf {
 }
 
 #[uniffi::remote(Record)]
-pub struct Run {
-    pub group: Option<String>,
-    pub threads: Vec<Thread>,
-}
-
-#[uniffi::remote(Record)]
 pub struct Hit {
     pub thread: String,
     pub item: u64,
     pub text: String,
+}
+
+#[uniffi::remote(Record)]
+pub struct WorkedIn {
+    pub name: String,
+    pub path: String,
+}
+
+#[uniffi::remote(Record)]
+pub struct RepoTag {
+    pub name: String,
+    pub tint: u32,
+}
+
+#[uniffi::remote(Enum)]
+pub enum ListOrder {
+    Project,
+    Newest,
+    State,
+}
+
+#[uniffi::remote(Enum)]
+pub enum ListKind {
+    Control,
+    Pinned,
+    NeedsYou,
+    Group,
+    Working,
+    Unseen,
+    Quiet,
+    Project,
+    Newest,
+    Snoozed,
+    Settled,
+}
+
+#[uniffi::remote(Record)]
+pub struct ListPart {
+    pub kind: ListKind,
+    pub name: String,
+    pub project: Option<String>,
+    pub threads: Vec<Thread>,
+    pub count: u32,
+    pub working: u32,
+    pub repos: Vec<RepoTag>,
 }

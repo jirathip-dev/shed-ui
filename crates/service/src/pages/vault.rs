@@ -1,6 +1,6 @@
 use shed_ui_core::{Action, Block, Glyph, Outcome, Row};
 
-use super::{Args, Doors, done, empty, line, section, unknown};
+use super::{Args, Doors, details, done, empty, line, long, section, unknown};
 use crate::Error;
 use crate::hub::Hub;
 use crate::vault::refers;
@@ -24,8 +24,7 @@ impl Hub {
         let mut blocks: Vec<Block> = vec![
             section(
                 "1Password",
-                "Write op://vault/item/field in place of a key: for sites, speech, writing, a project's \
-                 values and what an agent asks for. It is read when needed and never saved",
+                "Keep keys there instead. They are read when needed and never saved here",
             ),
             Row::new(Glyph::Key, "1Password")
                 .about(about)
@@ -38,11 +37,16 @@ impl Hub {
         blocks.extend(used.iter().map(|(path, users)| {
             let users: Vec<&str> = users.iter().map(String::as_str).collect();
             let check = Action::new("Check", "vault.try").arg("at", path);
-            Row::new(Glyph::None, path).about(users.join(", ")).act(check).into()
+            Row::new(Glyph::None, users.join(", ")).about(path).act(check).into()
         }));
         if used.is_empty() {
             blocks.push(empty("Nothing reads from 1Password yet"));
         }
+        blocks.extend(details(vec![long(
+            "How to use a key from 1Password",
+            "Write op://vault/item/field where a key is asked for: for a site, speech, writing, a project's values and \
+             what an agent asks for",
+        )]));
         blocks
     }
 

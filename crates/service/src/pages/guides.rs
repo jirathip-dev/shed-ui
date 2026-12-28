@@ -10,7 +10,7 @@ use crate::hub::Hub;
 use crate::{Error, now};
 
 pub(super) const ENTRY: Doors = Doors {
-    shows: &[],
+    shows: &[("guides", |hub, _| Ok(hub.guides_page()))],
     acts: &[("guide", Hub::guide_act)],
 };
 
@@ -160,7 +160,7 @@ impl Hub {
         page.blocks.extend(overview(&guide, at));
     }
 
-    pub(super) fn guide_rows(&self) -> Vec<Block> {
+    fn guides_page(&self) -> Page {
         let rules = self.guide_rules(None);
         let agents = self.guide_agents();
         let named = |id: &String| agents.iter().find(|(a, _)| a == id).map(|(_, name)| name.clone());
@@ -179,17 +179,19 @@ impl Hub {
                     .value(rules.model.clone().unwrap_or_default()),
             )
             .input(wishes(&rules));
-        vec![
-            section("Review guides", "An agent puts a pull request in order for you to read"),
-            Row::new(Glyph::Agent, by.unwrap_or_else(|| "The agent new threads use".into()))
-                .about(if rules.wishes.is_empty() {
-                    "No wishes of your own"
-                } else {
-                    &rules.wishes
-                })
-                .act(set)
+        let by = by.unwrap_or_else(|| "The agent new threads use".into());
+        let about = if rules.wishes.is_empty() {
+            "No wishes of your own"
+        } else {
+            &rules.wishes
+        };
+        Page {
+            title: "Review guides".into(),
+            about: "An agent puts a pull request in order for you to read. Choose which one, and what it should mind."
                 .into(),
-        ]
+            blocks: vec![Row::new(Glyph::Agent, by).about(about).act(set).into()],
+            ..Page::default()
+        }
     }
 
     pub(super) fn guide_wishes(&self, project: &str) -> Action {

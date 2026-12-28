@@ -14,11 +14,13 @@ pub struct Agent {
 }
 
 impl Agent {
-    pub fn of(rig: &Rig, run: usize) -> Self {
-        let server = until("the start", || {
-            let mut runs = rig.shed.seen().into_iter().filter(|(m, _)| *m == Method::Run);
-            runs.nth(run).map(|(_, params)| params["tools"]["servers"][0].clone())
-        });
+    pub fn of(rig: &Rig, thread: &str) -> Self {
+        Self::again(rig, thread, 0)
+    }
+
+    pub fn again(rig: &Rig, thread: &str, before: usize) -> Self {
+        let start = until("the start", || rig.starts(thread).get(before).cloned());
+        let server = &start["tools"]["servers"][0];
         let values = server["env"].as_object().unwrap().iter().map(|(name, value)| {
             let mut kept = rig.shed.seen().into_iter().rev();
             let kept = kept.find(|(m, p)| *m == Method::SecretSet && p["name"] == value["secret"]);
@@ -105,7 +107,7 @@ fn a_tools_view_is_shown_and_uses_its_server_through_the_agents_session() {
     let docs = json!({"clock": {"command": "sh", "args": [script], "env": {"TOKEN": "k3y"}}});
     rig.act("tool.paste", &[("json", &docs.to_string())]).unwrap();
     let id = rig.start(&project, false).id;
-    let mut agent = Agent::of(&rig, 0);
+    let mut agent = Agent::of(&rig, &id);
 
     let hello = agent.ask("initialize", &json!({"capabilities": {}}));
     assert_eq!(

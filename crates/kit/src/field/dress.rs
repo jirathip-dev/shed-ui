@@ -26,6 +26,32 @@ pub struct Touch {
     pub within: Option<Range<usize>>,
 }
 
+/// A stretch of the text that is shown as one small box with a name, and moves and goes as one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Chip {
+    pub range: Range<usize>,
+    pub name: String,
+}
+
+const LONGEST: usize = 32;
+const CROSS: &str = "×\u{a0}";
+
+impl Chip {
+    fn label(&self) -> String {
+        let mut name: String = self.name.chars().take(LONGEST).collect();
+        if name.len() < self.name.len() {
+            name.push('…');
+        }
+        format!("\u{a0}{}\u{a0}{CROSS}", name.replace(char::is_whitespace, "\u{a0}"))
+    }
+}
+
+pub(super) fn outside(chips: &[Chip], at: usize, forward: bool) -> usize {
+    let within = |c: &&Chip| c.range.start < at && at < c.range.end;
+    let chip = chips.iter().find(within);
+    chip.map_or(at, |c| if forward { c.range.end } else { c.range.start })
+}
+
 /// A key that may do more than usual.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Press {
@@ -51,15 +77,22 @@ pub struct Manner {
     pub press: fn(&str, &Range<usize>, Press) -> Option<Change>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Swap {
+    range: Range<usize>,
+    label: String,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(super) struct Hidden(Vec<Range<usize>>);
+pub(super) struct Hidden(Vec<Swap>);
 
 impl Hidden {
-    pub(super) fn of(touches: &[Touch], select: Option<&Range<usize>>) -> Self {
+    pub(super) fn of(touches: &[Touch], chips: &[Chip], select: Option<&Range<usize>>) -> Self {
         let held = |place: &Range<usize>| select.is_some_and(|s| s.start <= place.end && place.start <= s.end);
+        let meets = |r: &Range<usize>| chips.iter().any(|c| r.start < c.range.end && c.range.start < r.end);
         let away = touches
             .iter()
-            .filter(|t| t.within.as_ref().is_some_and(|place| !held(place)));
+            .filter(|t| t.within.as_ref().is_some_and(|place| !held(place)) && !meets(&t.range));
         let mut away: Vec<Range<usize>> = away.map(|t| t.range.clone()).collect();
         away.sort_by_key(|r| r.start);
         let mut out: Vec<Range<usize>> = Vec::new();
@@ -69,22 +102,57 @@ impl Hidden {
                 _ => out.push(range),
             }
         }
-        Self(out)
+        let plain = out.into_iter().map(|range| Swap {
+            range,
+            label: String::new(),
+        });
+        let named = chips.iter().map(|c| Swap {
+            range: c.range.clone(),
+            label: c.label(),
+        });
+        let mut all: Vec<Swap> = plain.chain(named).collect();
+        all.sort_by_key(|s| s.range.start);
+        Self(all)
     }
 
     pub(super) fn shown(&self, at: usize) -> usize {
-        let before = self.0.iter().take_while(|r| r.start < at);
-        at - before.map(|r| r.end.min(at) - r.start).sum::<usize>()
+        let before = self.0.iter().take_while(|s| s.range.start < at);
+        before.fold(at, |out, s| {
+            let whole = if at < s.range.end { 0 } else { s.label.len() };
+            out + whole - (s.range.end.min(at) - s.range.start)
+        })
     }
 
     pub(super) fn source(&self, shown: usize) -> usize {
-        self.0
-            .iter()
-            .fold(shown, |at, r| if r.start <= at { at + r.end - r.start } else { at })
+        let mut at = shown;
+        for Swap { range, label } in &self.0 {
+            if at < range.start {
+                break;
+            }
+            let into = at - range.start;
+            if into < label.len() {
+                return if into * 2 < label.len() { range.start } else { range.end };
+            }
+            at = at + (range.end - range.start) - label.len();
+        }
+        at
     }
 
-    fn holds(&self, at: usize) -> bool {
-        self.0.iter().any(|r| r.contains(&at))
+    pub(super) fn crossed(&self, shown: usize) -> Option<Range<usize>> {
+        let of = |s: &&Swap| {
+            let end = self.shown(s.range.end);
+            !s.label.is_empty() && (end - CROSS.len()..end).contains(&shown)
+        };
+        self.0.iter().find(of).map(|s| s.range.clone())
+    }
+
+    pub(super) fn boxes(&self) -> impl Iterator<Item = Range<usize>> {
+        let named = self.0.iter().filter(|s| !s.label.is_empty());
+        named.map(|s| self.shown(s.range.start)..self.shown(s.range.end))
+    }
+
+    fn swap(&self, at: usize) -> Option<&Swap> {
+        self.0.iter().find(|s| s.range.contains(&at))
     }
 }
 
@@ -129,10 +197,13 @@ pub(super) struct Wardrobe<'a> {
 impl Wardrobe<'_> {
     pub(super) fn line(&self, text: &str, line: &Range<usize>) -> Line {
         let near = |r: &Range<usize>| r.start < line.end && line.start < r.end;
-        let near: Vec<&Touch> = self.touches.iter().filter(|t| near(&t.range)).collect();
-        let edges = near.iter().map(|t| &t.range).chain(self.marked);
+        let named = |at: usize| self.hidden.swap(at).filter(|s| !s.label.is_empty());
+        let near = |t: &&Touch| near(&t.range) && named(t.range.start).is_none_or(|s| s.range.end < t.range.end);
+        let near: Vec<&Touch> = self.touches.iter().filter(near).collect();
+        let boxes = self.hidden.0.iter().map(|s| &s.range);
+        let edges = near.iter().map(|t| &t.range).chain(self.marked).chain(boxes);
         let mut cuts: Vec<usize> = edges.flat_map(|r| [r.start, r.end]).collect();
-        cuts.retain(|at| line.start < *at && *at < line.end);
+        cuts.retain(|at| line.start < *at && *at < line.end && named(*at).is_none_or(|s| s.range.start == *at));
         cuts.extend([line.start, line.end]);
         cuts.sort_unstable();
         cuts.dedup();
@@ -143,8 +214,11 @@ impl Wardrobe<'_> {
         };
         for (from, to) in cuts.iter().copied().zip(cuts.iter().copied().skip(1)) {
             let inks = near.iter().filter(|t| t.range.contains(&from)).map(|t| t.ink);
-            let part = text.get(from..to).filter(|_| !self.hidden.holds(from));
-            let mut run = self.plain(part.unwrap_or_default().len());
+            let part = match self.hidden.swap(from) {
+                Some(swap) => swap.label.as_str(),
+                None => text.get(from..to).unwrap_or_default(),
+            };
+            let mut run = self.plain(part.len());
             for ink in inks {
                 match ink {
                     Ink::Heading(1) => out.scale = 1.3,
@@ -160,7 +234,7 @@ impl Wardrobe<'_> {
                     wavy: false,
                 });
             }
-            out.text.push_str(part.unwrap_or_default());
+            out.text.push_str(part);
             out.runs.push(run);
         }
         out
@@ -193,11 +267,55 @@ mod tests {
     #[test]
     fn signs_are_put_away_until_the_cursor_is_with_them() {
         let bold = [sign(2..4, 2..9), sign(7..9, 2..9)];
-        let away = Hidden::of(&bold, Some(&(0..0)));
-        assert_eq!(away, Hidden(vec![2..4, 7..9]));
+        let away = Hidden::of(&bold, &[], Some(&(0..0)));
+        let ranges: Vec<Range<usize>> = away.0.iter().map(|s| s.range.clone()).collect();
+        assert_eq!(ranges, [2..4, 7..9]);
         assert_eq!([0, 2, 3, 4, 7, 9, 10].map(|i| away.shown(i)), [0, 2, 2, 2, 5, 5, 6]);
         assert_eq!([0, 1, 2, 4, 5, 6].map(|i| away.source(i)), [0, 1, 4, 6, 9, 10]);
-        assert_eq!(Hidden::of(&bold, Some(&(9..9))), Hidden::default());
-        assert_eq!(Hidden::of(&bold, None), away);
+        assert_eq!(Hidden::of(&bold, &[], Some(&(9..9))), Hidden::default());
+        assert_eq!(Hidden::of(&bold, &[], None), away);
+    }
+
+    fn chip(range: Range<usize>, name: &str) -> Chip {
+        let name = name.into();
+        Chip { range, name }
+    }
+
+    #[test]
+    fn a_chip_shows_its_name_and_every_place_in_it_is_one_of_its_ends() {
+        let chips = [chip(3..40, "Fix it"), chip(41..80, "ab")];
+        let away = Hidden::of(&[sign(5..7, 3..40), sign(81..83, 81..90)], &chips, None);
+        let label = chips[0].label();
+        assert_eq!(label, "\u{a0}Fix\u{a0}it\u{a0}×\u{a0}");
+        let end = 3 + label.len();
+        let next = end + 1 + chips[1].label().len();
+        assert_eq!(
+            [3, 40, 41, 80, 81, 83].map(|i| away.shown(i)),
+            [3, end, end + 1, next, next + 1, next + 1]
+        );
+        assert_eq!(
+            [2, 3, 4, end - 1, end, end + 1, next].map(|i| away.source(i)),
+            [2, 3, 3, 40, 40, 41, 80]
+        );
+        assert_eq!(away.boxes().collect::<Vec<_>>(), [3..end, end + 1..next]);
+        assert_eq!(
+            (away.crossed(4), away.crossed(end - 1), away.crossed(end)),
+            (None, Some(3..40), None)
+        );
+        assert_eq!(
+            [(20, true), (20, false), (3, true), (40, false)].map(|(at, on)| outside(&chips, at, on)),
+            [40, 3, 3, 40]
+        );
+    }
+
+    #[test]
+    fn a_long_name_is_cut_and_a_name_longer_than_its_link_still_has_its_places() {
+        assert!(
+            chip(0..99, &"a".repeat(40))
+                .label()
+                .contains(&format!("{}…", "a".repeat(32)))
+        );
+        let away = Hidden::of(&[], &[chip(1..4, "a b c d e")], None);
+        assert_eq!((away.source(away.shown(4)), away.source(away.shown(9))), (4, 9));
     }
 }

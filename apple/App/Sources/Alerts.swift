@@ -37,7 +37,7 @@ final class Alerts: NSObject, UNUserNotificationCenterDelegate {
         for thread in threads where thread.id != shown {
             guard let was = known[thread.id].flatMap(status) else { continue }
             guard let text = news(thread: thread, was: was) else { continue }
-            guard thread.status == .approval ? asks : done else { continue }
+            guard thread.status == .approval ? asks : done || (asks && thread.status == .failed) else { continue }
             let content = UNMutableNotificationContent()
             (content.title, content.body, content.sound) = (thread.title, text, .default)
             (content.threadIdentifier, content.userInfo) = (thread.id, ["thread": thread.id])

@@ -28,6 +28,8 @@ pub enum ThreadCall {
     Hurry {
         thread: String,
         index: u32,
+        #[serde(default)]
+        key: Option<u64>,
     },
     Resume {
         thread: String,
@@ -35,6 +37,8 @@ pub enum ThreadCall {
     Unqueue {
         thread: String,
         index: u32,
+        #[serde(default)]
+        key: Option<u64>,
     },
     Stop {
         thread: String,

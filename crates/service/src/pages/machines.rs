@@ -3,7 +3,7 @@ use shed_client::proto::flow::machine::State;
 use shed_client::proto::{MachineInfo, MemLevel, Proc, Sample, StatsParams};
 use shed_ui_core::{Action, Block, Glyph, Outcome, Page, Row, Tone, fmt};
 
-use super::{Args, Doors, go, line, section, sure, unknown};
+use super::{Args, Doors, details, go, line, long, section, sure, unknown};
 use crate::config::host;
 use crate::hub::Hub;
 use crate::{Error, fail, now};
@@ -35,7 +35,7 @@ fn listed(machine: &MachineInfo) -> Row {
         .map(|h| format!("shed {}", h.version));
     let trouble = link.and_then(|l| l.error.clone());
     Row::new(Glyph::Machine, &machine.name)
-        .about(trouble.unwrap_or_else(|| machine.target.clone()))
+        .about(trouble.unwrap_or_default())
         .side(version.unwrap_or_default())
         .tone(tone)
         .tag(word, tone)
@@ -106,7 +106,7 @@ impl Hub {
             .input(line("target", "SSH address").hint("user@host"));
         Ok(Page {
             title: "Machines".into(),
-            about: "Computers shed reaches over SSH. shed must be installed on them.".into(),
+            about: "Your computers, and what each one is doing.".into(),
             actions: vec![add],
             blocks,
             refresh: 10,
@@ -117,7 +117,7 @@ impl Hub {
     pub(super) fn machine_page(&self, name: &str) -> Result<Page, Error> {
         let shed = self.shed();
         let mut blocks: Vec<Block> = Vec::new();
-        let mut actions = Vec::new();
+        let (mut actions, mut more) = (Vec::new(), Vec::new());
         if !name.is_empty() {
             let all = shed.machines()?;
             let Some(machine) = all.iter().find(|m| m.name == name) else {
@@ -129,6 +129,7 @@ impl Hub {
                 row = row.side(format!("seen {}", fmt::since(now(), at)));
             }
             blocks.push(row.into());
+            more.push(long("SSH address", &machine.target));
             actions.push(sure("Remove", "machine.remove", "Forget this computer?").arg("name", name));
         }
         let stats = shed.stats(&StatsParams {
@@ -146,6 +147,7 @@ impl Hub {
             }
             Err(e) => blocks.push(super::empty(Error::from(e).0)),
         }
+        blocks.extend(details(more));
         Ok(Page {
             title: if name.is_empty() { host() } else { name.to_owned() },
             back: Some("machines".into()),

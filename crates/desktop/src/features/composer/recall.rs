@@ -2,7 +2,6 @@ use std::collections::BTreeSet;
 
 use gpui::prelude::*;
 use gpui::{App, Context, Div, Window, div, px};
-use serde::{Deserialize, Serialize};
 use shed_ui_core::timeline::{Noise, Row};
 use shed_ui_kit::{Icon, Side, Theme, icon, icon_button, item, menu, menu_label, popover};
 
@@ -10,29 +9,9 @@ use super::Composer;
 use super::attach::Attached;
 use crate::base::here::fresh;
 use crate::base::part::Asks;
+use crate::base::stash::{Stashed, change_stash, put_aside, stashed, take_one};
 
 const ROOM: usize = 100;
-
-/// A prompt put aside for later.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Stashed {
-    pub text: String,
-    /// The name of each file and what the service calls it.
-    pub files: Vec<(String, String)>,
-}
-
-impl Stashed {
-    fn title(&self) -> String {
-        let line = self.text.lines().find(|l| !l.trim().is_empty());
-        let named = || self.files.first().map(|(name, _)| name.as_str());
-        line.or_else(named).unwrap_or("Empty").to_owned()
-    }
-}
-
-fn take_one(stash: &mut Vec<Stashed>, wanted: &Stashed) -> Option<Stashed> {
-    let at = stash.iter().position(|kept| kept == wanted)?;
-    Some(stash.remove(at))
-}
 
 impl Composer {
     fn said_before(&self, cx: &App) -> Vec<String> {
@@ -67,35 +46,47 @@ impl Composer {
         self.field.update(cx, |c, _| c.recalling = on);
     }
 
-    pub(super) fn stash(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn stash(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let text = self.field.read(cx).text().to_owned();
         if text.trim().is_empty() && self.attached.is_empty() {
-            match self.own.stash.len() {
+            match stashed(cx).len() {
                 0 => self.notice("Nothing is stashed. ⌘S puts a prompt aside.", false, cx),
                 1 => self.unstash(0, window, cx),
                 _ => self.toggle_menu("stash", cx),
             }
-            return;
+            return true;
         }
-        if self.attached.iter().any(|a| a.upload.is_none()) {
-            self.notice("Wait until the attachments are ready", true, cx);
-            return;
+        if let Some(why) = self.unready() {
+            self.notice(why, true, cx);
+            return false;
         }
-        let files = std::mem::take(&mut self.attached);
-        let files = files.into_iter().filter_map(|a| Some((a.name, a.upload?))).collect();
+        let holds = self.holds_key(&text);
+        let files = self.attached.iter();
+        let one = Stashed {
+            files: files
+                .filter_map(|a| Some((a.name.clone(), a.upload.clone()?)))
+                .collect(),
+            lost: Vec::new(),
+            text,
+        };
         let put = |stash: &mut Vec<Stashed>| {
-            stash.insert(0, Stashed { text, files });
+            stash.insert(0, one);
             stash.truncate(ROOM);
         };
-        self.change_stash(put, cx);
+        change_stash(cx, put);
+        self.attached.clear();
         self.field.update(cx, |c, cx| c.set("", cx));
-        self.notice("Put aside. ⌘S in an empty prompt brings it back.", false, cx);
+        self.say_aside("Put aside. ⌘S in an empty prompt brings it back.", holds, cx);
+        true
     }
 
     pub(super) fn begin(&mut self, words: &str, window: &mut Window, cx: &mut Context<Self>) {
         if self.attached.iter().any(|a| a.upload.is_none()) {
-            let (text, files) = (words.to_owned(), Vec::new());
-            self.change_stash(|stash| stash.insert(0, Stashed { text, files }), cx);
+            let words = Stashed {
+                text: words.to_owned(),
+                ..Stashed::default()
+            };
+            put_aside(words, cx);
             self.notice(
                 "The message here still gets its files, so your words are put aside. ⌘S",
                 false,
@@ -103,8 +94,10 @@ impl Composer {
             );
             return;
         }
-        if !self.field.read(cx).text().trim().is_empty() || !self.attached.is_empty() {
-            self.stash(window, cx);
+        let written = !self.field.read(cx).text().trim().is_empty() || !self.attached.is_empty();
+        if written && !self.stash(window, cx) {
+            self.add_words(words, window, cx);
+            return;
         }
         self.field.update(cx, |c, cx| c.set(words, cx));
         self.focus(window, cx);
@@ -112,21 +105,23 @@ impl Composer {
 
     fn unstash(&mut self, at: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.no_menu(cx);
-        let Some(wanted) = self.own.stash.get(at).cloned() else {
+        let Some(wanted) = stashed(cx).get(at).cloned() else {
             return;
         };
-        let Some(kept) = self.change_stash(|stash| take_one(stash, &wanted), cx) else {
-            return;
-        };
-        for (name, upload) in kept.files {
+        for (name, upload) in wanted.files.clone() {
             let id = fresh();
             self.attached.push(Attached::known(id, name, upload));
         }
-        self.add_words(&kept.text, window, cx);
+        for (name, path) in &wanted.lost {
+            self.attached.push(Attached::lost(fresh(), name.clone(), path));
+        }
+        self.add_words(&wanted.text, window, cx);
+        self.write_down(cx);
+        change_stash(cx, |stash| drop(take_one(stash, &wanted)));
     }
 
     pub(super) fn stash_button(&self, cx: &Context<Self>) -> Option<Div> {
-        let count = self.own.stash.len();
+        let count = stashed(cx).len();
         if count == 0 {
             return None;
         }
@@ -135,13 +130,14 @@ impl Composer {
             .on_click(cx.listener(|this, _, _, cx| this.toggle_menu("stash", cx)));
         let open = self.menu("stash", cx);
         let body = open.then(|| {
-            let rows = self.own.stash.iter().enumerate().map(|(i, kept)| {
+            let rows = stashed(cx).iter().enumerate().map(|(i, kept)| {
                 let gone = kept.clone();
                 let drop = icon_button(("drop-stash", i), Icon::Trash, "Delete", cx)
                     .size(px(20.))
-                    .on_click(cx.listener(move |this, _, _, cx| {
+                    .on_click(cx.listener(move |_, _, _, cx| {
                         cx.stop_propagation();
-                        this.change_stash(|stash| drop(take_one(stash, &gone)), cx);
+                        change_stash(cx, |stash| drop(take_one(stash, &gone)));
+                        cx.notify();
                     }));
                 item(("stashed", i), None, kept.title(), false, cx)
                     .when(!kept.files.is_empty(), |s| {

@@ -4,7 +4,8 @@ use shed_client::Calls as _;
 use shed_ui_core::place::parted;
 use shed_ui_core::{Body, Event, GitCall, Linked, Reply, Tie};
 
-use crate::db::Carry;
+use crate::db::{Carry, Change};
+use crate::ground::holder;
 use crate::hub::Hub;
 use crate::repos::{Kind, inner};
 use crate::{Error, fail};
@@ -94,6 +95,7 @@ impl Hub {
             merged: None,
         };
         let was = self.world().thread(parted(thread).0)?.pull_request.clone();
+        let ground = holder(&at.path, &self.world().projects);
         let own = at.kind == Kind::Own || was.is_none();
         let other = if own {
             was.filter(|w| *w != link)
@@ -101,7 +103,9 @@ impl Hub {
             Some(link.clone())
         };
         let other = other.map(|other| pull(&other, if own { "Pull request" } else { title }));
-        self.edit(parted(thread).0, |r| {
+        let (mut world, id) = (self.world(), parted(thread).0);
+        world.work_in(id, ground.as_slice(), &mut |e| self.emit(e));
+        world.edit(id, &|e| self.emit(e), |r| {
             if let Some(other) = other
                 && !r.thread.linked.iter().any(|l| l.link == other.link)
                 && (!own || r.thread.pull_state.as_deref() == Some("open"))
@@ -179,7 +183,17 @@ impl Hub {
         (record.approval, record.carry, record.tip) = (None, Some(Carry::Talk), None);
         (record.thread.used, record.thread.window) = (0, 0);
         world.hide(old)?;
-        world.db.cut(&record, item, u64::MAX)?;
+        let items = world.fold(id)?.items.iter().map(|i| i.id);
+        let gone: Vec<u64> = items.filter(|i| *i >= item).collect();
+        let mut ledger = world.ledger.clone();
+        let was = world.thread(id)?.clone();
+        ledger.sees(&was, &mut record.thread);
+        let change = Change {
+            record: &record,
+            items: &[],
+            gone: &gone,
+        };
+        world.write(&[change], ledger)?;
         let live = world.live(id)?;
         (live.fold, live.record) = (None, record);
         self.emit(Event::Resync);

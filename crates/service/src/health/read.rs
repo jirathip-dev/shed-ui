@@ -1,6 +1,7 @@
 use std::path::Path;
 
 use shed_ui_core::{Strain, fmt};
+use shed_ui_forge::fit::Unfit;
 use shed_ui_forge::git;
 
 const LEAST_DISK: u64 = 5_000_000_000;
@@ -22,7 +23,7 @@ pub struct Reading {
     pub lately: Option<f64>,
     pub processors: Option<f64>,
     /// Why its git cannot be used.
-    pub git: Option<String>,
+    pub git: Option<Unfit>,
 }
 
 fn said(program: &str, args: &[&str]) -> String {
@@ -138,7 +139,10 @@ impl Reading {
                 format!("{l:.0} tasks wait for each processor"),
             )
         });
-        let git = self.git.clone().map(|why| strain("git", "Git does not work here", why));
+        let git = self
+            .git
+            .clone()
+            .map(|unfit| strain("git", "Git does not work here", unfit.why));
         [memory, disk, load, git].into_iter().flatten().collect()
     }
 }
@@ -178,7 +182,7 @@ mod tests {
             pressed: true,
             disk: Some(1_000_000_000),
             load: Some(9.),
-            git: Some("Git 2.30 is too old".into()),
+            git: Some(Unfit::default()),
             ..calm
         };
         let all = bad.strains();

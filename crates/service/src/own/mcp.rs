@@ -41,7 +41,7 @@ pub fn lacking<'a>(needs: &[&'a str], given: &Value) -> Option<&'a str> {
 fn run(hub: &Arc<Hub>, thread: &str, params: &Value) -> Value {
     let name = super::text(params, "name");
     let given = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
-    let done = match hub.own_tools().find(|t| t.name == name) {
+    let done = match hub.own_tools(thread).find(|t| t.name == name) {
         None => Err("There is no such tool".to_owned()),
         Some(tool) if (reaches(tool.name) || !super::text(&given, "computer").is_empty()) && hub.bounded(thread) => {
             Err(
@@ -84,7 +84,7 @@ pub async fn serve(
         return StatusCode::UNAUTHORIZED.into_response();
     }
     let linked = !hub.computers().is_empty();
-    let all: Vec<Value> = hub.own_tools().map(|t| listed(t, linked)).collect();
+    let all: Vec<Value> = hub.own_tools(&thread).map(|t| listed(t, linked)).collect();
     talk(&message, &json!({"tools": {}}), &all, move |params| {
         run(&hub, &thread, params)
     })

@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 
 use shed_ui_core::{Action, Block, FOREVER, Glyph, Outcome, Page, Row, Thread, Tone, fmt};
 
-use super::{Args, Doors, done, empty, line, section, sure, switch, tabs, unknown};
+use super::{Args, Doors, details, done, empty, line, long, sure, switch, tabs, unknown};
 use crate::hub::Hub;
 use crate::repos::{Only, Wish};
 use crate::rules::{Limits, Rules};
@@ -194,6 +194,7 @@ impl Hub {
         }
         Page {
             title: "Threads".into(),
+            about: "What happens to threads by itself, and those that are out of the way.".into(),
             tabs: tabs(
                 "threads",
                 tab,
@@ -342,12 +343,13 @@ impl Hub {
         if blocks.is_empty() {
             blocks.push(empty("No thread has its own worktree"));
         }
+        blocks.extend(details(vec![long(
+            "New ones go to",
+            self.trees_folder().display().to_string(),
+        )]));
         Page {
             title: "Worktrees".into(),
-            about: format!(
-                "Separate checkouts, so threads do not get in each other's way. New ones go to {}",
-                self.trees_folder().display()
-            ),
+            about: "Copies of a project, one for each thread, so that threads do not get in each other's way.".into(),
             actions: vec![self.home_form()],
             blocks,
             ..Page::default()
@@ -406,9 +408,9 @@ impl Hub {
             |glyph, name: &str, about: &str, bytes: u64| Row::new(glyph, name).about(about).side(fmt::size(bytes));
         let uploads = weigh(&data.join("uploads"));
         let messages = self.world().db.count()?;
-        let blocks = vec![
+        let mut blocks: Vec<Block> = vec![
             row(Glyph::Chat, "Messages", &format!("{messages} entries"), database)
-                .act(Action::new("Compact", "storage.compact"))
+                .act(Action::new("Make smaller", "storage.compact"))
                 .into(),
             row(Glyph::Archive, "Attachments", "Files sent with prompts", uploads)
                 .act(sure(
@@ -417,16 +419,27 @@ impl Hub {
                     "Delete every file sent with a prompt? Agents keep their own copies.",
                 ))
                 .into(),
-            row(Glyph::Tree, "Worktrees", "", weigh(&data.join("worktrees")))
-                .to("worktrees")
-                .into(),
-            row(Glyph::Folder, "Folders without a project", "", weigh(&self.scratch()))
-                .to("scratch")
-                .into(),
-            section("Where", data.display().to_string()),
+            row(
+                Glyph::Tree,
+                "Worktrees",
+                "Copies of projects for threads",
+                weigh(&data.join("worktrees")),
+            )
+            .to("worktrees")
+            .into(),
+            row(
+                Glyph::Folder,
+                "Folders without a project",
+                "For threads that belong to none",
+                weigh(&self.scratch()),
+            )
+            .to("scratch")
+            .into(),
         ];
+        blocks.extend(details(vec![long("Folder", data.display().to_string())]));
         Ok(Page {
             title: "Storage".into(),
+            about: "What takes room on this computer, and what can go.".into(),
             blocks,
             ..Page::default()
         })

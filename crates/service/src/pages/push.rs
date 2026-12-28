@@ -1,7 +1,7 @@
 use shed_ui_core::{Action, Block, Glyph, Input, InputKind, Outcome, Page, Row, Tone};
 use shed_ui_forge::safe_for_token;
 
-use super::{Args, Doors, done, empty, line, section, sure, switch, unknown};
+use super::{Args, Doors, details, done, empty, line, long, section, sure, switch, unknown};
 use crate::hub::Hub;
 use crate::push::{Sender, key};
 use crate::{Error, fail};
@@ -67,21 +67,19 @@ impl Hub {
     pub(super) fn push_page(&self) -> Result<Page, Error> {
         let (now, phones) = (self.sender(), self.push_phones()?);
         let names = self.world().db.devices()?;
-        let row = match &now {
-            None => Row::new(Glyph::Key, "Not set up")
-                .about("It needs a key for Apple's push service, from developer.apple.com, or a server that has one")
-                .act(form(None).tone(Tone::Good)),
-            Some(s) => {
-                let to = if s.address.is_empty() { "Apple" } else { &s.address };
-                let row = Row::new(Glyph::Key, format!("Sent through {to}"));
-                let row = match self.push_trouble() {
-                    Some(why) => row.about(why).tag("Not working", Tone::Bad),
-                    None => row.about(format!("Key {}", s.id)).tag("On", Tone::Good),
-                };
-                row.act(Action::new("Send a test", "push.test"))
-                    .act(form(now.as_ref()))
-                    .act(sure("Remove", "push.forget", "Forget the key and send no more?"))
-            }
+        let row = if now.is_some() {
+            let row = Row::new(Glyph::Phone, "Your phones are told at once");
+            let row = match self.push_trouble() {
+                Some(why) => row.about(why).tag("Not working", Tone::Bad),
+                None => row.tag("On", Tone::Good),
+            };
+            row.act(Action::new("Send a test", "push.test"))
+                .act(form(now.as_ref()))
+                .act(sure("Remove", "push.forget", "Forget the key and send no more?"))
+        } else {
+            Row::new(Glyph::Key, "Not set up")
+                .about("It needs a key from Apple, from developer.apple.com, or a server that has one")
+                .act(form(None).tone(Tone::Good))
         };
         let mut blocks: Vec<Block> = vec![row.into(), section("Phones", "")];
         for (id, phone) in &phones {
@@ -90,6 +88,10 @@ impl Hub {
         }
         if phones.is_empty() {
             blocks.push(empty(NONE));
+        }
+        if let Some(s) = &now {
+            let to = if s.address.is_empty() { "Apple" } else { &s.address };
+            blocks.extend(details(vec![long("Sent through", to), long("Key", &s.id)]));
         }
         Ok(Page {
             title: "Phone notifications".into(),

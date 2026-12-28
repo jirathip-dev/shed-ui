@@ -12,7 +12,7 @@ fn an_older_app_hears_where_the_widgets_went() {
         panic!("{page:?}")
     };
     assert!(text.contains("on Home now") && page.actions.is_empty(), "{text}");
-    assert!(menu::SETTINGS.iter().all(|s| s.place != "widgets"));
+    assert!(menu::find("").iter().all(|f| f.place != "widgets"));
 }
 
 #[test]
@@ -71,16 +71,78 @@ fn every_page_the_menus_offer_can_be_read() {
     ] {
         rig.shed.answer(method, json!([]));
     }
-    for stop in menu::MAIN.iter().chain(menu::SETTINGS.iter()) {
-        let read = rig.page(stop.place);
-        assert!(!read.title.is_empty() && !read.blocks.is_empty(), "{}", stop.place);
-        assert_eq!(read.place, stop.place);
+    for found in menu::find("") {
+        let read = rig.page(found.place);
+        assert!(!read.title.is_empty() && !read.blocks.is_empty(), "{}", found.place);
+        assert_eq!(read.place, found.place);
+        let beside = menu::beside(found.place);
+        if !beside.is_empty() {
+            let on: Vec<_> = read.tabs.iter().filter(|t| t.on).map(|t| t.place.as_str()).collect();
+            assert_eq!((read.tabs.len(), on), (beside.len(), vec![found.place]));
+        }
+        assert_eq!(read.back.as_deref(), menu::above(found.place), "{}", found.place);
     }
+    let more = rig.page("more");
+    let listed: Vec<_> = rows(&more).iter().map(|r| r.place.clone().unwrap()).collect();
+    assert!(menu::MORE.iter().map(|s| s.place).eq(listed.iter().map(String::as_str)));
+    assert!(rows(&more).iter().all(|r| !r.about.is_empty()));
     assert!(
         rig.session
             .call(PageCall::Show {
                 place: "nowhere".into()
             })
             .is_err()
+    );
+}
+
+#[test]
+fn addresses_and_folders_stand_behind_details() {
+    let rig = rig();
+    rig.gh("echo gh version 2");
+    let project = rig.project(true);
+    let twin = rig.dir.path().join("elsewhere/repo");
+    for method in [
+        Method::AccountLs,
+        Method::AccountUsage,
+        Method::Doctor,
+        Method::SecretLs,
+        Method::MachineLs,
+    ] {
+        rig.shed.answer(method, json!([]));
+    }
+    let own = rig.dir.path().display().to_string();
+    let technical = |text: &str| text.contains(&own) || text.contains("127.0.0.1") || text.contains("op://");
+    let words = |block: &Block| match block {
+        Block::Section { title, about } => format!("{title} {about}"),
+        Block::Row(row) => format!("{} {} {}", row.title, row.about, row.side),
+        Block::Code { text } | Block::Markdown { text } | Block::Empty { text } => text.clone(),
+        _ => String::new(),
+    };
+    let mut kept = 0;
+    let detail = format!("project/{}", project.id);
+    for place in menu::find("").iter().map(|f| f.place).chain([detail.as_str(), "log"]) {
+        let page = rig.page(place);
+        assert!(!technical(&page.about), "{place}: {}", page.about);
+        let split = page
+            .blocks
+            .iter()
+            .position(|b| matches!(b, Block::Section { title, .. } if title == "Details"));
+        let (first, more) = page.blocks.split_at(split.unwrap_or(page.blocks.len()));
+        for block in first {
+            assert!(!technical(&words(block)), "{place}: {}", words(block));
+        }
+        kept += more.iter().filter(|b| technical(&words(b))).count();
+    }
+    assert!(kept > 4, "{kept}");
+    std::fs::create_dir_all(&twin).unwrap();
+    rig.act("project.add", &[("path", &twin.display().to_string())])
+        .unwrap();
+    let page = rig.page("projects");
+    assert!(
+        rows(&page)
+            .iter()
+            .take(2)
+            .all(|r| r.title == "repo" && technical(&r.about)),
+        "{page:?}"
     );
 }

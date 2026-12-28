@@ -450,3 +450,24 @@ fn a_headline_knows_of_everything_that_is_wrong_also_of_what_is_not_listed() {
     };
     assert_eq!(shown(&all, &written).headline.text, "All are being fixed");
 }
+
+#[test]
+fn the_control_thread_shows_only_when_it_needs_the_person() {
+    let control = |status| Thread {
+        control: true,
+        finished: Some(2_000),
+        ..thread("c", status, 2_000)
+    };
+    for (status, wrong) in [
+        (Status::Working, ""),
+        (Status::Idle, ""),
+        (Status::Failed, "c"),
+        (Status::Approval, "c"),
+    ] {
+        let home = shown(&[control(status)], &Written::default());
+        assert_eq!(
+            (ids(&home.wrong).as_str(), home.now.len(), home.done.len()),
+            (wrong, 0, 0)
+        );
+    }
+}

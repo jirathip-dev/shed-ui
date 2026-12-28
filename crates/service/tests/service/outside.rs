@@ -156,7 +156,7 @@ fn an_app_does_only_what_it_was_let_in_for() {
         all.as_array().unwrap().len()
     };
     let (read, ask) = (enter(&rig, "read"), enter(&rig, "ask"));
-    assert_eq!((names(&read), names(&ask)), (5, 13));
+    assert_eq!((names(&read), names(&ask)), (5, 14));
     let start = json!({"prompt": "Fix it", "project": project.name});
     assert!(
         call(&rig, &read, "thread_start", &start)
@@ -181,6 +181,23 @@ fn an_app_does_only_what_it_was_let_in_for() {
             .contains("without asking")
     );
     call(&rig, &local, "thread_send", &more).unwrap();
+
+    let change = |token: &str, given: Value| call(&rig, token, "thread_change", &given);
+    let both = json!({"threads": [mine, free], "group": "Launch", "settled": false});
+    assert!(change(&ask, both.clone()).unwrap_err().contains("without asking"));
+    assert!(change(&read, json!({"thread": mine, "title": "x"})).is_err());
+    assert!(change(&ask, json!({"title": "x"})).unwrap_err().contains("Give thread"));
+    change(&local, both).unwrap();
+    change(&ask, json!({"thread": mine, "title": "Lamps"})).unwrap();
+    let rename = json!({"rename_group": "Launch", "group": "Release"});
+    assert!(change(&ask, rename.clone()).is_err());
+    change(&local, rename).unwrap();
+    let all = rig.hub.snapshot().threads;
+    assert!(all.len() == 2 && all.iter().all(|t| t.group.as_deref() == Some("Release")));
+    assert!(
+        all.iter()
+            .any(|t| t.title == "Lamps" && Some(t.id.as_str()) == mine.as_str())
+    );
 }
 
 fn terminal(rig: &Rig, words: &[&str]) -> Output {

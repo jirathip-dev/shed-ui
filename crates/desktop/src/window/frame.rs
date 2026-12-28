@@ -1,19 +1,17 @@
 use gpui::prelude::*;
-use gpui::{AnyElement, App, Context, Div, MouseButton, Window, div, px};
+use gpui::{AnyElement, App, Context, Div, Hsla, MouseButton, Window, div, px};
 use shed_ui_client::Link;
 use shed_ui_core::Project;
-use shed_ui_core::menu::{MAIN, SETTINGS};
 use shed_ui_kit::{Icon, Kind, Theme, UI, button, dialog, icon, icon_button, toast};
 
 use super::split::{Split, split};
 use super::workspace::Workspace;
-use crate::base::feature::pages;
 use crate::base::here::{Here, News, View};
 use crate::base::keys::{CloseWindow, Dismiss};
-use crate::base::look::{COLUMN, WIDE, project_badge};
+use crate::base::look::{COLUMN, WIDE, control_mark, project_badge};
 use crate::base::part::{Asks, Slot, fill};
 use crate::base::prefs::Edge;
-use crate::base::stops::covers;
+use crate::base::stops::name;
 
 impl Render for Edge {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
@@ -36,6 +34,23 @@ fn grip(kind: Edge, cx: &App) -> impl IntoElement + use<> {
         .cursor_col_resize()
         .hover(move |s| s.bg(t.input))
         .on_drag(kind, |kind, _, _, cx| cx.new(|_| *kind))
+}
+
+fn bar(text: String, color: Hsla) -> Div {
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(px(8.))
+        .mx(px(16.))
+        .mb(px(8.))
+        .px(px(12.))
+        .py(px(8.))
+        .rounded(px(8.))
+        .bg(shed_ui_kit::alpha(color, 0.10))
+        .text_color(color)
+        .child(icon(Icon::Alert, 15., color))
+        .child(div().flex_1().min_w_0().child(text))
 }
 
 fn crumb(p: &Project, cx: &gpui::App) -> impl IntoElement + use<> {
@@ -66,7 +81,7 @@ impl Workspace {
 
     fn let_go(&mut self, cx: &mut Context<Self>) {
         if self.dragged.take().is_some() {
-            self.here.update(cx, |here, cx| here.prefs.save(cx));
+            self.set_prefs(|_| (), cx);
         }
     }
 
@@ -76,9 +91,8 @@ impl Workspace {
         match here.view() {
             View::Home => ("Home".into(), None),
             View::Page(place) => {
-                let mut stops = pages(here.features).chain(MAIN.iter()).chain(SETTINGS.iter());
                 let title = here.page.as_ref().map(|(title, _)| title.clone());
-                let title = title.or_else(|| stops.find(|s| covers(s, place)).map(|s| s.name.to_owned()));
+                let title = title.or_else(|| name(here.features, place).map(str::to_owned));
                 (title.unwrap_or_default(), None)
             }
             View::Draft(_) => ("New thread".into(), None),
@@ -91,6 +105,12 @@ impl Workspace {
                 )
             }
         }
+    }
+
+    fn controls(&self, cx: &App) -> bool {
+        let here = self.here.read(cx);
+        let own = here.snap.threads.iter().find(|t| here.thread_id() == Some(&t.id));
+        own.is_some_and(|t| t.control)
     }
 
     fn toasts(&self, cx: &Context<Self>) -> Div {
@@ -148,7 +168,7 @@ impl Workspace {
         let open = self.here.read(cx).side().is_some();
         let alone = self.here.read(cx).alone.is_some();
         let (title, project) = self.heading(cx);
-        let back = self.here.read(cx).page.as_ref().is_some_and(|(_, back)| back.is_some()) && self.on_page(cx);
+        let back = self.on_page(cx) && self.back(cx).is_some();
         div()
             .id("header")
             .flex()
@@ -178,6 +198,7 @@ impl Workspace {
                 )
             })
             .children(project.map(|p| crumb(&p, cx)))
+            .children(self.controls(cx).then(|| control_mark("bar", 16., cx)))
             .child(
                 div()
                     .flex_1()
@@ -202,28 +223,16 @@ impl Workspace {
             ),
             _ => return None,
         };
-        Some(
-            div()
-                .flex()
-                .flex_none()
-                .items_center()
-                .gap(px(8.))
-                .mx(px(16.))
-                .mb(px(8.))
-                .px(px(12.))
-                .py(px(8.))
-                .rounded(px(8.))
-                .bg(shed_ui_kit::alpha(t.bad, 0.10))
-                .text_color(t.bad)
-                .child(icon(Icon::Alert, 15., t.bad))
-                .child(div().flex_1().min_w_0().child(text))
-                .when(retry, |s| {
-                    s.child(
-                        button("retry", "Try again", Kind::Outline, cx)
-                            .on_click(cx.listener(|this, _, window, cx| this.connect(window, cx))),
-                    )
-                }),
-        )
+        let again = retry.then(|| {
+            button("retry", "Try again", Kind::Outline, cx)
+                .on_click(cx.listener(|this, _, window, cx| this.connect(window, cx)))
+        });
+        Some(bar(text, t.bad).children(again))
+    }
+
+    fn unkept(&self, cx: &App) -> Option<Div> {
+        let color = Theme::of(cx).need;
+        self.unkept.clone().map(|why| bar(why, color))
     }
 
     fn panel(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<Div> {
@@ -288,6 +297,7 @@ impl Workspace {
             .h_full()
             .child(self.header(cx))
             .children(self.banner(cx))
+            .children(self.unkept(cx))
             .child(body)
     }
 

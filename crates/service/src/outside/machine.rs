@@ -1,5 +1,6 @@
 use serde_json::{Value, json};
-use shed_ui_core::{Arg, Block, Command, Outcome, Page, PageCall, Reply, Row};
+use shed_ui_core::{Arg, Block, Command, Outcome, Page, PageCall, Reply};
+use shed_ui_forge::text as field;
 
 use super::cli::{Door, Line, say};
 use crate::{Error, fail};
@@ -16,7 +17,7 @@ impl Door {
             return Ok(serde_json::from_str(&text)?);
         }
         let told: Value = serde_json::from_str(&text).unwrap_or_default();
-        fail(shed_ui_forge::text(&told, "/error"))
+        fail(field(&told, "/error"))
     }
 
     fn page(&self, place: &str) -> Result<Page, Error> {
@@ -38,14 +39,9 @@ impl Door {
         }
     }
 
-    fn linked(&self) -> Result<Vec<(String, Row)>, Error> {
-        let rows = self.page("machines")?.blocks.into_iter();
-        let linked = |block: Block| {
-            let Block::Row(row) = block else { return None };
-            let id = row.place.as_deref()?.strip_prefix("computer/")?.to_owned();
-            Some((id, row))
-        };
-        Ok(rows.filter_map(linked).collect())
+    fn linked(&self) -> Result<Vec<Value>, Error> {
+        let told = self.act("computer.list", &[])?.text.unwrap_or_default();
+        Ok(serde_json::from_str(&told)?)
     }
 }
 
@@ -63,14 +59,9 @@ pub fn computer(door: &Door, line: &Line) -> Result<u8, Error> {
         }
         "list" => {
             let all = door.linked()?;
-            let words: Vec<String> = all
-                .iter()
-                .map(|(id, r)| format!("{id} {} {}", r.title, r.about))
-                .collect();
-            let data = all
-                .iter()
-                .map(|(id, r)| json!({"id": id, "name": r.title, "address": r.about}));
-            say(line, &told(data.collect()), &words.join("\n"))?;
+            let words = |c: &Value| ["/id", "/name", "/address"].map(|key| field(c, key)).join(" ");
+            let words: Vec<String> = all.iter().map(words).collect();
+            say(line, &told(json!(all)), &words.join("\n"))?;
         }
         "link" => {
             let level = Some(line.get("--access")).filter(|a| !a.is_empty()).unwrap_or("ask");
@@ -97,12 +88,12 @@ pub fn computer(door: &Door, line: &Line) -> Result<u8, Error> {
         }
         "forget" => {
             let wanted = line.word(2, "the computer")?;
-            let mut all = door.linked()?.into_iter();
-            let found = all.find(|(id, row)| id == wanted || row.title.eq_ignore_ascii_case(wanted));
-            let Some((id, _)) = found else {
+            let all = door.linked()?;
+            let named = |c: &&Value| field(c, "/id") == wanted || field(c, "/name").eq_ignore_ascii_case(wanted);
+            let Some(found) = all.iter().find(named) else {
                 return fail(format!("No linked computer is called {wanted}"));
             };
-            door.act("computer.forget", &[("id", &id)])?;
+            door.act("computer.forget", &[("id", &field(found, "/id"))])?;
         }
         verb => return fail(format!("There is no computer {verb}. See shed-ui-service --help")),
     }

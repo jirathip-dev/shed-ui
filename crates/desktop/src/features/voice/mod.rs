@@ -29,7 +29,9 @@ actions!(voice, [Dictate]);
 pub(crate) const FEATURE: Feature = Feature {
     keys: &[Key::new::<Dictate>("dictate", "Dictate", "cmd-shift-d", 4)],
     offers: &[Offer::new::<Dictate>("Dictate", Icon::Mic, 5)],
-    pages: &[Page::new("Voice", Glyph::Chat, PLACE, 4)],
+    pages: &[Page::new("Dictation", Glyph::Chat, PLACE, 4)
+        .about("Speak instead of typing, and have replies read to you")
+        .words("voice microphone language read aloud speed")],
     ..Feature::new(open::<Voice>)
 };
 

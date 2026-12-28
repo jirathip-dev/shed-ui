@@ -89,6 +89,7 @@ impl Live {
             }
             _ => {
                 self.trail = Trail::default();
+                self.ground.clear();
                 return None;
             }
         }
@@ -173,9 +174,17 @@ impl World {
     }
 
     /// Follow what an event of its agent says about the work of a thread. `turn`: the event begins a turn.
-    pub fn follow(&mut self, id: &str, items: &[Item], (before, turn): (&Thread, bool), now: u64) {
+    pub fn follow(
+        &mut self,
+        id: &str,
+        items: &[Item],
+        (before, turn): (&Thread, bool),
+        now: u64,
+        emit: &mut dyn FnMut(Event),
+    ) {
         let step = items.iter().any(|i| matches!(i.body, Body::Tool(_)));
         let own = if step { self.tests_of(id) } else { Vec::new() };
+        self.tread(id, items, emit);
         let Some(live) = self.threads.get_mut(id) else { return };
         let anew = turn && live.fold.as_ref().is_some_and(|f| f.turns() == 1);
         if anew {
@@ -183,9 +192,15 @@ impl World {
         }
         live.note_tools(items, &own, now);
         live.record.line_up(before, now);
+        let rests = before.status.busy() && !live.record.thread.status.busy();
+        self.notice_on(id, before);
+        let Some(live) = self.threads.get_mut(id) else { return };
         if step || anew || live.record.thread.status != before.status {
             self.looks += 1;
             self.look(id, now);
+        }
+        if rests {
+            self.work_in(id, &[], emit);
         }
     }
 

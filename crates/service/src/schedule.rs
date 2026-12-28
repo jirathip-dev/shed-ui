@@ -352,7 +352,16 @@ impl Hub {
         }
         let busy = thread.status.busy() || held_back;
         if task.aim == Aim::Fresh && !busy {
-            self.clear_when(id, &|world| task.wanted(world))?;
+            let still = |world: &World| {
+                if world.is_control(id) {
+                    return fail("The control thread keeps its session");
+                }
+                task.wanted(world)
+            };
+            let cleared = self.clear_when(id, &still);
+            if !self.world().is_control(id) {
+                cleared?;
+            }
         }
         let prompt = Held {
             text: task.prompt.clone(),

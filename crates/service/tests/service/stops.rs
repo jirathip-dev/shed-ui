@@ -364,7 +364,11 @@ fn finds_its_place((method, hurried, first): (Method, bool, bool)) {
     let mut call = say(true);
     if hurried {
         rig.call(say(false));
-        call = ThreadCall::Hurry { thread, index };
+        call = ThreadCall::Hurry {
+            thread,
+            index,
+            key: None,
+        };
     }
     let count = |rig: &Rig| rig.shed.seen().iter().filter(|(m, _)| *m == method).count();
     let before = count(&rig);

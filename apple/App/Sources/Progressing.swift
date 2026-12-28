@@ -3,7 +3,7 @@ import ShedFFI
 import WidgetKit
 
 extension Glance {
-    static func show(_ snapshot: Snapshot?) {
+    static func show(_ snapshot: Snapshot?, threads: [Thread] = []) {
         guard let snapshot else {
             forget()
             Given.forgetAll()
@@ -12,7 +12,7 @@ extension Glance {
         let old = load()
         var next = Glance(meters: old?.meters ?? [])
         let names = Dictionary(snapshot.projects.map { ($0.id, $0.name) }) { $1 }
-        next.lines = snapshot.threads
+        next.lines = threads
             .filter { !$0.archived && !$0.settled && $0.parent == nil }
             .sorted { $0.updated > $1.updated }
             .prefix(60)
@@ -40,11 +40,11 @@ extension Glance {
 
 extension Glance.State {
     init(_ thread: Thread) {
-        self = switch thread.status {
-        case .working, .starting: .working
-        case .approval: .asking
+        self = switch threadStand(thread: thread).stand {
+        case .needsYou: .asking
         case .failed: .failed
-        case .idle: thread.unread ? .done : .quiet
+        case .done: thread.unread && thread.finished != nil ? .done : .quiet
+        case .starting, .working, .reading, .writing, .testing, .reviewing: .working
         }
     }
 }

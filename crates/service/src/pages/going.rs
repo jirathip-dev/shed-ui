@@ -15,7 +15,7 @@ pub(super) const ENTRY: Doors = Doors {
 };
 
 fn away(id: &str, moved: &Moved) -> Row {
-    let (title, about, back) = if moved.place.starts_with("computer/") {
+    let (title, about, back) = if moved.under_way() {
         (
             format!("On its way to {}", moved.name),
             "That computer did not say that the thread arrived. Look there before you go on here",
@@ -126,13 +126,13 @@ impl Hub {
                 Ok(done("It stays here"))
             }
             "back" => {
-                self.edit(id, |r| {
+                let mut world = self.world();
+                world.edit(id, &|e| self.emit(e), |r| {
                     (r.thread.moved, r.thread.settled) = (None, false);
                     let next = r.way.take().and_then(|w| w.next);
                     r.stay_with(next);
                 })?;
-                let waits = self.world().live(id)?.waits(id);
-                self.emit(waits);
+                self.emit(world.live(id)?.waits(id));
                 Ok(Outcome {
                     thread: Some(id.to_owned()),
                     ..Outcome::default()

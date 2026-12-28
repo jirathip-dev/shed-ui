@@ -277,7 +277,7 @@ fn form(client: &Client, said: &Said, trouble: &str) -> Html<String> {
         "<!doctype html><html lang=en><meta charset=utf-8><meta name=viewport content=\"width=device-width\">\
          <title>shed-ui</title><style>{look}</style><main><h1>Let {} use shed-ui on {}?</h1>\
          <p>It goes back to {}. It may do this for 30 days, or until you remove it.</p>{trouble}\
-         <form method=post>{}{}<p>Make a code in shed-ui under Settings, Other apps, and enter it here.</p>\
+         <form method=post>{}{}<p>Make a code in shed-ui under Settings, Devices and other apps, and enter it here.</p>\
          <input name=pairing aria-label=Code autocomplete=off autofocus required><button>Allow</button></form></main>",
         plain(&client.name),
         plain(&host()),

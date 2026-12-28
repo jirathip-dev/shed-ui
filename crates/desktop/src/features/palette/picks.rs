@@ -1,16 +1,15 @@
 use gpui::{Action, App, Hsla};
-use shed_ui_core::menu::{MAIN, SETTINGS};
-use shed_ui_core::page::Stop;
+use shed_ui_core::menu::Found;
 use shed_ui_core::{Hit, Thread, fmt};
 use shed_ui_kit::{Icon, Theme};
 
 use super::Finder;
-use crate::base::feature::{Key, keys, offers, pages, panels};
+use crate::base::feature::{Key, keys, offers, panels};
 use crate::base::here::{Here, View};
 use crate::base::keys::{current, shown};
 use crate::base::letting::{Letting, letting};
 use crate::base::look::stand_look;
-use crate::base::stops::glyph_icon;
+use crate::base::stops::{find, glyph_icon};
 use crate::base::text::now;
 
 const LONG: usize = 60;
@@ -102,9 +101,9 @@ fn thread_row(here: &Here, thread: &Thread, t: &Theme) -> Row {
 fn threads(here: &Here, query: &str, limit: usize, t: &Theme) -> Vec<Row> {
     if query.is_empty() {
         let last = here.recent(limit).into_iter();
-        return last.map(|x| thread_row(here, x, t)).collect();
+        return last.map(|x| thread_row(here, &x, t)).collect();
     }
-    let s = &here.sections;
+    let s = here.every();
     let all = s.open.iter().chain(&s.working).chain(&s.snoozed).chain(&s.settled);
     let words = |x: &Thread| {
         let branch = x.branch.as_deref().unwrap_or_default();
@@ -162,21 +161,17 @@ fn actions(here: &Here, query: &str) -> Vec<Row> {
 }
 
 fn places(here: &Here, query: &str) -> Vec<Row> {
-    let more = SETTINGS
-        .iter()
-        .chain(pages(here.features))
-        .filter(|_| !query.is_empty());
-    let fits = |s: &&Stop| hit(query, &format!("{} {}", s.group, s.name));
-    let row = |s: &Stop| {
-        let icon = glyph_icon(s.glyph).unwrap_or(Icon::File);
-        let row = Row::new("Go to", icon, s.name, Pick::Show(View::Page(s.place.into())));
-        let side = if s.group.is_empty() { "" } else { "Settings" };
+    let mut all = find(here.features, query);
+    all.retain(|f| !query.is_empty() || f.within.is_empty());
+    let row = |f: Found| {
+        let icon = glyph_icon(f.glyph).unwrap_or(Icon::File);
+        let row = Row::new("Go to", icon, f.name, Pick::Show(View::Page(f.place.into())));
         Row {
-            side: side.into(),
+            side: f.within.into(),
             ..row
         }
     };
-    MAIN.iter().chain(more).filter(fits).map(row).collect()
+    all.into_iter().map(row).collect()
 }
 
 fn projects(here: &Here, query: &str, limit: usize) -> Vec<Row> {

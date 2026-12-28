@@ -4,7 +4,7 @@ An iPhone simulator, an Android emulator or an Android phone can stand beside a 
 
 ## Turn it on
 
-Settings, Simulators and phones. Everything is off until you turn it on there. The page then lists what each computer has and what is missing.
+Settings, More, Simulators and phones. Everything is off until you turn it on there. The page then lists what each computer has and what is missing.
 
 | To use | The computer needs |
 | --- | --- |
@@ -32,7 +32,7 @@ With Xcode 27, writing on a simulator goes through `agent-device` when its Devic
 
 ## Agents
 
-Agents get the tools `device_list`, `device_open`, `device_do`, `device_picture` and `device_close`. `device_do` runs one `agent-device` command on a device that is open beside its thread, and cannot choose another one. Turn the tools off under Settings, MCP servers.
+Agents get the tools `device_list`, `device_open`, `device_do`, `device_picture` and `device_close`. `device_do` runs one `agent-device` command on a device that is open beside its thread, and cannot choose another one. Turn the tools off under Settings, Tools and secrets.
 
 A real phone is asked for each time it is opened, unless the thread has full access.
 

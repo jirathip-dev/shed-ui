@@ -13,6 +13,11 @@ as an `Event` on one stream. An app holds a `Store` that adds events up, so two 
 **Rules live once.** What a sidebar section holds, how a turn folds and how Markdown, diffs and code are read is all in
 `core`. The desktop calls it directly and iOS calls it through `ffi`. A renderer only decides how things look.
 
+**The list has parts.** `Store::parts` puts every thread in exactly one part, by state, by project or the newest first.
+A row shows the repositories its thread works in. The service notes them when a step changed a file or a pull request was
+opened, so drawing a list reads no disk and runs no git. What needs the person, also in a helper or a side chat, wins over
+what a thread does itself. `Store::raised` gives threads that way to what shows them outside of a list, such as a widget.
+
 **Pages come from the service.** Pull requests, issues, tasks, usage and every settings screen are a `Page`:
 rows, text, charts, diffs and the actions with the fields they ask for. Each app has one renderer for all of them. A new
 screen is a file in `crates/service/src/pages` and no code in either app. Its `ENTRY` names the places it shows and the
@@ -21,6 +26,10 @@ actions it does; a file in `crates/core/src/stops` puts it in a menu.
 **Home is worked out once.** `core::home` makes it from the threads, their pull requests and what agents wrote. The
 service keeps it in the `Snapshot` and sends an `Event::Home` when it changed, so an app only draws it and reads no
 conversation for it. A state always comes from the thread itself: words of an agent never hide a newer failure or question.
+
+**One thread can watch the others.** The person makes a thread the control thread. It stands above every list. What
+happens to another thread is saved as a line of news with the change itself, and leaves that list only when the agent of the
+control thread has it. `docs/control.md` has the rules.
 
 **Every site looks the same.** `crates/forge` has one trait for sites with pull requests and issues. A new site is one
 file there and an entry in `KINDS`.
@@ -91,7 +100,9 @@ app that started it. The key of a Chromium browser comes from the keychain, so m
 - A thread's agent may exit. The next prompt starts it again on the same agent session.
 - **Ask first** holds whatever mode an agent's own settings start it in. The service puts the agent in its asking mode
   before each prompt, unless the user picked a mode for that thread.
-- Data is in `~/.shed-ui`: `shed-ui.sqlite`, `token`, `worktrees` and the desktop's own `desktop.json`.
+- Data is in `~/.shed-ui`: `shed-ui.sqlite`, `token`, `worktrees` and the desktop's own `desktop.json`, `stash.json` and
+  `drafts`, with a file for each message that is still being written. Only the first copy of the app on a folder keeps
+  texts there.
 
 ## Security
 

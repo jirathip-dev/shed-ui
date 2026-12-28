@@ -94,10 +94,16 @@ impl World {
         self.threads.values().any(|l| l.shells.iter().any(|s| s == name))
     }
 
-    fn see_shell(&mut self, name: &str, by: &str) -> (Option<Screen>, bool) {
+    fn see_shell(&mut self, name: &str, by: &str, emit: &dyn Fn(Event)) -> bool {
         let followed = self.watchers.contains_key(name);
         self.watchers.entry(name.to_owned()).or_default().insert(by.to_owned());
-        (self.screens.get(name).cloned(), followed)
+        if let Some(screen) = self.screens.get(name).cloned() {
+            emit(Event::Screen {
+                terminal: name.to_owned(),
+                screen,
+            });
+        }
+        followed
     }
 
     fn forget_shell(&mut self, name: &str) {
@@ -174,9 +180,11 @@ impl Hub {
         if by.contains(' ') && !world.apps.contains_key(by) {
             return Ok(());
         }
-        let seen = world.see_shell(terminal, by);
+        let followed = world.see_shell(terminal, by, &|e| self.emit(e));
         drop(world);
-        self.show_shell(terminal, seen);
+        if !followed {
+            self.mind_shell(terminal);
+        }
         Ok(())
     }
 
@@ -188,25 +196,17 @@ impl Hub {
         };
         app.turn = turn;
         world.leave_shells(by);
-        let own: Vec<&String> = terminals.iter().filter(|t| world.has_shell(t)).collect();
-        let seen: Vec<_> = own.iter().map(|t| world.see_shell(t, by)).collect();
+        let mut new: Vec<&String> = terminals.iter().filter(|t| world.has_shell(t)).collect();
+        new.retain(|t| !world.see_shell(t, by, &|e| self.emit(e)));
         drop(world);
-        for (terminal, seen) in own.into_iter().zip(seen) {
-            self.show_shell(terminal, seen);
+        for terminal in new {
+            self.mind_shell(terminal);
         }
     }
 
-    fn show_shell(self: &Arc<Self>, terminal: &str, (screen, followed): (Option<Screen>, bool)) {
-        if let Some(screen) = screen {
-            self.emit(Event::Screen {
-                terminal: terminal.to_owned(),
-                screen,
-            });
-        }
-        if !followed {
-            let (hub, name) = (Arc::clone(self), terminal.to_owned());
-            std::thread::spawn(move || hub.follow_shell(&name));
-        }
+    fn mind_shell(self: &Arc<Self>, terminal: &str) {
+        let (hub, name) = (Arc::clone(self), terminal.to_owned());
+        std::thread::spawn(move || hub.follow_shell(&name));
     }
 
     fn follow_shell(&self, name: &str) {
@@ -222,7 +222,6 @@ impl Hub {
                 let screen = world.screens.entry(name.to_owned()).or_default();
                 merge(screen, update);
                 let screen = screen.clone();
-                drop(world);
                 self.emit(Event::Screen {
                     terminal: name.to_owned(),
                     screen,

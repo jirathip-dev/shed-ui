@@ -27,6 +27,7 @@ pub use once::Reader;
 pub use project::expand;
 pub use queue::Silence;
 pub use repeat::Doing;
+pub use stop::EARLY;
 
 use shed_ui_core::place::parted;
 use std::path::PathBuf;
@@ -79,7 +80,7 @@ impl Hub {
         Ok(self.world().live(id)?.record.terminal.clone())
     }
 
-    fn running(&self, id: &str) -> Result<Option<String>, Error> {
+    pub(crate) fn running(&self, id: &str) -> Result<Option<String>, Error> {
         let name = self.terminal(id)?;
         match self.shed().get(&name) {
             Ok(info) => Ok(info.live().then_some(name)),

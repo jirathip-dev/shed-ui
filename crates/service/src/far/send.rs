@@ -40,6 +40,12 @@ pub struct Load {
     /// The agents it had; none from an older shed-ui.
     #[serde(default)]
     pub agents: Vec<Hand>,
+    /// The names of the repositories it worked in, the latest first.
+    #[serde(default)]
+    pub repos: Vec<String>,
+    /// Its group; none from an older shed-ui too.
+    #[serde(default)]
+    pub group: Option<String>,
     pub model: Option<String>,
     pub effort: Option<String>,
     pub access: Access,
@@ -239,6 +245,8 @@ impl Hub {
             title: thread.title.clone(),
             agent: thread.agent.clone(),
             agents: thread.crew(),
+            repos: record.ground.iter().map(|w| w.name.clone()).collect(),
+            group: thread.group.clone(),
             model: thread.model.clone(),
             effort: thread.effort.clone(),
             access: thread.access,

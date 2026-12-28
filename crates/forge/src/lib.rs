@@ -7,6 +7,7 @@ pub mod changes;
 mod cursor;
 mod datacenter;
 pub mod extent;
+pub mod fit;
 pub mod git;
 mod gitcafe;
 mod gitea;

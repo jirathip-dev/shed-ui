@@ -156,3 +156,41 @@ fn a_key_stays_with_its_server_and_trouble_is_shown() {
     rig.act("push.forget", &[]).unwrap();
     assert_eq!(rows(&rig.page("push"))[0].title, "Not set up");
 }
+
+#[test]
+fn a_phone_hears_of_a_failure_with_either_switch() {
+    let rig = rig();
+    let (address, letters) = apple(&rig);
+    assert!(set(&rig, &address, &made()));
+    let phones = [("01", true, false), ("02", false, true)].map(|(end, done, asks)| {
+        let phone = phone(&rig, end);
+        assert!(hear(&phone, end, done, asks));
+        phone
+    });
+    let id = rig.start(&rig.project(false), false).id;
+    until("the prompt", || rig.prompts().first().cloned());
+    rig.emit(
+        &id,
+        json!({"event": "turn", "prompt": "Fix the login page", "agent": []}),
+    );
+    rig.emit(
+        &id,
+        json!({"event": "state", "state": "error", "note": "The key is not valid"}),
+    );
+    let all = until("both alerts", || {
+        Some(letters.lock().unwrap().clone()).filter(|l| l.len() == 2)
+    });
+    let ends = ["01", "02"].map(|end| all.iter().any(|(path, ..)| path.ends_with(end)));
+    assert_eq!(ends, [true, true], "{all:?}");
+    let told = json!({"title": "shed-ui", "body": "A thread stopped with an error"});
+    assert!(
+        all.iter()
+            .all(|(_, _, body)| body["aps"]["alert"] == told && body["failed"] == true)
+    );
+    let page = format!("{:?}", rig.page("push"));
+    assert!(
+        page.contains("breaks or needs an answer") && page.contains("finishes or breaks"),
+        "{page}"
+    );
+    drop(phones);
+}

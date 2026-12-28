@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use crate::late::steers;
+use crate::late::{handed, steers};
 use crate::queue::{has_no_agent, send, working};
 use crate::rig::{Rig, allow, kept, rig, serve, texts, until};
 use crate::turns::{idle, sent};
@@ -23,6 +23,15 @@ fn unsaved(rig: &Rig, id: &str) {
     until("a refused write", || {
         rig.hub.world().live(id).unwrap().dirty.then_some(())
     });
+}
+
+fn into_turn(id: &str) -> ThreadCall {
+    ThreadCall::Send {
+        thread: id.to_owned(),
+        text: "Use the new form".into(),
+        files: Vec::new(),
+        now: true,
+    }
 }
 
 fn times(all: &[String], text: &str) -> usize {
@@ -85,6 +94,7 @@ fn nothing_takes_the_place_of_a_message_that_is_still_being_handed_over() {
         let hurry = ThreadCall::Hurry {
             thread: id.clone(),
             index: 0,
+            key: None,
         };
         let hurried = scope.spawn(|| rig.hub.call(hurry, "local"));
         until("the handover", || {
@@ -107,6 +117,53 @@ fn nothing_takes_the_place_of_a_message_that_is_still_being_handed_over() {
     until("a timeline without them", || {
         (texts(&rig.detail(&id)) == ["Fix the login page", "Looking"]).then_some(())
     });
+}
+
+#[test]
+fn a_helper_whose_turn_ends_with_a_refused_message_leaves_the_latest_order_of_repositories() {
+    let rig = rig();
+    let id = working(&rig);
+    let above = rig.start(&rig.hub.snapshot().projects[0], false).id;
+    handed(&rig, &above, "Fix the login page");
+    rig.finish(&above, "Fix the login page", "Done");
+    rig.hub.edit(&id, |r| r.thread.parent = Some(above.clone())).unwrap();
+    for name in ["web", "docs", "web"] {
+        let dir = rig.dir.path().join(name);
+        std::fs::create_dir_all(dir.join(".git")).unwrap();
+        let path = dir.join("a.txt");
+        rig.emit(
+            &id,
+            json!({"event": "tool_call", "id": name, "title": "Edit", "kind": "edit", "status": "completed",
+                "locations": [path], "raw_input": {"file_path": path, "old_string": "1", "new_string": "2"}}),
+        );
+    }
+    let shown = || -> Vec<String> {
+        let world = rig.hub.world();
+        world
+            .thread(&above)
+            .unwrap()
+            .repos
+            .iter()
+            .map(|w| w.name.clone())
+            .collect()
+    };
+    until("both", || (shown() == ["docs", "web"]).then_some(()));
+    steers(&rig, &id);
+    rig.shed.hold(Method::Send, None);
+    std::thread::scope(|scope| {
+        let sent = scope.spawn(|| rig.hub.call(into_turn(&id), "local"));
+        until("the handover", || {
+            rig.hub.world().live(&id).unwrap().record.joining.first().map(drop)
+        });
+        rig.emit(&id, json!({"event": "reply", "text": "", "stop_reason": "end_turn"}));
+        until("the end", || rig.hub.world().live(&id).unwrap().record.end.map(drop));
+        rig.shed
+            .fail(Method::Send, RpcError::new(ErrorCode::SpawnFailed, "the agent is gone"));
+        rig.shed.release(Method::Send, None);
+        assert!(sent.join().unwrap().is_err());
+    });
+    assert_eq!(status(&rig, &id), Status::Idle);
+    assert_eq!(shown(), ["web", "docs"]);
 }
 
 #[test]

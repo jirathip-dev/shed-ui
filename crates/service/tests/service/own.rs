@@ -14,11 +14,9 @@ pub struct Agent {
 }
 
 impl Agent {
-    pub fn of(rig: &Rig, run: usize) -> Self {
-        let server = until("the start", || {
-            let mut runs = rig.shed.seen().into_iter().filter(|(m, _)| *m == Method::Run);
-            runs.nth(run).map(|(_, params)| params["tools"]["servers"][0].clone())
-        });
+    pub fn of(rig: &Rig, thread: &str) -> Self {
+        let start = until("the start", || rig.starts(thread).first().cloned());
+        let server = &start["tools"]["servers"][0];
         let url = server["url"].as_str().unwrap().strip_prefix("http://").unwrap();
         let (at, path) = url.split_once('/').unwrap();
         Self {
@@ -78,7 +76,7 @@ fn busy(rig: &Rig) -> String {
 fn an_agent_gets_a_secret_in_a_private_file_and_nobody_else_can_ask() {
     let rig = rig();
     let id = busy(&rig);
-    let agent = Agent::of(&rig, 0);
+    let agent = Agent::of(&rig, &id);
     let hello = agent.ask("initialize", &json!({"protocolVersion": "2025-03-26"}));
     assert_eq!(hello["protocolVersion"], "2025-03-26");
     let tools = agent.ask("tools/list", &json!({}));
@@ -139,7 +137,7 @@ fn an_agent_gets_a_secret_in_a_private_file_and_nobody_else_can_ask() {
 fn a_thread_whose_own_card_went_with_a_restart_works_on() {
     let rig = rig();
     let id = busy(&rig);
-    let agent = Agent::of(&rig, 0);
+    let agent = Agent::of(&rig, &id);
     std::thread::scope(|scope| {
         let waiting = scope.spawn(|| agent.call("ask_secret", &json!({"title": "Token", "reason": "To deploy"})));
         card(&rig, &id);
@@ -158,7 +156,7 @@ fn a_thread_whose_own_card_went_with_a_restart_works_on() {
 fn an_agent_hears_that_the_person_declined_or_the_turn_ended() {
     let rig = rig();
     let id = busy(&rig);
-    let agent = Agent::of(&rig, 0);
+    let agent = Agent::of(&rig, &id);
     let wants = json!({"title": "Token", "reason": "To deploy"});
     assert_eq!(
         agent.call("ask_secret", &json!({"title": "Token"})),
@@ -207,7 +205,7 @@ fn working(rig: &Rig, id: &str) {
 fn an_agent_hands_work_over_and_hears_the_answer_while_the_person_can_follow_it() {
     let rig = rig();
     let id = busy(&rig);
-    let agent = Agent::of(&rig, 0);
+    let agent = Agent::of(&rig, &id);
     let work = json!({"prompt": "Count the files", "title": "Counting"});
     let answer = std::thread::scope(|scope| {
         let waiting = scope.spawn(|| agent.call("delegate", &work));
@@ -221,7 +219,7 @@ fn an_agent_hands_work_over_and_hears_the_answer_while_the_person_can_follow_it(
             json!({"event": "turn", "prompt": "Count the files", "agent": []}),
         );
         working(&rig, &task.id);
-        let own = Agent::of(&rig, 1).call("delegate", &work);
+        let own = Agent::of(&rig, &task.id).call("delegate", &work);
         assert_eq!(own.1, "You already work for another agent. Do this yourself");
         rig.emit(&task.id, json!({"event": "text", "text": "There are three"}));
         rig.emit(
@@ -271,7 +269,7 @@ fn an_agent_directs_no_thread_that_may_do_more_and_schedules_with_its_own_rights
         &id,
         json!({"event": "turn", "prompt": "Fix the login page", "agent": []}),
     );
-    let agent = Agent::of(&rig, 1);
+    let agent = Agent::of(&rig, &id);
     let refused = agent.call("thread_send", &json!({"thread": free, "text": "Delete it"}));
     assert!(!refused.0 && refused.1.contains("only the person"), "{}", refused.1);
     assert!(agent.call("thread_read", &json!({"thread": free})).1.contains("Done"));
@@ -304,7 +302,7 @@ fn a_worktree_for_handed_over_work_goes_with_its_thread() {
         json!({"event": "turn", "prompt": "Fix the login page", "agent": []}),
     );
     let work = json!({"prompt": "Look", "wait": false, "worktree": true});
-    let started = Agent::of(&rig, 0).call("delegate", &work).1;
+    let started = Agent::of(&rig, &id).call("delegate", &work).1;
     let task = started.strip_prefix("Started as thread ").unwrap();
     let task = until("the task", || rig.session.store().thread(task).cloned());
     let path = PathBuf::from(&task.cwd);
@@ -334,7 +332,7 @@ fn page(rig: &Rig, url: &str, text: &str) -> Work {
 fn an_agent_uses_the_page_beside_its_thread_and_asks_before_a_new_site() {
     let rig = rig();
     let id = busy(&rig);
-    let agent = Agent::of(&rig, 0);
+    let agent = Agent::of(&rig, &id);
     let local = "http://localhost:3000/";
     let opened = std::thread::scope(|scope| {
         let waiting = scope.spawn(|| agent.call("browser_open", &json!({"url": "3000"})));
@@ -388,7 +386,7 @@ fn an_agent_uses_the_page_beside_its_thread_and_asks_before_a_new_site() {
 fn an_agent_draws_a_chart_in_its_thread() {
     let rig = rig();
     let id = busy(&rig);
-    let agent = Agent::of(&rig, 0);
+    let agent = Agent::of(&rig, &id);
     let mut given = json!({"title": "Builds", "shape": "bars", "names": ["Mon", 2], "unit": "s",
         "series": [{"name": "Time", "values": [3, 4.5]}]});
     assert!(agent.call("chart", &given).0);
@@ -412,7 +410,7 @@ fn an_agent_draws_a_chart_in_its_thread() {
 fn an_agent_shows_a_page_with_pictures_only_from_where_it_may_read() {
     let rig = rig();
     let id = busy(&rig);
-    let agent = Agent::of(&rig, 0);
+    let agent = Agent::of(&rig, &id);
     let folder = PathBuf::from(rig.detail(&id).thread.cwd);
     let outside = rig.dir.path().join("secret.png");
     for path in [&folder.join("in.png"), &outside] {

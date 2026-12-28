@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 use shed_ui_core::{Action, Block, Glyph, Input, Outcome, Page, Row, Tone, fmt};
 use shed_ui_forge::text as at;
 
-use super::{Args, Doors, done, empty, go, joined, line, section, sure, text, unknown};
+use super::{Args, Doors, details, done, empty, go, joined, line, long, section, sure, text, unknown};
 use crate::config::host;
 use crate::far::{Computer, Weight, repository};
 use crate::hub::Hub;
@@ -39,7 +39,7 @@ fn build() -> Input {
 pub fn link_form(address: &str) -> Action {
     Action::new("Link…", "computer.link")
         .input(line("address", "Its address").hint("mac.example.ts.net").value(address))
-        .input(line("code", "Code from there, under Settings, Other apps"))
+        .input(line("code", "Code from there, under Settings, Devices and other apps"))
         .input(level())
         .input(line("back", "This computer's address, to link both ways").hint("Empty for one way"))
 }
@@ -70,7 +70,7 @@ impl Hub {
     pub(super) fn computer_blocks(&self) -> Vec<Block> {
         let row = |c: &Computer| {
             let tone = if c.level == Level::Full { Tone::Info } else { Tone::Good };
-            let row = Row::new(Glyph::Machine, &c.name).about(c.way());
+            let row = Row::new(Glyph::Machine, &c.name);
             row.tag(c.level.name(), tone).to(format!("computer/{}", c.id)).into()
         };
         let link = Row::new(Glyph::Machine, "Another computer with shed-ui")
@@ -85,8 +85,12 @@ impl Hub {
                     .input(build()),
             );
         let all = self.computers();
-        let mut out = vec![section("Linked computers", ""), link.into(), over.into()];
-        out.extend(all.iter().map(row));
+        let mut out = Vec::new();
+        if !all.is_empty() {
+            out.push(section("Linked computers", ""));
+            out.extend(all.iter().map(row));
+        }
+        out.extend([section("Ways to add one", ""), link.into(), over.into()]);
         if all.iter().any(|c| c.level > Level::Read) {
             out.extend(self.spread_blocks(&all));
         }
@@ -185,9 +189,10 @@ impl Hub {
                 }
             }
         }
+        blocks.extend(details(vec![long("Address", computer.way())]));
         Ok(Page {
             title: computer.name.clone(),
-            about: joined([computer.way(), computer.level.name().to_owned()]),
+            about: computer.level.name().to_owned(),
             back: Some("machines".into()),
             actions,
             blocks,
@@ -205,11 +210,7 @@ impl Hub {
         let (word, tone) = state(&told);
         let busy = tone == Tone::Info;
         let head = Row::new(Glyph::Machine, &computer.name)
-            .about(joined([
-                at(&told, "/branch"),
-                at(&told, "/agent"),
-                at(&told, "/folder"),
-            ]))
+            .about(joined([at(&told, "/branch"), at(&told, "/agent")]))
             .tag(word, tone)
             .tone(tone);
         let mut blocks: Vec<Block> = vec![head.into()];
@@ -230,6 +231,8 @@ impl Hub {
         if tone == Tone::Warn {
             blocks.push(empty("Its agent asks for something. Answer on that computer"));
         }
+        let folder = Some(at(&told, "/folder")).filter(|f| !f.is_empty());
+        blocks.extend(details(folder.map(|f| long("Folder", f)).into_iter().collect()));
         let act = |name: &str, verb: &str| {
             Action::new(name, format!("far.{verb}"))
                 .arg("computer", id)
@@ -254,8 +257,18 @@ impl Hub {
         })
     }
 
+    fn computers_told(&self) -> Outcome {
+        let known = |c: Computer| json!({"id": c.id, "name": c.name, "address": c.way()});
+        let all: Vec<Value> = self.computers().into_iter().map(known).collect();
+        Outcome {
+            text: Some(json!(all).to_string()),
+            ..Outcome::default()
+        }
+    }
+
     pub(super) fn computer_act(self: &Arc<Self>, verb: &str, args: &Args) -> Result<Outcome, Error> {
         match verb {
+            "list" => Ok(self.computers_told()),
             "link" => {
                 let level = Level::named(args.need("level")?).unwrap_or(Level::Read);
                 let back = args.some("back");

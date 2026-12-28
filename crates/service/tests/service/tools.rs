@@ -54,7 +54,7 @@ fn an_agent_starts_with_the_servers_that_can_load_and_hears_of_the_others() {
     });
     assert_eq!(
         notes.collect::<Vec<_>>(),
-        ["Started without play. Settings, MCP servers says why."]
+        ["Started without play. Settings, Tools and secrets says why."]
     );
 
     let there = [("name", "web"), ("where", project.id.as_str())];

@@ -251,7 +251,7 @@ fn an_agent_starts_an_emulator_and_drives_it() {
     rig.program("adb", ADB);
     rig.program("emulator", EMULATOR);
     rig.emit(&thread, json!({"event": "turn", "prompt": "Test it", "agent": []}));
-    let agent = Agent::of(&rig, 0);
+    let agent = Agent::of(&rig, &thread);
     let list = agent.call("device_list", &json!({}));
     assert!(list.1.contains("- Tablet (Android, off), id Tablet"), "{list:?}");
     assert!(!agent.call("device_picture", &json!({})).0);
@@ -282,7 +282,7 @@ fn an_agent_asks_before_it_uses_a_real_phone() {
     let (rig, thread) = ready();
     rig.program("adb", ADB);
     rig.emit(&thread, json!({"event": "turn", "prompt": "Test it", "agent": []}));
-    let agent = Agent::of(&rig, 0);
+    let agent = Agent::of(&rig, &thread);
     let open = std::thread::scope(|scope| {
         let asking = scope.spawn(|| agent.call("device_open", &json!({"device": "Pixel 9"})));
         let asked = until("the question", || rig.detail(&thread).approval);

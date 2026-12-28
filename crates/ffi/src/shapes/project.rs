@@ -1,6 +1,5 @@
-use shed_ui_core::folders::Folder;
 use shed_ui_core::shared::{Extent, Modules};
-use shed_ui_core::{Defaults, Layout, Project, ProjectCall, Script, Shared, Thread};
+use shed_ui_core::{Defaults, Layout, Project, ProjectCall, Script, Shared};
 
 #[uniffi::remote(Enum)]
 pub enum ProjectCall {
@@ -35,14 +34,6 @@ pub enum ProjectCall {
         project: String,
         above: Option<String>,
     },
-}
-
-#[uniffi::remote(Record)]
-pub struct Folder {
-    pub project: Option<String>,
-    pub name: String,
-    pub pinned: bool,
-    pub threads: Vec<Thread>,
 }
 
 #[uniffi::remote(Record)]

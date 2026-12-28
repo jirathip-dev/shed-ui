@@ -252,7 +252,7 @@ impl Hub {
     pub fn find_device(&self, host: &str, wanted: &str) -> Result<Device, Error> {
         if !self.devices_on() {
             return fail(
-                "Simulators and phones are off. The person turns them on under Settings, Simulators and phones",
+                "Simulators and phones are off. The person turns them on under Settings, More, Simulators and phones",
             );
         }
         if !self.device_hosts().iter().any(|h| h == host) {

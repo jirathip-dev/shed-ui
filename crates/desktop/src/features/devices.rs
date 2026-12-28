@@ -13,7 +13,10 @@ use crate::base::text::{now, plain};
 const PLACE: &str = "app/devices";
 
 pub(crate) const FEATURE: Feature = Feature {
-    pages: &[Page::new("Devices", Glyph::Phone, PLACE, 6)],
+    pages: &[Page::new("Pair a phone", Glyph::Phone, PLACE, 6)
+        .within("Computers")
+        .about("Use your threads from your phone")
+        .words("devices pairing code iphone ipad connect revoke tailscale address")],
     ..Feature::new(open::<Devices>)
 };
 
@@ -22,6 +25,7 @@ pub struct Devices {
     here: Entity<Here>,
     code: Option<(String, u64)>,
     list: Vec<Device>,
+    details: bool,
 }
 
 impl Asks for Devices {
@@ -36,6 +40,7 @@ impl Part for Devices {
             here,
             code: None,
             list: Vec::new(),
+            details: false,
         }
     }
 
@@ -49,7 +54,7 @@ impl Part for Devices {
 
     fn hear(&mut self, news: &News, window: &mut Window, cx: &mut Context<Self>) {
         if matches!(news, News::Entered) && self.here.read(cx).page_place() == Some(PLACE) {
-            (self.code, self.list) = (None, Vec::new());
+            (self.code, self.list, self.details) = (None, Vec::new(), false);
             self.load(DeviceCall::List, window, cx);
         }
     }
@@ -132,13 +137,10 @@ impl Devices {
         let code = live.map(|(code, until)| Self::pairing_card(code, *until, cx));
         let rows: Vec<Div> = self.list.iter().map(|d| Self::device_row(d, &*cx)).collect();
         let none = rows.is_empty();
-        let about = format!(
-            "To use your phone, run `tailscale serve --bg --https={port} http://127.0.0.1:{port}` on this computer once, \
-             then enter the https:// address it prints and a pairing code in the app.",
-            port = service::port()
-        );
+        let about = "Use your threads from your phone. Make a pairing code here, and enter it in the app together with \
+                     the address of this Mac.";
         div()
-            .child(div().pb(px(12.)).text_color(t.muted).child(plain("pair-about", about)))
+            .child(div().pb(px(12.)).text_color(t.muted).child(about))
             .child(div().flex().child(
                 button("pair", "New pairing code", Kind::Primary, cx).on_click(cx.listener(|this, _, window, cx| {
                     this.ask(DeviceCall::PairingCode, window, cx, |this, reply, _, _| {
@@ -158,5 +160,27 @@ impl Devices {
                         .child("No phone is paired"),
                 )
             })))
+            .child(self.address(cx))
+    }
+
+    fn address(&self, cx: &Context<Self>) -> Div {
+        let t = Theme::of(cx);
+        let open = self.details;
+        let glyph = if open { Icon::Down } else { Icon::Right };
+        let head = button("pair-details", "Details", Kind::Ghost, cx)
+            .child(icon(glyph, 12., t.muted))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.details = !open;
+                cx.notify();
+            }));
+        let text = open.then(|| {
+            let text = format!(
+                "The address of this Mac comes from Tailscale. Run `tailscale serve --bg --https={port} \
+                 http://127.0.0.1:{port}` here once. It prints the https:// address that the app asks for.",
+                port = service::port()
+            );
+            div().px(px(10.)).text_color(t.muted).child(plain("pair-address", text))
+        });
+        div().mt(px(12.)).child(div().flex().child(head)).children(text)
     }
 }

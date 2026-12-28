@@ -226,7 +226,7 @@ nonisolated final class WorkspaceTests: XCTestCase {
         XCTAssertEqual(folder.value as? String, "/no/such/folder")
         tap(app.buttons["Cancel"].firstMatch)
         back()
-        for name in ["Worktrees", "Agents", "Diagnostics"] {
+        for name in ["Agents and accounts", "Tools and secrets", "More"] {
             open(name)
             sleep(1)
             shoot("16-\(name)")

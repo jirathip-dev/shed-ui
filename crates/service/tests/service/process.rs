@@ -1,3 +1,4 @@
+use crate::outbox::free;
 use crate::rig::{WAIT, fake};
 use nix::sys::signal::{SigSet, Signal, kill};
 use nix::unistd::Pid;
@@ -8,9 +9,7 @@ use std::sync::mpsc;
 #[test]
 fn it_stops_when_asked_even_if_started_with_signals_blocked() {
     let (shed, dir) = (fake(), tempfile::tempdir().unwrap());
-    let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = free.local_addr().unwrap().port();
-    drop(free);
+    let port = free();
     SigSet::all().thread_block().unwrap();
     let mut service = Shell::new(env!("CARGO_BIN_EXE_shed-ui-service"))
         .args(["--port", &port.to_string(), "--data"])

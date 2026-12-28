@@ -59,7 +59,7 @@ fn why(status: u16, said: &str) -> String {
     };
     match (reason.or_else(listed), status) {
         (_, 203 | 302 | 401) => {
-            "The saved token is missing or no longer good. Set it under Settings, Source control.".to_owned()
+            "The saved token is missing or no longer good. Set it under Settings, Projects, Sites.".to_owned()
         }
         (Some(reason), _) => reason,
         (None, 404) => "Not found, or this token may not see it".to_owned(),

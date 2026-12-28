@@ -1,5 +1,8 @@
 use gpui::prelude::*;
-use gpui::{AnyElement, App, Context, Div, Entity, Focusable as _, FontWeight, Subscription, Window, div, px};
+use gpui::{
+    AnyElement, App, Context, Div, Entity, FocusHandle, Focusable as _, FontWeight, KeyDownEvent, Subscription, Window,
+    div, px,
+};
 use shed_ui_core::page::{Arg, Input, InputKind, toggled};
 use shed_ui_core::{Action, Tone};
 use shed_ui_kit::{Field, FieldEvent, Icon, Kind, Theme, button, icon, item, segment, switch};
@@ -18,6 +21,7 @@ pub struct Ask {
     fills: Vec<Fill>,
     note: Option<String>,
     trouble: Option<String>,
+    focus: FocusHandle,
     _held: Vec<Subscription>,
 }
 
@@ -84,10 +88,12 @@ impl Ask {
                     fills,
                     note,
                     trouble: None,
+                    focus: cx.focus_handle(),
                     _held: held,
                 }
             });
-        cover(here, 500., &view, first, cx);
+        let focus = first.unwrap_or_else(|| view.read(cx).focus.clone());
+        cover(here, 500., &view, Some(focus), cx);
     }
 
     pub(super) fn fail(&mut self, why: String, cx: &mut Context<Self>) {
@@ -257,7 +263,17 @@ impl Render for Ask {
             .children(self.action.confirm.clone().map(|q| div().text_color(t.muted).child(q)))
             .children(fills)
             .children(self.trouble.clone().map(|why| div().text_color(t.bad).child(why)));
-        titled(self.action.name.clone(), &self.here, cx).child(body).child(
+        let ready = self.action.inputs.is_empty() && self.action.tone != Tone::Bad;
+        let pressed = cx.listener(move |this, event: &KeyDownEvent, window, cx| {
+            if ready && event.keystroke.key == "enter" && !event.is_held && this.focus.is_focused(window) {
+                cx.stop_propagation();
+                this.submit(window, cx);
+            }
+        });
+        let whole = titled(self.action.name.clone(), &self.here, cx)
+            .track_focus(&self.focus)
+            .on_key_down(pressed);
+        whole.child(body).child(
             feet().child(cancel(&self.here, cx)).child(
                 button(
                     "ask-ok",

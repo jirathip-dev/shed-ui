@@ -1,13 +1,20 @@
 use std::rc::Rc;
+use std::sync::Arc;
+use std::time::Duration;
 
 use gpui::prelude::*;
 use gpui::{Action, AnyElement, App, Context, Div, Entity, ListState, Window};
 use serde::Serialize;
-use shed_ui_core::{Applet, Board, Command, Reply, Sketch};
+use shed_ui_client::Session;
+use shed_ui_core::{Action as Act, Applet, Board, Command, PageCall, Reply, Sketch};
 
 use crate::base::apart::own_window;
 use crate::base::here::{Dialog, Here, News, View, Wish};
-use crate::base::prefs::{Prefs, Saved};
+use crate::base::paper::answered;
+use crate::base::prefs::Prefs;
+
+const PAUSE: Duration = Duration::from_secs(3);
+const OPEN: &str = "No answer from the service yet. Your message is kept, and arrives once when it is back";
 
 /// A page shown inside a thread.
 #[derive(Clone)]
@@ -23,6 +30,7 @@ pub enum Slot {
     SidebarFoot,
     Panel(&'static str),
     Page(String),
+    Notices,
     Prompt,
     AbovePrompt,
     PromptTop,
@@ -103,7 +111,7 @@ pub trait Asks: Sized + 'static {
 
     fn set_prefs(&self, change: impl FnOnce(&mut Prefs), cx: &mut App) {
         self.here().update(cx, |here, cx| {
-            here.prefs = here.prefs.newest(cx.try_global::<Saved>().map(|saved| &saved.prefs));
+            here.prefs = here.prefs.newest(Prefs::current(cx));
             change(&mut here.prefs);
             here.prefs.save(cx);
             cx.notify();
@@ -163,14 +171,68 @@ pub trait Asks: Sized + 'static {
         then: impl FnOnce(&mut Self, Result<Reply, String>, &mut Window, &mut Context<Self>) + 'static,
         gone: impl FnOnce(Result<Reply, String>, &mut App) + 'static,
     ) {
-        let session = self.here().read(cx).session.clone();
-        let (own, command) = (window.window_handle(), command.into());
-        let work = cx.background_executor().spawn(async move {
-            let session = session.ok_or("The service is not running yet")?;
-            session.call(command).map_err(|e| e.to_string())
-        });
+        let command = command.into();
+        self.work_until(
+            move |session| session.call(command.clone()),
+            false,
+            window,
+            cx,
+            then,
+            gone,
+        );
+    }
+
+    fn send_safely(
+        &self,
+        (once, command): (String, Command),
+        window: &Window,
+        cx: &Context<Self>,
+        then: impl FnOnce(&mut Self, Result<Reply, String>, &mut Window, &mut Context<Self>) + 'static,
+        gone: impl FnOnce(Result<Reply, String>, &mut App) + 'static,
+    ) {
+        let (name, last) = (once.clone(), once.clone());
+        let work = move |session: &Session| session.call_as(&name, command.clone());
+        let then = move |this: &mut Self, result, window: &mut Window, cx: &mut Context<Self>| {
+            then(this, result, window, cx);
+            answered(&once, cx);
+        };
+        let gone = move |result, cx: &mut App| {
+            gone(result, cx);
+            answered(&last, cx);
+        };
+        self.work_until(work, true, window, cx, then, gone);
+    }
+
+    fn work_until(
+        &self,
+        ask: impl Fn(&Session) -> Result<Reply, shed_ui_client::Error> + Send + Sync + 'static,
+        again: bool,
+        window: &Window,
+        cx: &Context<Self>,
+        then: impl FnOnce(&mut Self, Result<Reply, String>, &mut Window, &mut Context<Self>) + 'static,
+        gone: impl FnOnce(Result<Reply, String>, &mut App) + 'static,
+    ) {
+        let (here, own, ask) = (self.here().clone(), window.window_handle(), Arc::new(ask));
+        let session = here.read(cx).session.clone();
         cx.spawn(async move |this, cx| {
-            let mut waits = Some((work.await, then));
+            let mut told = false;
+            let result = loop {
+                let Some(session) = session.clone() else {
+                    break Err("The service is not running yet".to_owned());
+                };
+                let ask = Arc::clone(&ask);
+                let one = cx.background_executor().spawn(async move { ask(&session) }).await;
+                match one {
+                    Err(why) if again && why.leaves_open() => {
+                        if !std::mem::replace(&mut told, true) {
+                            here.update(cx, |_, cx| cx.emit(Wish::Notice(OPEN.to_owned(), false)));
+                        }
+                        cx.background_executor().timer(PAUSE).await;
+                    }
+                    one => break one.map_err(|e| e.to_string()),
+                }
+            };
+            let mut waits = Some((result, then));
             let told = own.update(cx, |_, window, cx| {
                 this.update(cx, |this, cx| {
                     if let Some((result, then)) = waits.take() {
@@ -185,6 +247,22 @@ pub trait Asks: Sized + 'static {
             }
         })
         .detach();
+    }
+
+    fn act(&self, action: &Act, window: &Window, cx: &mut Context<Self>) {
+        self.no_menu(cx);
+        if !action.inputs.is_empty() || action.confirm.is_some() {
+            self.tell_all(News::Fill(action.clone(), None), cx);
+            return;
+        }
+        let (act, args) = (action.act.clone(), action.args.clone());
+        self.ask(PageCall::Act { act, args }, window, cx, |this, reply, _, cx| {
+            if let Reply::Outcome { outcome } = reply
+                && let Some(text) = outcome.text
+            {
+                this.notice(text, false, cx);
+            }
+        });
     }
 
     fn tell(&self, command: impl Into<Command>, window: &Window, cx: &Context<Self>) {

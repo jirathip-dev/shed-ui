@@ -20,9 +20,14 @@ impl Db {
 
     /// What is kept under a key; none also when that is no JSON. It fails only when the database cannot be read.
     pub fn legible(&self, key: &str) -> Result<Option<serde_json::Value>, Error> {
+        Ok(self.raw(key)?.and_then(|text| serde_json::from_slice(&text).ok()))
+    }
+
+    /// The bytes that are kept under a key, whatever they are.
+    pub fn raw(&self, key: &str) -> Result<Option<Vec<u8>>, Error> {
         let bytes = |r: &rusqlite::Row<'_>| Ok(r.get_ref(0)?.as_bytes().unwrap_or_default().to_vec());
         let found = self.0.query_row("SELECT json FROM kv WHERE key = ?1", [key], bytes);
-        Ok(found.optional()?.and_then(|text| serde_json::from_slice(&text).ok()))
+        Ok(found.optional()?)
     }
 
     /// Whether something is kept under a key, readable or not.

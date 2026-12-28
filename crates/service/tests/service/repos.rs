@@ -28,7 +28,7 @@ fn shop(rig: &Rig) -> (Project, PathBuf) {
 
 fn started(rig: &Rig, project: &Project) -> Thread {
     let thread = rig.start(project, true);
-    until("the prompt", || rig.prompts().first().cloned());
+    until("the prompt", || rig.told(&thread.id).pop());
     rig.detail(&thread.id).thread
 }
 
@@ -355,6 +355,8 @@ fn a_second_pull_request_of_a_thread_is_followed_too() {
     assert_eq!(linked, [("https://github.com/o/web/pull/1", true)]);
     let place = Some(format!("pull/{}~api/1", project.id));
     assert_eq!(thread.pulls()[0].place, place);
+    let worked: Vec<&str> = thread.repos.iter().map(|r| r.name.as_str()).collect();
+    assert_eq!(worked, ["web", "api"]);
 }
 
 #[test]
@@ -381,9 +383,8 @@ fn a_pull_request_in_a_second_repository_leads_to_its_own_page() {
     let id = rig.act("pull.thread", &ask).unwrap().thread.unwrap();
     let own = |id: &str| rig.hub.world().thread(id).unwrap().pulls()[0].place.clone();
     assert_eq!(own(&id), place);
-    crate::own::Agent::of(&rig, 0);
     let other = started(&rig, &project).id;
-    let agent = crate::own::Agent::of(&rig, 1);
+    let agent = crate::own::Agent::of(&rig, &other);
     let given = serde_json::json!({"watch": true, "link": "https://github.com/o/api/pull/3"});
     assert!(agent.call("watch_pull_request", &given).0);
     assert_eq!(own(&other), Some(format!("pull/{}~api/3", project.id)));

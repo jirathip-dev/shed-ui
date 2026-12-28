@@ -1,17 +1,17 @@
-use shed_ui_core::{Action, Block, Glyph, Outcome, Row};
+use shed_ui_core::{Action, Glyph, Outcome, Page, Row};
 
-use super::{Args, Doors, done, line, pick, section, switch, text as area, unknown};
+use super::{Args, Doors, done, line, pick, switch, text as area, unknown};
 use crate::Error;
 use crate::hub::Hub;
 use crate::writer::Writer;
 
 pub(super) const ENTRY: Doors = Doors {
-    shows: &[],
+    shows: &[("writer", |hub, _| Ok(hub.writer_page()))],
     acts: &[("writer", |hub, verb, args| hub.writer_act(verb, args))],
 };
 
 impl Hub {
-    pub(super) fn writer_rows(&self) -> Vec<Block> {
+    fn writer_page(&self) -> Page {
         let writer = self.writer();
         let agents = self.guide_agents();
         let named = |id: &String| agents.iter().find(|(a, _)| a == id).map(|(_, name)| name.clone());
@@ -49,14 +49,17 @@ impl Hub {
         } else {
             about.to_owned()
         };
-        vec![
-            section(
-                "Titles, commit messages and suggestions",
-                "A small model writes them. This uses your agent's account",
-            ),
-            Row::new(Glyph::Agent, by).about(about).act(set).into(),
-            self.pen_row().into(),
-        ]
+        Page {
+            title: "Writing".into(),
+            about:
+                "Who writes titles, commit messages and suggestions. A small model of your agent does, on its account."
+                    .into(),
+            blocks: vec![
+                Row::new(Glyph::Agent, by).about(about).act(set).into(),
+                self.pen_row().into(),
+            ],
+            ..Page::default()
+        }
     }
 
     pub(super) fn writer_act(&self, verb: &str, args: &Args) -> Result<Outcome, Error> {

@@ -1,7 +1,7 @@
 use gpui::prelude::*;
 use gpui::{App, Context, Div, Entity, Window, div, px};
 use shed_ui_core::Thread;
-use shed_ui_kit::{Icon, Relief, Theme, icon};
+use shed_ui_kit::{Icon, Relief, Theme, icon, over_group};
 
 use crate::base::here::{Here, News, Wish};
 
@@ -60,23 +60,22 @@ pub fn target(round: f32, cx: &App) -> Div {
         .text_size(px(12.))
         .text_color(t.info)
         .child("Use in this message");
-    div()
+    let base = div()
         .absolute()
         .inset_0()
         .rounded(px(round))
         .border_2()
         .border_dashed()
         .border_color(t.info)
-        .invisible()
-        .group_drag_over::<Carried>(TALK, gpui::Styled::visible)
-        .child(
-            div()
-                .absolute()
-                .top(px(-36.))
-                .left_0()
-                .right_0()
-                .flex()
-                .justify_center()
-                .child(words),
-        )
+        .invisible();
+    over_group::<Carried>(base, TALK, gpui::Styled::visible).child(
+        div()
+            .absolute()
+            .top(px(-36.))
+            .left_0()
+            .right_0()
+            .flex()
+            .justify_center()
+            .child(words),
+    )
 }

@@ -12,7 +12,8 @@ use crate::own::{flag, text};
 use crate::shared::is_page;
 use crate::{Error, fail, moment, now};
 
-const KEY: &str = "home";
+/// Under which name is saved what was written on Home.
+pub const KEY: &str = "home";
 const HOUR: u64 = 60 * 60;
 const USUAL: u64 = 24;
 const HEADLINE_USUAL: u64 = 12;
@@ -24,7 +25,14 @@ const LINK: usize = 2_000;
 /// What the apps were told of Home last.
 pub type Desk = Mutex<Option<Home>>;
 
-/// Who writes on Home, and whether that may also change what others wrote.
+/// Who wants to write on Home: the agent of a thread, or an app from outside.
+#[derive(Clone, Copy)]
+pub enum By<'a> {
+    Thread(&'a str),
+    App(&'a Outsider),
+}
+
+/// The same with its name, and whether it may also change what others wrote. Only true while the lock is held in which it was asked for.
 pub struct Writer {
     pub who: Who,
     all: bool,
@@ -44,19 +52,33 @@ fn only_reads(live: &Live) -> bool {
     runs.is_none() || runs.into_iter().chain(last).any(reads) || record.thread.moved.is_some()
 }
 
-impl Writer {
-    pub fn app(app: &Outsider) -> Self {
-        Self {
-            who: Who {
-                name: plain(&app.name, 60),
-                thread: None,
-                app: Some(app.id.clone()),
-            },
-            all: false,
-            access: Access::Ask,
+impl By<'_> {
+    pub fn writer(self, world: &World) -> Result<Writer, Error> {
+        match self {
+            Self::Thread(id) => world.writer_of(id),
+            Self::App(app) => Ok(Writer {
+                who: Who {
+                    name: plain(&app.name, 60),
+                    thread: None,
+                    app: Some(app.id.clone()),
+                },
+                all: false,
+                access: Access::Ask,
+            }),
         }
     }
 
+    fn meant(self, world: &World, thread: &str) -> Result<String, Error> {
+        match self {
+            Self::Thread(own) if thread.is_empty() || thread == own => return Ok(own.to_owned()),
+            Self::Thread(own) => world.reach(own, thread)?,
+            Self::App(app) => app.reach(world, thread)?,
+        };
+        Ok(thread.to_owned())
+    }
+}
+
+impl Writer {
     /// Whether it may change what `by` wrote.
     pub fn may(&self, world: &World, by: &Who) -> Result<(), Error> {
         if (&self.who.thread, &self.who.app) == (&by.thread, &by.app) {
@@ -172,6 +194,26 @@ fn put(world: &World, all: &mut Vec<Own>, mut new: Own, writer: &Writer) -> Resu
     Ok(new.id)
 }
 
+/// An entry in which shed-ui itself tells what went wrong, for a week or until the person removes it.
+pub fn told(title: &str, line: &str) -> Result<Own, Error> {
+    let by = Who {
+        name: "shed-ui".into(),
+        ..Who::default()
+    };
+    Ok(Own {
+        id: new_id()?,
+        wrong: true,
+        project: String::new(),
+        title: title.into(),
+        word: String::new(),
+        line: line.into(),
+        link: None,
+        by,
+        at: now(),
+        until: now() + LONGEST * HOUR,
+    })
+}
+
 impl World {
     /// What agents and apps wrote on Home, without what has ended.
     pub fn written(&self) -> Result<Written, Error> {
@@ -192,53 +234,48 @@ impl World {
     pub fn home(&self, now: u64) -> Option<Home> {
         view(self, &self.written().ok()?, now, home).ok()
     }
+
+    /// The agent of a thread as a writer on Home, when its thread may do more than read.
+    pub fn writer_of(&self, thread: &str) -> Result<Writer, Error> {
+        let own = self.thread(thread)?;
+        if self.threads.get(thread).is_none_or(only_reads) {
+            return fail("This thread may only read, so it cannot write on Home");
+        }
+        Ok(Writer {
+            who: Who {
+                name: own.title.clone(),
+                thread: Some(thread.to_owned()),
+                app: None,
+            },
+            all: !self.bounded(thread),
+            access: own.access,
+        })
+    }
 }
 
 impl Hub {
-    /// The agent of a thread as a writer on Home, when its thread may do more than read.
-    pub fn writer_of(&self, thread: &str) -> Result<Writer, Error> {
-        let all = !self.bounded(thread);
-        let mut world = self.world();
-        let live = world.live(thread)?;
-        let record = &live.record;
-        if only_reads(live) {
-            return fail("This thread may only read, so it cannot write on Home");
-        }
-        let who = Who {
-            name: record.thread.title.clone(),
-            thread: Some(thread.to_owned()),
-            app: None,
-        };
-        let access = record.thread.access;
-        Ok(Writer { who, all, access })
-    }
-
-    /// Write a headline, a line or an entry. `may` says which thread a line is for, or why not.
-    pub fn write_home(
-        &self,
-        writer: &Writer,
-        given: &Value,
-        may: impl FnOnce(&str) -> Result<String, Error>,
-    ) -> Result<String, Error> {
+    /// Write a headline, a line or an entry.
+    pub fn write_home(&self, by: By<'_>, given: &Value) -> Result<String, Error> {
         let has = |key: &str| given.get(key).is_some_and(|v| !v.is_null());
         if !["headline", "line", "entry"].iter().any(|k| has(k)) {
             return fail("Give a headline, a line or an entry");
         }
         let hours = given.get("hours").and_then(Value::as_u64).map(|h| h.clamp(1, LONGEST));
-        let (at, by) = (now(), || writer.who.clone());
+        let at = now();
         let until = |usual: u64| at + hours.unwrap_or(usual) * HOUR;
-        let line = has("line").then(|| may(text(given, "thread"))).transpose()?;
         let mut told = Vec::new();
         {
             let world = self.world();
-            let mut all = world.written()?;
-            if let Some(thread) = line {
+            let (writer, mut all) = (by.writer(&world)?, world.written()?);
+            let who = || writer.who.clone();
+            if has("line") {
+                let thread = by.meant(&world, text(given, "thread"))?;
                 if let Some(old) = all.lines.get(&thread) {
                     writer.may(&world, &old.by)?;
                 }
                 let line = Saying {
                     text: worded(given, "line", 120)?,
-                    by: by(),
+                    by: who(),
                     at,
                     until: until(USUAL),
                     ..Saying::default()
@@ -247,8 +284,8 @@ impl Hub {
                 told.push(format!("The line stays for {} hours", hours.unwrap_or(USUAL)));
             }
             if let Some(new) = given.get("entry").filter(|_| has("entry")) {
-                let new = entry(new, by(), at, until(USUAL))?;
-                let id = put(&world, &mut all.entries, new, writer)?;
+                let new = entry(new, who(), at, until(USUAL))?;
+                let id = put(&world, &mut all.entries, new, &writer)?;
                 told.push(format!("The entry {id} stays for {} hours", hours.unwrap_or(USUAL)));
             }
             if has("headline") {
@@ -258,7 +295,7 @@ impl Hub {
                 let knew = view(&world, &all, at, troubles)?;
                 all.headline = Some(Saying {
                     text: worded(given, "headline", 80)?,
-                    by: by(),
+                    by: who(),
                     at,
                     until: until(HEADLINE_USUAL),
                     knew,
@@ -274,19 +311,16 @@ impl Hub {
         Ok(told.join(". "))
     }
 
-    /// Take back what was written on Home. Without a writer the person does it. `may` says as for writing which thread a line is for, or why not.
-    pub fn unwrite_home(
-        &self,
-        writer: Option<&Writer>,
-        given: &Value,
-        may: impl FnOnce(&str) -> Result<String, Error>,
-    ) -> Result<(), Error> {
+    /// Take back what was written on Home. When nobody is named the person does it.
+    pub fn unwrite_home(&self, by: Option<By<'_>>, given: &Value) -> Result<(), Error> {
         let mut found = false;
-        let thread = Some(text(given, "thread")).filter(|t| !t.is_empty());
-        let thread = thread.map(may).transpose()?.unwrap_or_default();
         {
-            let world = self.world();
-            let may = |by: &Who| writer.map_or(Ok(()), |w| w.may(&world, by));
+            let (world, thread) = (self.world(), text(given, "thread"));
+            let writer = by.map(|by| by.writer(&world)).transpose()?;
+            if let Some(by) = by.filter(|_| !thread.is_empty()) {
+                by.meant(&world, thread)?;
+            }
+            let may = |by: &Who| writer.as_ref().map_or(Ok(()), |w| w.may(&world, by));
             let mut all = world.written()?;
             if flag(given, "headline") == Some(true)
                 && let Some(old) = all.headline.take()
@@ -294,7 +328,7 @@ impl Hub {
                 may(&old.by)?;
                 found = true;
             }
-            if let Some(old) = all.lines.remove(&thread) {
+            if let Some(old) = all.lines.remove(thread) {
                 may(&old.by)?;
                 found = true;
             }

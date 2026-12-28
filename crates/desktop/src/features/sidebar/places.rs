@@ -1,5 +1,5 @@
 use gpui::prelude::*;
-use gpui::{Context, Div, FontWeight, Stateful, div, px};
+use gpui::{Context, Div, Stateful, div, px};
 use shed_ui_core::menu::MAIN;
 use shed_ui_core::page::Stop;
 use shed_ui_kit::{Icon, Relief, Side, Theme, icon, icon_button, item, menu, popover, rule};
@@ -8,7 +8,7 @@ use super::Sidebar;
 use crate::base::here::{News, View};
 use crate::base::keys::keyed;
 use crate::base::part::Asks;
-use crate::base::stops::{covers, glyph_icon, of_machines};
+use crate::base::stops::{OVERVIEW, glyph_icon, inside, of_machines};
 
 const MACHINES: &str = "machines";
 const MORE: &str = "more-places";
@@ -23,7 +23,7 @@ impl Sidebar {
     }
 
     fn place_row(&self, stop: &'static Stop, cx: &Context<Self>) -> Stateful<Div> {
-        let on = self.here.read(cx).page_place().is_some_and(|p| covers(stop, p));
+        let on = self.here.read(cx).page_place().is_some_and(|p| stop.covers(p));
         item(stop.place, glyph_icon(stop.glyph), stop.name, on, cx)
     }
 
@@ -95,37 +95,6 @@ impl Sidebar {
             .child(close)
     }
 
-    pub(super) fn label(&self, cx: &Context<Self>) -> Div {
-        let t = Theme::of(cx);
-        let filtering = self.here.read(cx).filter.is_some();
-        let filter = icon_button("filter", Icon::Filter, "Filter by project", cx)
-            .size(px(24.))
-            .when(filtering, move |s| s.bg(t.active))
-            .on_click(cx.listener(|this, _, _, cx| this.toggle_menu("filter", cx)));
-        div()
-            .flex()
-            .flex_none()
-            .items_center()
-            .mt(px(12.))
-            .mb(px(2.))
-            .pl(px(16.))
-            .pr(px(10.))
-            .child(
-                div()
-                    .flex_1()
-                    .text_size(px(12.))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(t.muted)
-                    .child("Threads"),
-            )
-            .child(
-                div()
-                    .relative()
-                    .child(filter)
-                    .when(self.menu("filter", cx), |s| s.child(self.filter_menu(cx))),
-            )
-    }
-
     fn more_menu(&self, cx: &Context<Self>) -> Div {
         let stops = MAIN.iter().map(|stop| {
             self.nav_row(stop, cx).on_click(cx.listener(|this, _, _, cx| {
@@ -150,18 +119,18 @@ impl Sidebar {
     pub(super) fn foot(&self, cx: &Context<Self>) -> Div {
         let here = self.here.read(cx);
         let draft = matches!(here.view(), View::Draft(_));
-        let inside = here
-            .page_place()
-            .is_some_and(|place| MAIN.iter().any(|stop| covers(stop, place)));
+        let place = here.page_place();
+        let main = place.is_some_and(|place| MAIN.iter().any(|stop| stop.covers(place)));
+        let settings = place.is_some_and(inside);
         let open = self.menu(MORE, cx);
         let new = item("new-thread", Some(Icon::Plus), "New thread", draft, cx)
             .child(Self::aside(keyed(self.here.read(cx), "new"), cx))
             .on_click(cx.listener(|this, _, _, cx| this.new_thread(cx)));
-        let more = item(MORE, Some(Icon::More), "More", inside || open, cx)
+        let more = item(MORE, Some(Icon::More), "More", main || open, cx)
             .on_click(cx.listener(|this, _, _, cx| this.toggle_menu(MORE, cx)));
-        let settings = item("settings", Some(Icon::Sliders), "Settings", false, cx)
+        let settings = item("settings", Some(Icon::Sliders), "Settings", settings, cx)
             .child(Self::aside(keyed(self.here.read(cx), "settings"), cx))
-            .on_click(cx.listener(|this, _, _, cx| this.go("app/general", cx)));
+            .on_click(cx.listener(|this, _, _, cx| this.go(OVERVIEW, cx)));
         let menu = open.then(|| popover("more-menu", Side::AboveLeft, self.more_menu(cx), self.closer(MORE), cx));
         div()
             .flex()

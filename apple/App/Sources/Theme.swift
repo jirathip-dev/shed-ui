@@ -32,7 +32,7 @@ struct Badge: View {
     @Environment(\.colorScheme) private var scheme
 
     var body: some View {
-        let hue = Double(ShedFFI.tint(name: name, count: 360)) / 360
+        let hue = Double(ShedFFI.tint(name: name, count: repositoryTints())) / Double(repositoryTints())
         let dark = scheme == .dark
         let none = name.isEmpty || name == "No project"
         Group {

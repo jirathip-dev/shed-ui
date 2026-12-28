@@ -10,6 +10,7 @@ use shed_ui_core::{Access, Body, Project, Reply, Status, Thread, fmt};
 
 use super::launch::{Begun, By};
 use crate::bridge::THREAD;
+use crate::control::Ledger;
 use crate::db::{Held, Record};
 use crate::hub::{Hub, Live, SOURCE, Seat, World};
 use crate::repos::{beside, of_project};
@@ -371,17 +372,25 @@ impl Hub {
         carry: Option<String>,
     ) -> Result<(), Error> {
         let mut whole = self.brief(prompt)?;
-        for carry in [self.views_said(id), carry].into_iter().flatten() {
-            whole.text = format!("{carry}\n\n{}", whole.text);
-        }
+        let controls = self.world().is_control(id);
+        let session = controls.then(|| self.shed().get(name)).transpose()?;
+        let session = session.and_then(|info| Some(info.session?.id));
+        let views = self.views_said(id);
         {
             let mut world = self.world();
+            let brief = session.and_then(|session| world.control_brief(id, &session));
+            let (mark, part) = brief.unzip();
+            for carry in [views, part, carry].into_iter().flatten() {
+                whole.text = format!("{carry}\n\n{}", whole.text);
+            }
             world.fold(id)?.sent = Some(whole.text.clone());
-            world.keep(id, |r| {
+            let hands = |ledger: &mut Ledger| ledger.hands_over(id, &whole.text, prompt, mark);
+            let change = |r: &mut Record| {
                 if let Some(out) = r.out.as_mut().filter(|o| o.item == begun.item) {
                     out.text = Some(whole.text.clone());
                 }
-            })?;
+            };
+            world.keep_with(id, change, hands)?;
         }
         self.hand_over(name, &whole, || self.may_begin(id, begun.turn))?;
         self.arrived(id, begun.item)?;

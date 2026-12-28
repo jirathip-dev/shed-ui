@@ -37,6 +37,7 @@ struct Age: View {
 
 struct StatusLabel: View {
     let thread: Thread
+    var short = false
 
     var body: some View {
         let standing = threadStand(thread: thread)
@@ -45,7 +46,7 @@ struct StatusLabel: View {
         case .approval, .failed, .idle: Label(standing.word, systemImage: standing.stand.symbol).foregroundStyle(standing.stand.color)
         case .starting, .working:
             ViewThatFits(in: .horizontal) {
-                busy(standing, word: standing.word)
+                if !short { busy(standing, word: standing.word) }
                 busy(standing, word: "")
             }
             .foregroundStyle(standing.stand.color)
@@ -77,10 +78,16 @@ struct StatusLabel: View {
 }
 
 private struct Tight: LabelStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        HStack(spacing: 5) {
-            configuration.icon
-            configuration.title
+    var short = false
+
+    @ViewBuilder func makeBody(configuration: Configuration) -> some View {
+        if short {
+            configuration.icon.accessibilityLabel { _ in configuration.title }
+        } else {
+            HStack(spacing: 5) {
+                configuration.icon
+                configuration.title
+            }
         }
     }
 }
@@ -140,23 +147,30 @@ struct PullMark: View {
 
 struct ThreadRow: View {
     let thread: Thread
-    let project: String
+    let repos: [String]
+    var group: String?
+
+    private var place: String { repos.first ?? "" }
+
+    private var words: String {
+        let more = repos.count - 1
+        let also = more > 1 ? "\(place) +\(more)" : more == 1 ? "\(place), also \(repos[1])" : place
+        return [group, also].compactMap(\.self).joined(separator: " · ")
+    }
 
     var body: some View {
         HStack(spacing: 10) {
-            Badge(name: project, size: 28)
+            Badge(name: place, size: 28)
             VStack(alignment: .leading, spacing: 3) {
-                HStack(spacing: 6) {
-                    Text(thread.title).font(.subheadline.weight(.medium)).foregroundStyle(Tone.fg).lineLimit(1)
-                    if thread.pinned { Image(systemName: "pin.fill").imageScale(.small).foregroundStyle(Tone.faint).accessibilityLabel("Pinned") }
-                    Spacer(minLength: 6)
-                    StatusLabel(thread: thread).labelStyle(Tight()).font(.caption.weight(.medium)).layoutPriority(1)
+                ViewThatFits(in: .horizontal) {
+                    head(short: false).lineLimit(1)
+                    head(short: true)
                 }
                 ViewThatFits(in: .horizontal) {
                     line(branch: true)
                     line(branch: false)
                     VStack(alignment: .leading, spacing: 3) {
-                        Text(project)
+                        Text(words)
                         marks
                     }
                 }
@@ -170,9 +184,19 @@ struct ThreadRow: View {
         .accessibilityElement(children: .combine)
     }
 
+    private func head(short: Bool) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
+            Text(thread.title).font(.subheadline.weight(.medium)).foregroundStyle(Tone.fg)
+            if thread.control { Image(systemName: "binoculars.fill").imageScale(.small).foregroundStyle(Tone.info).accessibilityLabel(controlName()) }
+            if thread.pinned { Image(systemName: "pin.fill").imageScale(.small).foregroundStyle(Tone.faint).accessibilityLabel("Pinned") }
+            Spacer(minLength: 6)
+            StatusLabel(thread: thread, short: short).labelStyle(Tight(short: short)).font(.caption.weight(.medium)).fixedSize()
+        }
+    }
+
     private func line(branch: Bool) -> some View {
         HStack(spacing: 6) {
-            Text([project, branch ? thread.branch : nil].compactMap(\.self).joined(separator: " · ")).lineLimit(1).fixedSize()
+            Text([words, branch ? thread.branch : nil].compactMap(\.self).joined(separator: " · ")).lineLimit(1).fixedSize()
             Spacer(minLength: 6)
             marks
         }
@@ -188,7 +212,7 @@ struct ThreadRow: View {
 
 struct ThreadDetails: View {
     let thread: Thread
-    let project: String
+    let repos: [String]
     let machine: String
 
     var body: some View {
@@ -196,7 +220,8 @@ struct ThreadDetails: View {
         let hands = threadCrew(thread: thread)
         VStack(alignment: .leading, spacing: 13) {
             Text(thread.title).font(.headline)
-            line("desktopcomputer", "\(project) on \(thread.moved?.name ?? machine)", [thread.branch, thread.worktree ? "own copy" : nil])
+            line("desktopcomputer", "\(repos.first ?? "") on \(thread.moved?.name ?? machine)",
+                [repos.count > 1 ? "also \(repos.dropFirst().joined(separator: ", "))" : nil, thread.branch, thread.worktree ? "own copy" : nil])
             line(standing.stand.symbol, threadGoes(thread: thread, now: now()), [thread.error], color: standing.stand.color)
             line(
                 "arrow.left.arrow.right", hands.count > 1 ? "\(hands.count) agents worked here" : "One agent worked here", [threadHands(thread: thread)]

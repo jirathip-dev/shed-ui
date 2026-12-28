@@ -155,7 +155,9 @@ impl Hub {
         let first = able.first().map(|(id, _)| id.clone());
         let agent = agent.filter(ready).or_else(|| Some(usual.agent.clone()).filter(ready));
         let Some(agent) = agent.or(first) else {
-            return fail("Install Claude or Codex first, under Settings, Agents. Others cannot be kept to reading");
+            return fail(
+                "Install Claude or Codex first, under Settings, Agents and accounts. Others cannot be kept to reading",
+            );
         };
         let same = agent == usual.agent;
         let name = able.into_iter().find(|(id, _)| *id == agent).map(|(_, name)| name);

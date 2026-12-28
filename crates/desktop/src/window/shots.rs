@@ -1,8 +1,8 @@
 use std::time::Duration;
 
 use gpui::{
-    Context, KeyUpEvent, Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    PlatformInput, ScrollDelta, ScrollEvent, Window, point, px, size,
+    Context, KeyUpEvent, Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels,
+    PlatformInput, Point, ScrollDelta, ScrollEvent, Window, point, px, size,
 };
 use shed_ui_kit::{Appearance, Theme};
 
@@ -10,6 +10,7 @@ use super::workspace::Workspace;
 use crate::base::apart::Apart;
 use crate::base::here::{News, View};
 use crate::base::part::Asks;
+use crate::base::spots::Spots;
 
 const TOUR: &str = "size 1280 820
 wait 2500
@@ -36,8 +37,10 @@ key cmd-i
 thread Album page
 wait 800
 type Use the same loading order as
-press 120 268
-pull 150 300
+press Import old recipes
+pull Tidy up
+pull Autumn launch
+save {}/list-drag-light.png
 pull 700 700
 save {}/drag-light.png
 look dark
@@ -82,6 +85,87 @@ wait 800
 save {}/thread-light.png
 menu agent
 save {}/thread-agent-light.png
+key escape
+save {}/list-state-light.png
+look dark
+save {}/list-state-dark.png
+menu order
+save {}/list-order-dark.png
+click 60 237
+wait 400
+save {}/list-project-dark.png
+look light
+save {}/list-project-light.png
+menu order
+click 60 265
+wait 400
+save {}/list-newest-light.png
+menu order
+click 60 209
+wait 400
+menu group-Autumn launch
+save {}/list-group-menu-light.png
+key escape
+thread Faster first load
+wait 800
+key cmd-shift-l
+key space
+key down
+key space
+save {}/list-chosen-light.png
+key cmd-alt-g
+save {}/list-place-light.png
+key enter
+wait 1200
+save {}/list-naming-light.png
+type Speed
+key enter
+wait 800
+save {}/list-named-light.png
+look dark
+save {}/list-named-dark.png
+key cmd-shift-l
+key escape
+thread Control
+wait 800
+save {}/control-dark.png
+look light
+save {}/control-light.png
+row Control
+save {}/control-menu-light.png
+key escape
+key cmd-alt-g
+type end control
+save {}/control-keys-light.png
+key enter
+wait 400
+save {}/control-end-light.png
+key enter
+wait 1000
+save {}/control-none-light.png
+row Control
+save {}/control-choose-light.png
+key escape
+key cmd-alt-g
+type make it
+key enter
+wait 1000
+save {}/control-chosen-light.png
+thread Shorter build
+wait 800
+key cmd-alt-g
+type make it
+key enter
+wait 400
+save {}/control-over-light.png
+key enter
+wait 1000
+save {}/control-taken-light.png
+look dark
+save {}/control-taken-dark.png
+go control
+wait 800
+save {}/control-page-dark.png
 quit";
 
 fn whole(script: &str) -> String {
@@ -99,8 +183,23 @@ fn number(word: Option<&str>) -> f32 {
     word.and_then(|w| w.parse().ok()).unwrap_or_default()
 }
 
-fn mouse(verb: &str, mut words: std::str::SplitWhitespace<'_>, window: &mut Window, cx: &mut gpui::App) {
-    let position = point(px(number(words.next())), px(number(words.next())));
+fn spot(rest: &str, cx: &gpui::App) -> Option<Point<Pixels>> {
+    let mut words = rest.split_whitespace().map(|word| word.parse().ok());
+    match (words.next().flatten(), words.next().flatten()) {
+        (Some(x), Some(y)) => Some(point(px(x), px(y))),
+        _ => cx.try_global::<Spots>()?.places.get(rest).copied(),
+    }
+}
+
+fn mouse(verb: &str, rest: &str, window: &mut Window, cx: &mut gpui::App) {
+    let Some(position) = spot(rest, cx) else {
+        if let Some(this) = window.root::<Workspace>().flatten() {
+            let text = format!("The tour finds no row “{rest}”");
+            this.update(cx, |this, cx| this.notice(text, true, cx));
+        }
+        return;
+    };
+    let mut words = rest.split_whitespace().skip(2);
     let button = MouseButton::Left;
     let click_count = words.next().and_then(|w| w.parse().ok()).unwrap_or(1);
     let modifiers = Modifiers {
@@ -160,6 +259,11 @@ fn place(this: &Workspace, verb: &str, rest: &str, cx: &mut Context<Workspace>) 
         "go" => this.go(rest, cx),
         "home" => this.show(View::Home, cx),
         "menu" => this.toggle_menu(rest, cx),
+        "row" => {
+            if let Some(id) = named(this, cx) {
+                this.toggle_menu(format!("row-{id}"), cx);
+            }
+        }
         "sidebar" => this.here.update(cx, |here, cx| {
             here.prefs.sidebar = number(Some(rest));
             cx.notify();
@@ -199,8 +303,12 @@ fn play(step: &'static str, window: &mut Window, cx: &mut gpui::App) {
                 window.dispatch_event(PlatformInput::KeyUp(KeyUpEvent { keystroke }), cx);
             }
         }
+        "reveal" => {
+            let name = rest.strip_prefix("group-").unwrap_or(rest);
+            cx.default_global::<Spots>().wanted = Some(name.to_owned());
+        }
         "type" => write(rest, window, cx),
-        "click" | "shift" | "move" | "press" | "pull" | "let" => mouse(verb, words, window, cx),
+        "click" | "shift" | "move" | "press" | "pull" | "let" => mouse(verb, rest, window, cx),
         "scroll" => {
             let position = point(px(number(words.next())), px(number(words.next())));
             let delta = ScrollDelta::Pixels(point(px(0.), px(number(words.next()))));
@@ -211,7 +319,7 @@ fn play(step: &'static str, window: &mut Window, cx: &mut gpui::App) {
             };
             window.dispatch_event(PlatformInput::Scroll(event), cx);
         }
-        "go" | "home" | "menu" | "thread" | "sidebar" => {
+        "go" | "home" | "menu" | "row" | "thread" | "sidebar" => {
             if let Some(this) = window.root::<Workspace>().flatten() {
                 this.update(cx, |this, cx| place(this, verb, rest, cx));
             }
@@ -253,8 +361,11 @@ pub fn run(window: &Window, cx: &Context<Workspace>) {
         .spawn(cx, async move |cx| {
             let steps = script.leak().lines().map(str::trim).filter(|s| !s.is_empty());
             let steps = steps.flat_map(|s| {
+                let (verb, rest) = s.split_once(' ').unwrap_or((s, ""));
+                let names = matches!(verb, "press" | "pull" | "let" | "click" | "row" | "menu");
+                let first = names.then(|| -> &'static str { format!("reveal {rest}").leak() });
                 let drawn: &[&'static str] = if [
-                    "save ", "click ", "shift ", "move ", "scroll ", "press ", "pull ", "let ",
+                    "save ", "click ", "shift ", "move ", "scroll ", "press ", "pull ", "let ", "row ", "menu ",
                 ]
                 .iter()
                 .any(|v| s.starts_with(v))
@@ -263,7 +374,7 @@ pub fn run(window: &Window, cx: &Context<Workspace>) {
                 } else {
                     &[]
                 };
-                drawn.iter().copied().chain([s])
+                first.into_iter().chain(drawn.iter().copied()).chain([s])
             });
             for step in steps {
                 let pause = step.strip_prefix("wait ").and_then(|ms| ms.parse().ok()).unwrap_or(120);

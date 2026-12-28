@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use shed_ui_core::{Action, Block, Glyph, Input, Outcome, Page, Row, Tone};
 
-use super::{Args, Doors, done, empty, go, joined, line, section, sure, switch, unknown};
+use super::{Args, Doors, details, done, empty, go, joined, line, long, section, sure, switch, unknown};
 use crate::device::{Device, Looks, Make, Opened, RIGHTS, Stock, TOOLS, Turn, dials, place};
 use crate::hub::Hub;
 use crate::{Error, fail};
@@ -52,16 +52,10 @@ fn tools(host: &str, stock: &Stock) -> Vec<Block> {
             .about("They need Node.js 22.12 or newer")
             .tag("Missing", Tone::Warn)
     } else if stock.tools == TOOLS {
-        let named = "serve-sim {}, agent-device {}";
-        let known = TOOLS
-            .split(' ')
-            .fold(named.to_owned(), |all, v| all.replacen("{}", v, 1));
-        helpers.about(known).tag("Ready", Tone::Good)
+        helpers.tag("Ready", Tone::Good)
     } else {
         let name = if stock.tools.is_empty() { "Get them" } else { "Update" };
-        helpers
-            .about("serve-sim and agent-device from npm, about 50 MB")
-            .act(get(name).tone(Tone::Good))
+        helpers.about("About 50 MB").act(get(name).tone(Tone::Good))
     };
     let has = |there: bool, name: &str, about: &str| {
         let row = Row::new(Glyph::Phone, name);
@@ -188,6 +182,9 @@ impl Hub {
                     .to("tools")
                     .into(),
             );
+            let named = TOOLS.split(' ').zip(["serve-sim", "agent-device"]);
+            let named: Vec<String> = named.map(|(version, name)| format!("{name} {version}")).collect();
+            blocks.extend(details(vec![long("Helpers, from npm", named.join(", "))]));
         }
         Page {
             title: "Simulators and phones".into(),

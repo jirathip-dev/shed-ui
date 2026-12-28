@@ -1,9 +1,8 @@
 use serde_json::json;
 
 use super::Tool;
-use crate::home::{takes, takes_back};
-use crate::hub::Hub;
-use crate::{Error, now};
+use crate::home::{By, takes, takes_back};
+use crate::now;
 
 pub const TOOLS: &[Tool] = &[
     Tool {
@@ -25,27 +24,13 @@ pub const TOOLS: &[Tool] = &[
                 it again when things change, and take back what is no longer true.",
         takes,
         needs: &[],
-        run: |hub, own, given| {
-            let writer = hub.writer_of(own)?;
-            hub.write_home(&writer, given, |thread| meant(hub, own, thread))
-        },
+        run: |hub, own, given| hub.write_home(By::Thread(own), given),
     },
     Tool {
         name: "home_take_back",
         about: "Take back what was written on Home before it ends by itself.",
         takes: takes_back,
         needs: &[],
-        run: |hub, own, given| {
-            let writer = hub.writer_of(own)?;
-            hub.unwrite_home(Some(&writer), given, |thread| meant(hub, own, thread))
-                .map(|()| "Gone".into())
-        },
+        run: |hub, own, given| hub.unwrite_home(Some(By::Thread(own)), given).map(|()| "Gone".into()),
     },
 ];
-
-fn meant(hub: &Hub, own: &str, thread: &str) -> Result<String, Error> {
-    if thread.is_empty() || thread == own {
-        return Ok(own.to_owned());
-    }
-    hub.reach(own, thread).map(|t| t.id)
-}

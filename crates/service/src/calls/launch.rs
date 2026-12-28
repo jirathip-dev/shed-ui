@@ -2,6 +2,7 @@ use std::sync::{Arc, PoisonError};
 
 use shed_ui_core::{Body, Event, Status};
 
+use crate::control::Ledger;
 use crate::db::{Held, Out, Record};
 use crate::early::Start;
 use crate::fold::Change;
@@ -94,7 +95,9 @@ impl World {
         });
         record.doubt.take_if(|o| o.prompt.is(prompt));
         awaken(&mut record, by);
-        if let Err(e) = self.store(id, record, std::slice::from_ref(&item)) {
+        record.quiet = prompt.news.is_some();
+        let begins = |ledger: &mut Ledger| ledger.begins(id, prompt);
+        if let Err(e) = self.store_with(id, record, std::slice::from_ref(&item), begins) {
             self.fold(id)?.take_off(item.id);
             return Err(e);
         }
@@ -136,10 +139,14 @@ impl World {
         }
         self.fold(id)?.take_out(item);
         let live = self.live(id)?;
+        let before = live.record.thread.clone();
         live.unsaved.retain(|i| i.id != item);
         live.gone.push(item);
         live.record = record;
         let next = live.settled(id, &mut |e| emit(e));
+        self.follow(id, &[], (&before, false), now(), &mut |e| emit(e));
+        self.look_above(&before, now(), &mut |e| emit(e));
+        let live = self.live(id)?;
         emit(live.waits(id));
         emit(Event::Thread {
             thread: Box::new(live.record.thread.clone()),
@@ -275,15 +282,16 @@ impl Hub {
         Ok(())
     }
 
-    /// Start a turn with the prompt that waits at `at`, when it is `which`. Returns whether it did: not while one runs.
-    pub fn send_waiting(self: &Arc<Self>, id: &str, at: usize, which: Option<&Held>) -> Result<bool, Error> {
+    /// Start a turn with a prompt that waits, the first one when none is named. Returns whether it did: not while one runs.
+    pub fn send_waiting(self: &Arc<Self>, id: &str, which: Option<&Held>) -> Result<bool, Error> {
         let mut world = self.world();
         if world.thread(id)?.status.busy() {
             return Ok(false);
         }
-        let prompt = world.live(id)?.record.held.get(at).cloned();
-        let prompt = prompt.filter(|p| which.is_none_or(|w| w.is(p)));
-        let prompt = prompt.ok_or_else(|| Error(GONE.into()))?;
+        let record = &world.live(id)?.record;
+        let at = which.map_or(Some(0), |prompt| record.place(prompt));
+        let found = at.and_then(|at| Some((at, record.held.get(at)?.clone())));
+        let (at, prompt) = found.ok_or_else(|| Error(GONE.into()))?;
         let begun = world.begin(id, &prompt, (By::Person, Some(at)), &|e| self.emit(e))?;
         drop(world);
         self.set_off(id, begun, prompt, |_| Ok(()));
@@ -353,7 +361,12 @@ impl Hub {
     }
 
     pub(super) fn arrived(&self, id: &str, item: u64) -> Result<(), Error> {
-        self.world().note(id, |r| {
+        let mut world = self.world();
+        let out = world.live(id)?.record.out.as_ref().filter(|o| o.item == item);
+        if let Some(text) = out.and_then(|o| o.text.clone()) {
+            world.takes_off(id, &text);
+        }
+        world.note(id, |r| {
             r.out
                 .iter_mut()
                 .filter(|o| o.item == item)

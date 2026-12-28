@@ -6,7 +6,8 @@ use shed_ui_core::{
 };
 
 use super::{
-    Args, Doors, done, empty, extents, go, line, pick, publish, scripts, section, sure, switch, text, unknown,
+    Args, Doors, details, done, empty, extents, fact, go, line, long, pick, publish, scripts, section, sure, switch,
+    text, unknown,
 };
 use crate::hub::Hub;
 use crate::repos::{Found, Kind, of_project, workspace};
@@ -58,9 +59,7 @@ fn repositories(project: &Project) -> Vec<Block> {
     let row = |f: Found| {
         let path = f.path.display().to_string();
         let name = f.name.clone().unwrap_or_else(|| project.name.clone());
-        let row = Row::new(Glyph::Folder, &name)
-            .about(&path)
-            .side(git::branch(&f.path).unwrap_or_default());
+        let row = Row::new(Glyph::Folder, &name).side(git::branch(&f.path).unwrap_or_default());
         let listed = project.folders.iter().find(|p| **p == path);
         match (f.kind, listed) {
             (Kind::Own, _) => row,
@@ -121,6 +120,7 @@ impl Hub {
 
     pub(super) fn projects_page(&self) -> Page {
         let world = self.world();
+        let twins = |p: &Project| world.projects.iter().filter(|o| o.name == p.name).count() > 1;
         let row = |p: &Project| {
             let count = world
                 .threads
@@ -128,7 +128,7 @@ impl Hub {
                 .filter(|l| l.record.thread.project.as_ref() == Some(&p.id))
                 .count();
             Row::new(Glyph::Folder, &p.name)
-                .about(&p.path)
+                .about(if twins(p) { &p.path } else { "" })
                 .side(if count == 1 {
                     "1 thread".to_owned()
                 } else {
@@ -160,6 +160,7 @@ impl Hub {
         blocks.push(earlier.into());
         Page {
             title: "Projects".into(),
+            about: "The folders your agents work in.".into(),
             actions: vec![
                 Action::new("Add a folder", "project.add").input(line("path", "Folder").hint("~/code/app")),
                 publish::new(),
@@ -177,18 +178,11 @@ impl Hub {
         let project = self.world().project(id)?.clone();
         let dir = Path::new(&project.path);
         let remote = git::remote(dir).map(|r| git::plain(&r));
-        let fact = |name: &str, value: &str| Block::from(Row::new(Glyph::None, name).side(value));
         let agent = project.defaults.as_ref().and_then(|d| d.agent.clone());
         let mut blocks = vec![
-            fact("Folder", &project.path),
-            fact("Remote", remote.as_deref().unwrap_or("none")),
-            fact("Branch", git::branch(dir).as_deref().unwrap_or("not a git repository")),
-        ];
-        blocks.extend(repositories(&project));
-        blocks.extend([
             section("New threads", "What they start with here"),
             fact("Agent", agent.as_deref().unwrap_or("the same as everywhere")),
-        ]);
+        ];
         if let Some(defaults) = &project.defaults {
             blocks.push(fact("Model", defaults.model.as_deref().unwrap_or("the agent's own")));
             let access = if defaults.access == Access::Full {
@@ -199,6 +193,7 @@ impl Hub {
             blocks.push(fact("Access", access));
             blocks.push(fact("Own worktree", if defaults.worktree { "Yes" } else { "No" }));
         }
+        blocks.extend(repositories(&project));
         blocks.push(section(
             "Prepare a worktree",
             "Runs in every new worktree before the agent starts",
@@ -214,6 +209,14 @@ impl Hub {
         blocks.extend(scripts::listed(&project));
         blocks.extend(scripts::shared(&project));
         blocks.extend(self.environment(id)?);
+        let mut more = vec![
+            long("Folder", &project.path),
+            long("Remote", remote.as_deref().unwrap_or("none")),
+            fact("Branch", git::branch(dir).as_deref().unwrap_or("not a git repository")),
+        ];
+        let others = of_project(&project).into_iter().filter(|f| f.kind != Kind::Own);
+        more.extend(others.map(|f| long(f.name.as_deref().unwrap_or_default(), f.path.display().to_string())));
+        blocks.extend(details(more));
         Ok(Page {
             title: project.name.clone(),
             back: Some("projects".into()),

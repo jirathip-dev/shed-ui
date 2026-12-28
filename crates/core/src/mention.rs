@@ -93,6 +93,20 @@ pub fn said(text: &str) -> Vec<Said> {
     out
 }
 
+/// Where a prompt links to threads, and the name that each link says.
+#[must_use]
+pub fn thread_links(text: &str) -> Vec<(std::ops::Range<usize>, String)> {
+    let mut out = Vec::new();
+    let mut from = 0;
+    while let Some((range, link)) = text.get(from..).and_then(first_link) {
+        if link.link.is_some_and(|to| to.starts_with(THREAD_LINK)) {
+            out.push((from + range.start..from + range.end, link.text));
+        }
+        from += range.end;
+    }
+    out
+}
+
 /// A name for a pasted text that is not among those attached already.
 #[must_use]
 pub fn pasted_name(taken: &[String]) -> String {
@@ -135,6 +149,22 @@ mod tests {
         assert_eq!(text, format!("{} {}", all[0].link(), all[2].link()));
         assert_eq!(threads_in(&text), ["a1", "c3"]);
         assert_eq!(links_to(&all[1..2], Some("b2")), "");
+    }
+
+    #[test]
+    fn only_the_links_to_threads_are_found_with_their_places() {
+        let one = link("Fix é", &format!("{THREAD_LINK}a1"));
+        let text = format!("é {one} [site](https://example.com) {one}");
+        let found = thread_links(&text);
+        assert!(
+            found
+                .iter()
+                .all(|(range, name)| text[range.clone()] == one && name == "Fix é")
+        );
+        assert_eq!(
+            found.iter().map(|(range, _)| range.start).collect::<Vec<_>>(),
+            [3, text.len() - one.len()]
+        );
     }
 
     #[test]

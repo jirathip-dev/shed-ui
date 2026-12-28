@@ -41,7 +41,7 @@ fn a_recording_is_written_down_by_the_chosen_service_and_forgotten() {
         assert!(said.contains(part), "{part} in {said}");
     }
     let shown = format!("{:?}", rig.page("speech"));
-    assert!(shown.contains("whisper-1 at ") && !shown.contains("s3cret"));
+    assert!(shown.contains("whisper-1") && shown.contains("127.0.0.1") && !shown.contains("s3cret"));
     rig.act("speech.forget", &[]).unwrap();
     assert!(rows(&rig.page("speech")).iter().any(|r| r.title == "No service"));
 }

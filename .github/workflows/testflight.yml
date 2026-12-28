@@ -18,15 +18,15 @@ jobs:
   testflight:
     if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/staging'
     environment: testflight
-    runs-on: macos-latest
+    runs-on: xcode-27
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Newest Xcode
+      - name: Newest released Xcode
         run: |
-          xcode=$(find /Applications -maxdepth 1 -name 'Xcode_*.app' | sort -V | tail -1)
+          xcode=$(find /Applications -maxdepth 1 -type d -name 'Xcode_*.app' | grep -viE 'beta|candidate' | sort -V | tail -1)
           echo "DEVELOPER_DIR=${xcode:-/Applications/Xcode.app}/Contents/Developer" >> "$GITHUB_ENV"
       - name: Tools
         run: |

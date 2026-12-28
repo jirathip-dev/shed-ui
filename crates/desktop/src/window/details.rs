@@ -2,7 +2,7 @@ use gpui::prelude::*;
 use gpui::{AnyElement, App, Context, FontWeight, Window, div, px};
 use shed_ui_core::place::{pull_place, within};
 use shed_ui_core::{Git, GitCall, Reply, Repo, Thread, fmt};
-use shed_ui_kit::{Icon, Kind, Theme, button, icon, icon_button, rule};
+use shed_ui_kit::{Icon, Kind, ROUND, Relief, Theme, button, icon, icon_button, rule};
 
 use super::workspace::Workspace;
 use crate::base::here::{News, Wish};
@@ -52,12 +52,10 @@ impl Workspace {
                 .flex_col()
                 .gap(px(4.))
                 .p(px(12.))
-                .rounded(px(14.))
-                .border_1()
-                .border_color(t.border)
-                .bg(t.popover)
+                .rounded(px(ROUND))
+                .raised(cx)
                 .text_size(px(12.5))
-                .shadow_md()
+                .shadow(t.drop(40.))
                 .occlude()
                 .child(row(Icon::Terminal, self.here.read(cx).snap.host.clone()))
                 .child(

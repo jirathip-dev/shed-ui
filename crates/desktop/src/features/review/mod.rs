@@ -43,6 +43,7 @@ pub(crate) const FEATURE: Feature = Feature {
         rank: 1,
         needs_thread: true,
         needs_git: true,
+        tab: true,
     }),
     ..Feature::new(open::<Review>)
 };

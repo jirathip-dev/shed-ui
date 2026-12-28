@@ -140,10 +140,8 @@ impl Hub {
 
     /// Every reference that is in use, with what uses it.
     pub fn references(&self) -> BTreeMap<String, BTreeSet<String>> {
-        let (sites, trackers) = (self.sites(), self.trackers());
         let mut used: Vec<(String, String)> = Vec::new();
-        used.extend(sites.into_iter().filter_map(|s| Some((s.token?, s.web))));
-        used.extend(trackers.into_iter().map(|t| (t.token, t.name)));
+        used.extend(self.sites().into_iter().filter_map(|s| Some((s.token?, s.web))));
         used.extend(self.scribe().map(|s| (s.key, "Speech".to_owned())));
         used.extend(self.pen().map(|p| (p.key, "Titles and commit messages".to_owned())));
         let world = self.world();
@@ -172,8 +170,11 @@ mod tests {
     #[test]
     fn a_reference_stands_alone_or_after_a_name() {
         assert_eq!(reference("op://Work/Forge/token"), Some(("", "op://Work/Forge/token")));
-        let jira = "me@example.com:op://Work/Jira/section/key";
-        assert_eq!(reference(jira), Some(("me@example.com:", "op://Work/Jira/section/key")));
+        let both = "me@example.com:op://Work/Forge/section/key";
+        assert_eq!(
+            reference(both),
+            Some(("me@example.com:", "op://Work/Forge/section/key"))
+        );
         for plain in [
             "s3cret",
             "op://",

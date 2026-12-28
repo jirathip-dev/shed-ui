@@ -140,6 +140,7 @@ impl Hub {
     /// Do what a page offered.
     pub fn act(self: &Arc<Self>, act: &str, args: Vec<Arg>) -> Result<Outcome, Error> {
         let args = Args(args);
+        crate::gone::refuse_act(act, &args)?;
         let (head, verb) = act.split_once('.').unwrap_or((act, ""));
         if head == "ask" {
             self.fill_ask(args.need("thread")?, args.need("ask")?, args.0.clone())?;

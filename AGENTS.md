@@ -44,7 +44,7 @@ cargo run -p shed-ui-service --example demo 7811
 SHED_UI_PORT=7811 SHED_UI_DATA=<the folder the demo prints> cargo run -p shed-ui-desktop
 ```
 
-The demo has its own project, a pretend agent and a pretend `gh`. It needs no account and prints an address and a pairing
+The demo has its own project, a pretend agent and a pretend `gh`. With `full` after the port it has threads in every state too. It needs no account and prints an address and a pairing
 code for the iPhone app. With `--features shots` and `SHED_UI_SHOTS=<file>` the macOS app plays a script and saves what the
 window draws: `crates/desktop/src/window/shots.rs` lists the steps.
 
@@ -65,6 +65,6 @@ For the iPhone app: `scripts/build-apple-ffi.sh`, then `cd apple/App && xcodegen
 - `docs/turn-rule.md` says when a turn is over and what waits for it. Check a change of `queue.rs`, `launch.rs`, `hub.rs`
   or `world.rs` in the service against its table.
 - A computer that is paired can run commands here. Check every new route, page and tool for who may call it: the token, the
-  level of a link or guest, and the access of the thread.
+  level of a link, and the access of the thread.
 - `apple/App/Sources` is compiled by no gate. Build it when you touch it, or change what `crates/ffi` exports.
 - The repository has a public copy: placeholders only, no names, hosts or keys.

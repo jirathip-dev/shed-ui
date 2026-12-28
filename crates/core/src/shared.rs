@@ -61,6 +61,8 @@ pub struct Shared {
     pub scripts: Vec<Script>,
     pub layout: Option<Layout>,
     pub files: Option<Extent>,
+    /// Commands that test or check the project, by their first words.
+    pub tests: Vec<String>,
     /// Why the file could not be read.
     pub wrong: Option<String>,
 }

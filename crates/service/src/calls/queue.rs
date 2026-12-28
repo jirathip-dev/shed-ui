@@ -1,13 +1,16 @@
+use std::cell::Cell;
 use std::io::ErrorKind;
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError};
 
 use shed_client::Calls as _;
+use shed_client::proto::ErrorCode;
 use shed_ui_core::{Body, Event, Item, Reply, Status};
 
-use super::launch::{GONE, JITTER};
+use super::launch::{By, GONE, JITTER};
 use crate::db::{Held, Joining};
 use crate::fold::Change;
 use crate::hub::{Hub, World};
+use crate::uploads::Unsent;
 use crate::{Error, fail, now};
 
 const PATIENCE: u64 = 120;
@@ -22,7 +25,7 @@ pub struct Silence {
     lasted: u64,
 }
 
-fn never_went(e: &shed_client::Error) -> bool {
+pub(super) fn never_went(e: &shed_client::Error) -> bool {
     match e {
         shed_client::Error::Io { source, .. } => {
             matches!(source.kind(), ErrorKind::NotFound | ErrorKind::ConnectionRefused)
@@ -32,22 +35,61 @@ fn never_went(e: &shed_client::Error) -> bool {
     }
 }
 
+struct Entering<'a> {
+    hub: &'a Arc<Hub>,
+    id: &'a str,
+    looks: Cell<bool>,
+    presses: u64,
+    turn: u64,
+    by: By,
+}
+
+impl Entering<'_> {
+    fn looks(&self, world: &mut World, looks: bool) {
+        if self.looks.replace(looks) == looks {
+            return;
+        }
+        if let Ok(live) = world.live(self.id) {
+            live.entering = live.entering.saturating_add_signed(if looks { 1 } else { -1 });
+        }
+    }
+}
+
+impl Drop for Entering<'_> {
+    fn drop(&mut self) {
+        self.looks(&mut self.hub.world(), false);
+        self.hub.release(self.id, false);
+    }
+}
+
+enum Joined {
+    Yes,
+    No,
+    Gone,
+}
+
 impl World {
     fn join(
         &mut self,
         id: &str,
         prompt: &Held,
         (sent, from): (&str, Option<usize>),
+        way: &Entering<'_>,
         emit: &dyn Fn(Event),
     ) -> Result<Option<u64>, Error> {
-        let mut record = self.live(id)?.record.clone();
+        self.fold(id)?;
+        let live = self.live(id)?;
+        let (mut record, awaits) = (live.record.clone(), live.awaits.is_some());
+        if live.stands > way.presses || (way.by == By::Itself && record.asked.is_some()) {
+            return Ok(None);
+        }
         let status = record.thread.status;
         let giving = record.joining.iter().any(|j| !j.handed);
         if !status.busy() || status == Status::Starting || record.end.is_some() || giving {
             return Ok(None);
         }
         if let Some(at) = from {
-            if record.held.get(at) != Some(prompt) {
+            if !record.held.get(at).is_some_and(|h| h.is(prompt)) {
                 return fail(GONE);
             }
             record.held.remove(at);
@@ -61,9 +103,15 @@ impl World {
             return fail("no item");
         };
         record.take(prompt);
+        if way.by == By::Person {
+            record.go_on_with(awaits);
+        }
         record.joining.push(Joining {
             item: item.id,
-            prompt: prompt.clone(),
+            prompt: Held {
+                rests: false,
+                ..prompt.clone()
+            },
             text: sent.to_owned(),
             from,
             ..Joining::default()
@@ -98,10 +146,7 @@ impl Hub {
         let mut world = self.world();
         let held = world.live(id)?.record.held.get(at).cloned();
         let Held { text, files, .. } = held.ok_or_else(|| Error(GONE.into()))?;
-        world.keep(id, |r| {
-            let taken = r.held.remove(at);
-            r.put_back(taken.once);
-        })?;
+        world.edit(id, &|e| self.emit(e), |r| drop(r.held.remove(at)))?;
         self.emit(world.live(id)?.waits(id));
         Ok(Reply::Prompt { text, files })
     }
@@ -109,19 +154,43 @@ impl Hub {
     pub(super) fn hurry(self: &Arc<Self>, id: &str, index: u32) -> Result<Reply, Error> {
         let at = usize::try_from(index).unwrap_or(usize::MAX);
         let held = self.world().live(id)?.record.held.get(at).cloned();
-        let mut prompt = held.ok_or_else(|| Error(GONE.into()))?;
-        if self.send_waiting(id, at, Some(&prompt))? || self.joins(id, &prompt, Some(at))? {
-            return Ok(Reply::Done);
+        let prompt = held.ok_or_else(|| Error(GONE.into()))?;
+        let way = loop {
+            if self.send_waiting(id, at, Some(&prompt))? {
+                return Ok(Reply::Done);
+            }
+            if let Some(way) = self.entering(id, By::Person)? {
+                break way;
+            }
+        };
+        let turn = way.turn;
+        match self.joins(&way, &prompt, Some(at), &|_| Ok(()))? {
+            Joined::Yes => return Ok(Reply::Done),
+            Joined::No => self.goes_first(&way, at, prompt)?,
+            Joined::Gone => {
+                self.found_gone(id, turn)?;
+                let held = self.world().live(id)?.record.held.iter().position(|h| h.is(&prompt));
+                self.goes_first(&way, held.unwrap_or(usize::MAX), prompt)?;
+            }
         }
-        let mut world = self.world();
-        if world.live(id)?.record.held.get(at) != Some(&prompt) {
+        Ok(Reply::Done)
+    }
+
+    fn goes_first(self: &Arc<Self>, way: &Entering<'_>, at: usize, mut prompt: Held) -> Result<(), Error> {
+        let (id, mut world) = (way.id, self.world());
+        if !world.live(id)?.record.held.get(at).is_some_and(|h| h.is(&prompt)) {
             return fail(GONE);
+        }
+        (prompt.by_hand, prompt.rests) = (false, false);
+        let live = world.live(id)?;
+        let awaits = live.awaits.is_some();
+        if live.stands > way.presses {
+            return world.waits_first(id, prompt, Some(at), &|e| self.emit(e));
         }
         world.keep(id, |r| {
             r.held.remove(at);
-            prompt.by_hand = false;
             r.held.insert(0, prompt.clone());
-            r.halted &= !prompt.alone;
+            r.go_on_with(awaits);
         })?;
         self.emit(world.live(id)?.waits(id));
         let live = world.live(id)?;
@@ -130,12 +199,12 @@ impl Hub {
         match self.send_waiting(id, 0, Some(&prompt)) {
             Ok(false) => {}
             Err(e) if e.0 != GONE => return Err(e),
-            Ok(true) | Err(_) => return Ok(Reply::Done),
+            Ok(true) | Err(_) => return Ok(()),
         }
         if !prompt.keeps_out() && !open {
             self.interrupt(id, turn)?;
         }
-        Ok(Reply::Done)
+        Ok(())
     }
 
     pub(super) fn resume(self: &Arc<Self>, id: &str) -> Result<Reply, Error> {
@@ -198,51 +267,135 @@ impl Hub {
         }
     }
 
-    fn joins(self: &Arc<Self>, id: &str, prompt: &Held, from: Option<usize>) -> Result<bool, Error> {
-        let Some(name) = self.running(id)?.filter(|_| !prompt.keeps_out()) else {
-            return Ok(false);
+    fn entering<'a>(self: &'a Arc<Self>, id: &'a str, by: By) -> Result<Option<Entering<'a>>, Error> {
+        let mut world = self.world();
+        let live = world.live(id)?;
+        let (record, presses, turn) = (&live.record, live.presses, live.turn);
+        if !record.thread.status.busy() || (by == By::Itself && record.asked.is_some()) {
+            return Ok(None);
+        }
+        let way = Entering {
+            hub: self,
+            id,
+            looks: Cell::new(false),
+            presses,
+            turn,
+            by,
         };
-        let session = self.shed().get(&name)?.session;
+        way.looks(&mut world, true);
+        Ok(Some(way))
+    }
+
+    fn after_a_stop(&self, way: &Entering<'_>) -> Result<(), Error> {
+        let mut world = self.world();
+        let live = world.live(way.id)?;
+        let stopping = (live.stands > way.presses).then(|| Arc::clone(&live.stopping));
+        drop(world);
+        drop(
+            stopping
+                .as_ref()
+                .map(|s| s.lock().unwrap_or_else(PoisonError::into_inner)),
+        );
+        Ok(())
+    }
+
+    fn joins(
+        self: &Arc<Self>,
+        way: &Entering<'_>,
+        prompt: &Held,
+        from: Option<usize>,
+        may: &dyn Fn(&World) -> Result<(), Error>,
+    ) -> Result<Joined, Error> {
+        let id = way.id;
+        let Some(name) = self.running(id)? else {
+            return Ok(Joined::Gone);
+        };
+        if prompt.keeps_out() {
+            return Ok(Joined::No);
+        }
+        let session = match self.shed().get(&name) {
+            Err(e) if e.is(ErrorCode::NoSuchTerminal) => return Ok(Joined::Gone),
+            known => known?.session,
+        };
         if session.is_none_or(|s| s.capabilities.steer != Some(true)) {
-            return Ok(false);
+            return Ok(Joined::No);
         }
         let whole = self.brief(prompt)?;
         let emit = |e| self.emit(e);
-        let Some(item) = self.world().join(id, prompt, (&whole.text, from), &emit)? else {
-            return Ok(false);
+        self.after_a_stop(way)?;
+        let mut world = self.world();
+        may(&world)?;
+        let Some(item) = world.join(id, prompt, (&whole.text, from), way, &emit)? else {
+            return Ok(Joined::No);
         };
-        let refused = |e: Error| {
-            let Some(next) = self.world().retract(id, item, &emit)? else {
-                return Ok(true);
+        way.looks(&mut world, false);
+        drop(world);
+        let taken_back = |else_: Result<Joined, Error>| {
+            let mut world = self.world();
+            let Some(next) = world.retract(id, item, &emit)? else {
+                return Ok(Joined::Yes);
             };
+            way.looks(&mut world, true);
+            drop(world);
             self.go_further(id, next);
-            Err(e)
+            else_
         };
         let files = match self.attach(&name, &whole) {
             Ok(files) => files,
-            Err(e) => return refused(e),
+            Err(Unsent::Gone) => return taken_back(Ok(Joined::Gone)),
+            Err(e) => return taken_back(Err(e.into())),
         };
         let open = self.world().live(id)?.record.joining.iter().any(|j| j.item == item);
         if !open {
-            return Ok(true);
+            return Ok(Joined::Yes);
         }
         match self.steer(&name, &whole, files, item) {
             Ok(()) => self.arrived(id, item)?,
-            Err(e) if never_went(&e) => return refused(e.into()),
+            Err(e) if e.is(ErrorCode::NoSuchTerminal) => return taken_back(Ok(Joined::Gone)),
+            Err(e) if never_went(&e) => return taken_back(Err(e.into())),
             Err(_) => {}
         }
-        Ok(true)
+        Ok(Joined::Yes)
     }
 
     /// Send a prompt; with `now` into the running turn when its agent takes one.
     pub fn send_call(self: &Arc<Self>, id: &str, prompt: Held, now: bool) -> Result<Reply, Error> {
+        self.send_as(id, prompt, now, By::Person, &|_| Ok(()))
+    }
+
+    /// The same for a prompt that comes by itself, when `may` still allows it at the moment the thread takes it.
+    pub fn send_when(
+        self: &Arc<Self>,
+        id: &str,
+        prompt: Held,
+        now: bool,
+        may: &dyn Fn(&World) -> Result<(), Error>,
+    ) -> Result<Reply, Error> {
+        self.send_as(id, prompt, now, By::Itself, may)
+    }
+
+    fn send_as(
+        self: &Arc<Self>,
+        id: &str,
+        prompt: Held,
+        now: bool,
+        by: By,
+        may: &dyn Fn(&World) -> Result<(), Error>,
+    ) -> Result<Reply, Error> {
         if prompt.text.trim().is_empty() && prompt.files.is_empty() {
             return fail("Write a message first");
         }
-        if now && self.world().thread(id)?.status.busy() && self.joins(id, &prompt, None)? {
-            return Ok(Reply::Done);
+        let way = if now { self.entering(id, by)? } else { None };
+        let Some(way) = way else {
+            return self.take_up(id, prompt, (by, None), |w| may(w)).map(|()| Reply::Done);
+        };
+        match self.joins(&way, &prompt, None, may)? {
+            Joined::Yes => return Ok(Reply::Done),
+            Joined::No => {}
+            Joined::Gone => drop(self.found_gone(id, way.turn)?),
         }
-        self.accept(id, prompt).map(|()| Reply::Done)
+        let way = (by, Some(way.presses));
+        self.take_up(id, prompt, way, |w| may(w)).map(|()| Reply::Done)
     }
 }
 

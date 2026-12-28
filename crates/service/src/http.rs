@@ -12,7 +12,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Extension, Json, Router};
 use futures_util::{Stream, stream};
-use shed_ui_core::call::{Failure, PairRequest, Paired};
+use shed_ui_core::call::{APP, Failure, PairRequest, Paired};
 use shed_ui_core::{Command, Event, Reply, Snapshot};
 use tokio::sync::broadcast::error::RecvError;
 
@@ -24,6 +24,14 @@ use crate::uploads::LIMIT;
 
 #[derive(Clone)]
 struct Who(String);
+
+fn app(device: &str, headers: &HeaderMap) -> Option<String> {
+    let name = headers
+        .get(APP)
+        .and_then(|v| v.to_str().ok())
+        .filter(|n| n.len() <= 64)?;
+    Some(format!("{device} {name}"))
+}
 
 pub fn refuse(status: StatusCode, why: impl Into<String>) -> Response {
     (status, Json(Failure { error: why.into() })).into_response()
@@ -47,7 +55,6 @@ pub fn router(hub: Arc<Hub>) -> Router {
         .route("/api/v1/pair", post(pair))
         .route("/mcp/{thread}", post(crate::own::serve))
         .merge(outside())
-        .merge(crate::guests::router())
         .route(
             "/relay/{thread}/{server}",
             post(crate::relay::serve).layer(DefaultBodyLimit::max(LIMIT)),
@@ -109,7 +116,10 @@ async fn call(
 ) -> Response {
     let area = command.area();
     let own = Arc::clone(&hub);
+    let by = app(&device, &headers).filter(|_| matches!(command, Command::Terminal(_)));
+    let device = by.unwrap_or(device);
     let once = headers.get("x-once").and_then(|v| v.to_str().ok()).map(str::to_owned);
+    let named = once.is_some();
     let done = tokio::task::spawn_blocking(move || match once {
         Some(once) => own.call_once(command, &device, &once),
         None => own.call(command, &device),
@@ -119,7 +129,12 @@ async fn call(
         Ok(reply) => Json(reply).into_response(),
         Err(e) => {
             hub.health.journal.write(Level::Bad, &format!("{area}: {}", e.0));
-            refuse(StatusCode::UNPROCESSABLE_ENTITY, e.0)
+            let status = if named && e.is_own() {
+                StatusCode::SERVICE_UNAVAILABLE
+            } else {
+                StatusCode::UNPROCESSABLE_ENTITY
+            };
+            refuse(status, e.0)
         }
     }
 }
@@ -128,7 +143,7 @@ async fn upload(State(hub): State<Arc<Hub>>, Path(name): Path<String>, body: Byt
     let done = tokio::task::spawn_blocking(move || hub.keep_upload(&name, &body)).await;
     match done.unwrap_or_else(|_| Err(Error("The upload failed".into()))) {
         Ok(text) => Json(Reply::Text { text }).into_response(),
-        Err(e) => refuse(StatusCode::UNPROCESSABLE_ENTITY, e.0),
+        Err(e) => refuse(StatusCode::SERVICE_UNAVAILABLE, e.0),
     }
 }
 
@@ -178,26 +193,33 @@ fn frame(number: u64, event: &Event) -> Frame {
 async fn events(
     State(hub): State<Arc<Hub>>,
     Extension(Who(device)): Extension<Who>,
+    headers: HeaderMap,
 ) -> Sse<impl Stream<Item = Result<Frame, Infallible>>> {
+    let named = app(&device, &headers);
+    let by = named.clone().unwrap_or_else(|| device.clone());
+    let seat = named.map(|app| hub.sits(app));
     let receiver = hub.listen();
     let first = stream::once(async { Ok(frame(0, &Event::Resync)) });
-    let rest = stream::unfold((hub, device, receiver), |(hub, device, mut receiver)| async move {
-        loop {
-            let next = tokio::time::timeout(Duration::from_secs(10), receiver.recv()).await;
-            if !hub.knows(&device) {
-                return None;
+    let rest = stream::unfold(
+        (hub, device, by, seat, receiver),
+        |(hub, device, by, seat, mut receiver)| async move {
+            loop {
+                let next = tokio::time::timeout(Duration::from_secs(10), receiver.recv()).await;
+                if !hub.knows(&device) {
+                    return None;
+                }
+                let (number, event) = match next {
+                    Err(_) => continue,
+                    Ok(Ok(event)) => event,
+                    Ok(Err(RecvError::Lagged(_))) => (0, Event::Resync),
+                    Ok(Err(RecvError::Closed)) => return None,
+                };
+                if matches!(&event, Event::Screen { terminal, .. } if !hub.watches(&by, terminal)) {
+                    continue;
+                }
+                return Some((Ok(frame(number, &event)), (hub, device, by, seat, receiver)));
             }
-            let (number, event) = match next {
-                Err(_) => continue,
-                Ok(Ok(event)) => event,
-                Ok(Err(RecvError::Lagged(_))) => (0, Event::Resync),
-                Ok(Err(RecvError::Closed)) => return None,
-            };
-            if matches!(&event, Event::Screen { terminal, .. } if !hub.watches(&device, terminal)) {
-                continue;
-            }
-            return Some((Ok(frame(number, &event)), (hub, device, receiver)));
-        }
-    });
+        },
+    );
     Sse::new(stream::StreamExt::chain(first, rest)).keep_alive(KeepAlive::default())
 }

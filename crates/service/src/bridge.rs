@@ -6,6 +6,7 @@ use shed_client::{Calls as _, Streamed};
 use shed_ui_core::{Agent, Event, Named, Thread};
 
 use crate::db::Record;
+use crate::early::Start;
 use crate::hub::{Hub, Live, SOURCE};
 use crate::{Error, fail};
 
@@ -31,15 +32,16 @@ impl Hub {
         std::thread::spawn(move || hub.mind_tidings());
         let hub = Arc::clone(&self);
         std::thread::spawn(move || hub.mind_pushes());
+        let hub = Arc::clone(&self);
+        std::thread::spawn(move || hub.mind_home());
         std::thread::spawn(move || {
-            self.offer_letters();
             self.end_questions().ok();
             self.sweep_guides();
             self.sweep_writing();
             let mut from = None;
             loop {
                 let ended = self.session(&mut from);
-                self.world().hears = false;
+                self.world().lose_touch();
                 if let Err(e) = ended {
                     let was = self.world().shed.take();
                     if was.is_some() {
@@ -74,7 +76,7 @@ impl Hub {
         for item in events {
             match item {
                 Streamed::Item(event) => {
-                    self.on_event(&event);
+                    self.on_event(&event)?;
                     from.take_if(|_| event.seq >= known);
                     let mut world = self.world();
                     world.seq = world.seq.max(event.seq);
@@ -84,7 +86,7 @@ impl Hub {
                 }
                 Streamed::Reset(seq) => {
                     *from = None;
-                    self.catch_up(seq);
+                    self.catch_up(seq)?;
                 }
                 Streamed::Lagged(_) => break,
                 Streamed::Quiet | Streamed::Skipped(_) => {}
@@ -99,18 +101,20 @@ impl Hub {
         world.threads.values_mut().for_each(|l| l.signs += 1);
     }
 
-    fn on_event(self: &Arc<Self>, event: &shed_client::proto::Event) {
-        let Some(thread) = event.labels.get(THREAD) else { return };
+    fn on_event(self: &Arc<Self>, event: &shed_client::proto::Event) -> Result<(), Error> {
+        let Some(thread) = event.labels.get(THREAD) else {
+            return Ok(());
+        };
         if event.labels.contains_key(SHELL) {
             if matches!(event.kind, EventKind::Exited { .. } | EventKind::Killed) {
                 self.shell_closed(&event.name);
             }
-            return;
+            return Ok(());
         }
-        self.take(thread, event.seq, &event.kind, event.replay);
+        self.take(thread, event.seq, &event.kind, event.replay)
     }
 
-    fn catch_up(self: &Arc<Self>, lost: u64) {
+    fn catch_up(self: &Arc<Self>, lost: u64) -> Result<(), Error> {
         let shed = self.shed();
         let mut world = self.world();
         world.seq = world.seq.min(lost);
@@ -133,9 +137,10 @@ impl Hub {
             };
             let Ok(read) = shed.read(&params) else { continue };
             for logged in read.events.iter().filter(|e| e.seq <= lost) {
-                self.take(&id, logged.seq, &logged.kind, false);
+                self.take(&id, logged.seq, &logged.kind, false)?;
             }
         }
+        Ok(())
     }
 
     fn hear_out(self: &Arc<Self>, since: Option<u64>, gone: &[(String, u64)]) -> Result<(), Error> {
@@ -147,7 +152,7 @@ impl Hub {
         let ours = |of: Option<&String>| gone.iter().any(|(id, _)| Some(id) == of);
         for item in events.tick(SILENCE) {
             match item {
-                Streamed::Item(event) if ours(event.labels.get(THREAD)) => self.on_event(&event),
+                Streamed::Item(event) if ours(event.labels.get(THREAD)) => self.on_event(&event)?,
                 Streamed::Item(_) | Streamed::Skipped(_) => {}
                 Streamed::Reset(_) | Streamed::Quiet => return Ok(()),
                 Streamed::Lagged(_) => break,
@@ -175,7 +180,7 @@ impl Hub {
         for (id, turn) in gone {
             let own = |t: &TerminalInfo| t.labels.get(THREAD) == Some(&id) && !t.labels.contains_key(SHELL);
             if !running.iter().any(own) {
-                self.bury(&id, turn);
+                self.bury(&id, turn)?;
             }
         }
         Ok(())
@@ -186,6 +191,7 @@ impl Hub {
         let mut world = self.world();
         let (mut dead, mut open) = (Vec::new(), Vec::new());
         for (id, live) in &mut world.threads {
+            live.moded = false;
             let same = |t: &&TerminalInfo| t.labels.get(THREAD) == Some(id);
             live.shells = running
                 .iter()
@@ -195,6 +201,7 @@ impl Hub {
                 .collect();
             let own = running.iter().filter(same).find(|t| t.name == live.record.terminal);
             if let Some(session) = own.and_then(|t| t.session.as_ref()) {
+                live.learn(session);
                 open.push((id.clone(), session.questions.clone()));
             }
             if own.is_none() && live.record.thread.status.busy() {
@@ -239,11 +246,10 @@ impl Hub {
                 session: Some(s.id),
                 ..Thread::default()
             };
-            let transcript = s.transcript.map(|p| p.display().to_string());
             let record = Record {
                 terminal: format!("ui-{id}"),
                 thread,
-                transcript,
+                start: s.transcript.as_deref().map(Start::of),
                 ..Record::default()
             };
             world.db.save(&record, &[])?;

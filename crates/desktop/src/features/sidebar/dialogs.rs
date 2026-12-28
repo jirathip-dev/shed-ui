@@ -149,7 +149,7 @@ impl Render for Delete {
                         .when(remove, |s| {
                             s.child(
                                 div()
-                                    .text_color(t.warn)
+                                    .text_color(t.bad)
                                     .child("Work in it that is not committed will be lost. The branch stays."),
                             )
                         })

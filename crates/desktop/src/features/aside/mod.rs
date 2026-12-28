@@ -13,6 +13,7 @@ use shed_ui_kit::{Field, FieldEvent, Icon};
 use crate::base::feature::{Feature, Key, Offer, Panel, Slash};
 use crate::base::here::{Here, News, View, Wish};
 use crate::base::part::{Asks, Part, Slot, on, open};
+use crate::base::returned::{Back, give_back};
 use crate::base::text::Parsed;
 
 const ID: &str = "aside";
@@ -32,6 +33,7 @@ pub(crate) const FEATURE: Feature = Feature {
         rank: 5,
         needs_thread: true,
         needs_git: false,
+        tab: false,
     }),
     slashes: &[
         Slash {
@@ -129,6 +131,15 @@ impl Part for Aside {
     }
 }
 
+fn put_aside(text: String, why: Option<String>, cx: &mut App) {
+    let back = Back {
+        text,
+        why,
+        ..Back::default()
+    };
+    give_back(back, cx);
+}
+
 impl Aside {
     fn all(&self, cx: &App) -> Vec<Thread> {
         let here = self.here.read(cx);
@@ -214,26 +225,32 @@ impl Aside {
         };
         self.field.update(cx, |c, cx| c.set("", cx));
         self.scroll.scroll_to_bottom();
-        let (files, now, back) = (Vec::new(), false, text.clone());
-        self.ask_or(
-            ThreadCall::Send {
-                thread,
-                text,
-                files,
-                now,
-            },
-            window,
-            cx,
-            |_, _, _, _| (),
-            |this, why, _, cx| this.refused(back, why, cx),
-        );
+        let (files, now) = (Vec::new(), false);
+        let call = ThreadCall::Send {
+            thread,
+            text: text.clone(),
+            files,
+            now,
+        };
+        let (gone, shown) = (text.clone(), self.shown.clone());
+        let then = move |this: &mut Self, result, _: &mut Window, cx: &mut Context<Self>| {
+            if let Err(why) = result {
+                this.refused(text, shown.as_ref(), why, cx);
+            }
+        };
+        self.ask_safely(call, window, cx, then, |result, cx| {
+            if let Err(why) = result {
+                put_aside(gone, Some(why), cx);
+            }
+        });
     }
 
-    fn refused(&mut self, text: String, why: String, cx: &mut Context<Self>) {
-        self.starting = false;
-        self.notice(why, true, cx);
-        if self.field.read(cx).text().is_empty() {
+    fn refused(&mut self, text: String, shown: Option<&String>, why: String, cx: &mut Context<Self>) {
+        if self.shown.as_ref() == shown && self.field.read(cx).text().is_empty() {
+            self.notice(why, true, cx);
             self.field.update(cx, |c, cx| c.set(text, cx));
+        } else {
+            put_aside(text, Some(why), cx);
         }
     }
 
@@ -241,26 +258,29 @@ impl Aside {
         let Some(parent) = self.thread_id(cx) else { return };
         self.starting = true;
         self.field.update(cx, |c, cx| c.set("", cx));
-        let (back, from) = (text.clone(), parent.clone());
+        let (gone, from) = (text.clone(), parent.clone());
         let start = StartThread {
-            text,
+            text: text.clone(),
             beside: Some(parent),
             ..StartThread::default()
         };
-        self.ask_or(
-            ThreadCall::Start(start),
-            window,
-            cx,
-            move |this, reply, window, cx| {
-                if let Reply::Thread { thread } = reply
-                    && this.thread_id(cx) == Some(from)
-                {
-                    this.starting = false;
-                    this.pick(Some(thread.id), window, cx);
-                }
-            },
-            |this, why, _, cx| this.refused(back, why, cx),
-        );
+        let then = move |this: &mut Self, result, window: &mut Window, cx: &mut Context<Self>| {
+            let here = this.thread_id(cx) == Some(from);
+            if here {
+                this.starting = false;
+            }
+            match result {
+                Ok(Reply::Thread { thread }) if here => this.pick(Some(thread.id), window, cx),
+                Ok(_) => {}
+                Err(why) if here => this.refused(text, None, why, cx),
+                Err(why) => put_aside(text, Some(why), cx),
+            }
+        };
+        self.ask_safely(ThreadCall::Start(start), window, cx, then, |result, cx| {
+            if let Err(why) = result {
+                put_aside(gone, Some(why), cx);
+            }
+        });
     }
 
     fn put_away(&mut self, thread: String, window: &Window, cx: &mut Context<Self>) {

@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 
 use shed_client::Calls as _;
-use shed_client::proto::{Input, Reported, SendParams, UploadParams, frame};
+use shed_client::proto::{ErrorCode, Input, Reported, SendParams, UploadParams, frame};
 
 use shed_ui_core::fmt::upload_name;
 
@@ -21,6 +21,43 @@ fn at(data: &Path, upload: &str) -> Result<PathBuf, Error> {
             Ok(data.join("uploads").join(id).join(name))
         }
         _ => fail("That attachment is not known"),
+    }
+}
+
+/// Why the files of a prompt did not get to its agent.
+pub enum Unsent {
+    Gone,
+    Else(Error),
+}
+
+impl From<shed_client::Error> for Unsent {
+    fn from(e: shed_client::Error) -> Self {
+        if e.is(ErrorCode::NoSuchTerminal) {
+            Self::Gone
+        } else {
+            Self::Else(e.into())
+        }
+    }
+}
+
+impl From<Error> for Unsent {
+    fn from(e: Error) -> Self {
+        Self::Else(e)
+    }
+}
+
+impl From<std::io::Error> for Unsent {
+    fn from(e: std::io::Error) -> Self {
+        Self::Else(e.into())
+    }
+}
+
+impl From<Unsent> for Error {
+    fn from(e: Unsent) -> Self {
+        match e {
+            Unsent::Gone => Self("The agent is gone".into()),
+            Unsent::Else(e) => e,
+        }
     }
 }
 
@@ -48,10 +85,12 @@ impl Hub {
             if name.is_empty() { "file" } else { name }
         );
         let path = at(&self.config.data, &upload)?;
-        if let Some(folder) = path.parent() {
-            std::fs::create_dir_all(folder)?;
+        let folder = path.parent().unwrap_or(&path);
+        let kept = std::fs::create_dir_all(folder).and_then(|()| std::fs::write(&path, bytes));
+        if kept.is_err() {
+            self.drop_upload(&upload);
         }
-        std::fs::write(path, bytes)?;
+        kept?;
         Ok(upload)
     }
 
@@ -64,13 +103,14 @@ impl Hub {
     }
 
     /// Give shed the files of a prompt. Returns what it calls them.
-    pub fn attach(&self, terminal: &str, prompt: &Held) -> Result<Vec<String>, Error> {
+    pub fn attach(&self, terminal: &str, prompt: &Held) -> Result<Vec<String>, Unsent> {
         let (shed, mut attachments) = (self.shed(), Vec::new());
         for upload in &prompt.files {
             let bytes = std::fs::read(at(&self.config.data, upload)?)?;
             let mut handle: Option<String> = None;
             let mut offset = 0;
-            for chunk in bytes.chunks(CHUNK) {
+            let empty = bytes.is_empty().then_some(&bytes[..]);
+            for chunk in empty.into_iter().chain(bytes.chunks(CHUNK)) {
                 let saved = shed.upload(&UploadParams {
                     name: terminal.to_owned(),
                     file: handle.is_none().then(|| upload_name(upload).to_owned()),
@@ -85,12 +125,18 @@ impl Hub {
         Ok(attachments)
     }
 
-    pub fn hand_over(&self, terminal: &str, prompt: &Held) -> Result<(), Error> {
+    pub fn hand_over(
+        &self,
+        terminal: &str,
+        prompt: &Held,
+        may: impl FnOnce() -> Result<(), Error>,
+    ) -> Result<(), Error> {
         let shed = self.shed();
-        if prompt.files.is_empty() {
+        let attachments = self.attach(terminal, prompt)?;
+        may()?;
+        if attachments.is_empty() {
             return Ok(shed.prompt(terminal, &prompt.text)?);
         }
-        let attachments = self.attach(terminal, prompt)?;
         let working = Reported {
             state: "working".into(),
             ..Reported::default()

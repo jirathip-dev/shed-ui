@@ -76,7 +76,7 @@ fn lost(mark: Remark) -> [Block; 2] {
     let mut row = Row::new(Glyph::Chat, mark.by)
         .about(mark.path)
         .side(mark.side)
-        .tag("The line changed since", Tone::Warn);
+        .tag("The line changed since", Tone::Plain);
     row.actions = mark.actions;
     [row.into(), Block::Markdown { text: mark.text }]
 }

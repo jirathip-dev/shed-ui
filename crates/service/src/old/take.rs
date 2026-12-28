@@ -5,8 +5,7 @@ use shed_ui_core::{Event, Reply, Thread};
 use shed_ui_forge::git;
 
 use super::{Old, recent};
-use crate::calls::told;
-use crate::db::Record;
+use crate::db::{Carry, Record};
 use crate::hub::{Hub, Live, World};
 use crate::{Error, fail, now};
 
@@ -115,7 +114,7 @@ impl Hub {
             };
             let record = Record {
                 terminal: format!("ui-{id}"),
-                carry: told(&talk.items),
+                carry: Some(Carry::Talk),
                 thread: thread.clone(),
                 ..Record::default()
             };

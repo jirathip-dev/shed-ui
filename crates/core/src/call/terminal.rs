@@ -7,6 +7,7 @@ pub enum TerminalCall {
     Open { thread: String },
     Run { thread: String, name: String },
     Watch { terminal: String },
+    Look { terminals: Vec<String>, turn: u64 },
     Write { terminal: String, text: String },
     Press { terminal: String, keys: Vec<String> },
     Resize { terminal: String, rows: u16, cols: u16 },

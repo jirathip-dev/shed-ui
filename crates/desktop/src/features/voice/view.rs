@@ -1,6 +1,6 @@
 use gpui::prelude::*;
 use gpui::{Context, Div, Stateful, div, px};
-use shed_ui_kit::{Icon, Kind, Theme, alpha, button, dots, icon, icon_button, meter};
+use shed_ui_kit::{Icon, Kind, ROUND, Relief, Theme, alpha, button, dots, icon, icon_button, meter};
 
 use super::{Goal, Hearing, PACES, Stage, Voice, Way};
 use crate::base::here::News;
@@ -37,9 +37,8 @@ impl Voice {
             .hearing_view(hearing, cx)
             .w(px(460.))
             .rounded(px(14.))
-            .border_1()
-            .bg(t.card)
-            .shadow_lg();
+            .raised(cx)
+            .shadow(t.drop(50.));
         Some(
             div()
                 .absolute()
@@ -145,10 +144,8 @@ impl Voice {
             .gap(px(8.))
             .px(px(10.))
             .py(px(4.))
-            .rounded(px(12.))
-            .border_1()
-            .border_color(t.border)
-            .bg(t.card)
+            .rounded(px(ROUND))
+            .raised(cx)
             .child(icon(Icon::Speaker, 14., t.muted))
             .child(hold)
             .child(div().flex_1().child(meter(reading.done, t.primary, cx)))

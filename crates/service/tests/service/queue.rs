@@ -1,9 +1,14 @@
-use crate::late::{steer_id, steers};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use crate::late::{is, kills, steer_id, steers};
+use crate::over::{B, exits, queued, says, tell, waits_for_the_person};
 use crate::rig::{Rig, rig, texts, until};
-use crate::turns::sent;
+use crate::turns::{idle, sent};
 use serde_json::json;
 use shed_client::proto::{ErrorCode, Method, RpcError};
-use shed_ui_core::{Reply, Status, ThreadCall};
+use shed_ui_core::{Event, Reply, Status, ThreadCall};
+use shed_ui_service::now;
 
 pub fn send(rig: &Rig, id: &str, text: &str, now: bool) {
     rig.call(ThreadCall::Send {
@@ -117,7 +122,10 @@ fn another_agent_keeps_working_until_the_prompt_is_hurried() {
     send(&rig, &id, "later", false);
     send(&rig, &id, "first", true);
     assert!(!cancelled(&rig));
-    assert_eq!(rig.detail(&id).queued, ["later", "first"]);
+    assert_eq!(rig.hub.world().live(&id).unwrap().record.queued(), ["later", "first"]);
+    until("the app", || {
+        (rig.detail(&id).queued == ["later", "first"]).then_some(())
+    });
     rig.call(ThreadCall::Hurry {
         thread: id.clone(),
         index: 1,
@@ -131,6 +139,210 @@ fn another_agent_keeps_working_until_the_prompt_is_hurried() {
         rig.prompts().iter().any(|p| p.contains("first")).then_some(())
     });
     until("the queue", || (rig.detail(&id).queued == ["later"]).then_some(()));
+}
+
+pub fn has_no_agent(rig: &Rig) {
+    rig.shed.handle(Method::Send, |_, p| {
+        if p["text"].as_str().is_some_and(|t| t.contains("cancel")) {
+            return Err(RpcError::new(ErrorCode::NoSuchTerminal, "gone"));
+        }
+        Ok(json!({}))
+    });
+}
+
+#[test]
+fn a_message_that_joins_while_a_stop_finds_no_agent_waits_for_the_person() {
+    for behind in [false, true] {
+        let rig = rig();
+        let id = working(&rig);
+        steers(&rig, &id);
+        rig.shed.hold(Method::Send, None);
+        std::thread::scope(|scope| {
+            let stopping = scope.spawn(|| rig.hub.stop(&id));
+            until("the stop", || cancelled(&rig).then_some(()));
+            let joining = scope.spawn(|| send(&rig, &id, B, true));
+            until("the message", || (sent(&rig, B) == 1).then_some(()));
+            if behind {
+                send(&rig, &id, "second", false);
+            }
+            has_no_agent(&rig);
+            rig.shed.release(Method::Send, None);
+            assert!(stopping.join().unwrap().is_ok() && joining.join().is_ok());
+        });
+        waits_for_the_person(&rig, &id);
+        is(&rig, &id, Status::Idle);
+        let record = rig.hub.world().live(&id).unwrap().record.clone();
+        assert!(record.joining.is_empty() && record.parked);
+        assert_eq!(says(&rig, &id, "in the background ended with it"), 1);
+        rig.hub.send_left();
+        assert!(!rig.hub.send_due(&id).unwrap());
+        let all: &[&str] = if behind { &[B, "second"] } else { &[B] };
+        assert_eq!(
+            (queued(&rig, &id), sent(&rig, "second")),
+            (all.iter().map(|t| (*t).to_owned()).collect(), 0)
+        );
+        rig.call(ThreadCall::Resume { thread: id.clone() });
+        until("the message again", || (sent(&rig, B) == 2).then_some(()));
+    }
+}
+
+#[test]
+fn what_is_queued_while_a_stop_finds_no_agent_waits_for_the_person() {
+    let rig = rig();
+    let id = working(&rig);
+    rig.shed.hold(Method::Send, None);
+    std::thread::scope(|scope| {
+        let stopping = scope.spawn(|| rig.hub.stop(&id));
+        until("the stop", || cancelled(&rig).then_some(()));
+        send(&rig, &id, "second", false);
+        has_no_agent(&rig);
+        rig.shed.release(Method::Send, None);
+        stopping.join().unwrap().unwrap();
+    });
+    is(&rig, &id, Status::Idle);
+    rig.hub.send_left();
+    assert!(!rig.hub.send_due(&id).unwrap());
+    assert_eq!((queued(&rig, &id), sent(&rig, "second")), (vec!["second".into()], 0));
+}
+
+#[test]
+fn a_hurried_prompt_goes_out_although_the_agent_is_gone_and_nobody_says_so() {
+    let rig = rig();
+    let id = working(&rig);
+    rig.shed.with(|w| {
+        let session = w.terminal(&format!("ui-{id}")).unwrap().session.as_mut().unwrap();
+        session.capabilities.steer = Some(false);
+    });
+    send(&rig, &id, "later", false);
+    send(&rig, &id, "first", false);
+    has_no_agent(&rig);
+    rig.call(ThreadCall::Hurry {
+        thread: id.clone(),
+        index: 1,
+    });
+    until("the hurried prompt", || (sent(&rig, "first") == 1).then_some(()));
+    assert_eq!(rig.hub.world().live(&id).unwrap().record.queued(), ["later"]);
+    rig.turn(&id, "first", "Done");
+    until("the last one", || (sent(&rig, "later") == 1).then_some(()));
+}
+
+#[test]
+fn a_hurried_prompt_goes_out_when_the_agent_is_gone_between_two_looks_at_it() {
+    let rig = rig();
+    let id = working(&rig);
+    steers(&rig, &id);
+    send(&rig, &id, "first", false);
+    let looks = AtomicUsize::new(0);
+    rig.shed.handle(Method::Get, move |w, p| {
+        if looks.fetch_add(1, Ordering::SeqCst) == 1 {
+            return Err(RpcError::new(ErrorCode::NoSuchTerminal, "gone"));
+        }
+        w.terminal(p["name"].as_str().unwrap()).map(|t| json!(t))
+    });
+    rig.call(ThreadCall::Hurry {
+        thread: id.clone(),
+        index: 0,
+    });
+    until("the hurried prompt", || (sent(&rig, "first") == 1).then_some(()));
+    assert_eq!(queued(&rig, &id), [""; 0]);
+    rig.finish(&id, "first", "Done");
+}
+
+#[test]
+fn a_hurried_prompt_goes_out_when_the_agent_is_gone_as_it_is_handed_over() {
+    let rig = rig();
+    let id = working(&rig);
+    steers(&rig, &id);
+    send(&rig, &id, "first", false);
+    rig.shed.handle(Method::Send, |_, p| {
+        if p["steer"] == json!(true) || p["text"].as_str().is_some_and(|t| t.contains("cancel")) {
+            return Err(RpcError::new(ErrorCode::NoSuchTerminal, "gone"));
+        }
+        Ok(json!({}))
+    });
+    rig.call(ThreadCall::Hurry {
+        thread: id.clone(),
+        index: 0,
+    });
+    until("both tries", || (sent(&rig, "first") == 2).then_some(()));
+    assert_eq!(queued(&rig, &id), [""; 0]);
+    rig.finish(&id, "first", "Done");
+    let said = texts(&rig.detail(&id));
+    assert_eq!(said.iter().filter(|t| *t == "first").count(), 1, "{said:?}");
+}
+
+#[test]
+fn an_agent_that_failed_before_the_receipt_reads_as_failed_although_the_next_prompt_is_hurried() {
+    let rig = rig();
+    let id = idle(&rig);
+    rig.shed.hold(Method::Send, None);
+    send(&rig, &id, "second", false);
+    until("the prompt", || (sent(&rig, "second") == 1).then_some(()));
+    send(&rig, &id, "third", false);
+    exits(&rig, &id, 1);
+    until("the exit", || rig.hub.world().live(&id).unwrap().missed.clone());
+    rig.shed
+        .fail(Method::Get, RpcError::new(ErrorCode::SpawnFailed, "shed is busy"));
+    rig.shed.release(Method::Send, None);
+    until("the receipt", || {
+        rig.hub.world().live(&id).unwrap().lost_early().then_some(())
+    });
+    let launching = Arc::clone(&rig.hub.world().live(&id).unwrap().launching);
+    drop(launching.lock().unwrap());
+    rig.hub.mind_open(now(), 0);
+    is(&rig, &id, Status::Starting);
+    rig.shed.handle(Method::Get, |w, p| {
+        w.terminal(p["name"].as_str().unwrap()).map(|t| json!(t))
+    });
+    let mut news = rig.hub.listen();
+    rig.call(ThreadCall::Hurry {
+        thread: id.clone(),
+        index: 0,
+    });
+    until("the third", || (sent(&rig, "third") == 1).then_some(()));
+    let stood = std::iter::from_fn(|| news.try_recv().ok());
+    let failed = |e: &Event| matches!(e, Event::Thread { thread } if thread.status == Status::Failed);
+    assert_eq!(stood.filter(|(_, e)| failed(e)).count(), 1);
+    assert_eq!(says(&rig, &id, "exited with status 1"), 1);
+    assert_eq!(sent(&rig, "second"), 1);
+}
+
+#[test]
+fn what_is_queued_while_a_stop_with_an_open_message_is_on_its_way_waits_too() {
+    for (over, gone) in [(false, true), (false, false), (true, true), (true, false)] {
+        let rig = rig();
+        let id = working(&rig);
+        steers(&rig, &id);
+        rig.shed.answer(Method::Send, json!({}));
+        send(&rig, &id, B, true);
+        if over {
+            tell(
+                &rig,
+                &id,
+                json!({"event": "reply", "text": "", "stop_reason": "end_turn"}),
+            );
+        }
+        rig.shed.hold(Method::Kill, None);
+        std::thread::scope(|scope| {
+            let stopping = scope.spawn(|| rig.hub.stop(&id));
+            until("the stop", || (kills(&rig) == 1).then_some(()));
+            send(&rig, &id, "second", false);
+            if gone {
+                rig.shed
+                    .fail(Method::Kill, RpcError::new(ErrorCode::NoSuchTerminal, "gone"));
+            }
+            rig.shed.release(Method::Kill, None);
+            stopping.join().unwrap().unwrap();
+        });
+        waits_for_the_person(&rig, &id);
+        is(&rig, &id, Status::Idle);
+        rig.hub.send_left();
+        assert!(!rig.hub.send_due(&id).unwrap());
+        assert_eq!(
+            (queued(&rig, &id), sent(&rig, "second")),
+            (vec![B.into(), "second".into()], 0)
+        );
+    }
 }
 
 #[test]

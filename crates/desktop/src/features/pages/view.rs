@@ -3,7 +3,8 @@ use gpui::{AnyElement, Context, FontWeight, SharedString, div, list, px};
 use shed_ui_core::page::Row;
 use shed_ui_core::{Action, Block, Page, Tone};
 use shed_ui_kit::{
-    Icon, Kind, MONO, Passage, Side, Theme, button, dots, icon, icon_button, item, menu, meter, popover, segment, tag,
+    Icon, Kind, MONO, Passage, ROUND, Side, Theme, button, dots, icon, icon_button, item, menu, meter, popover,
+    segment, tag,
 };
 
 use super::bars::bars_card;
@@ -33,7 +34,7 @@ impl Pages {
                     .items_center()
                     .gap(px(12.))
                     .max_w(px(520.))
-                    .child(icon(Icon::Alert, 24., t.warn))
+                    .child(icon(Icon::Alert, 24., t.bad))
                     .child(div().text_center().text_color(t.muted).child(why.clone()))
                     .child(
                         button("page-again", "Try again", Kind::Outline, cx)
@@ -272,8 +273,8 @@ impl Pages {
             .border_b_1()
             .border_color(t.border)
             .bg(t.card)
-            .when(ends.0, |s| s.border_t_1().rounded_t(px(12.)))
-            .when(ends.1, |s| s.rounded_b(px(12.)))
+            .when(ends.0, |s| s.border_t_1().rounded_t(px(ROUND)))
+            .when(ends.1, |s| s.rounded_b(px(ROUND)).shadow(t.drop(24.)))
             .children(glyph_icon(row.glyph).map(|g| icon(g, 16., tone)))
             .child(words)
             .when(!row.side.is_empty(), |s| {
@@ -292,7 +293,7 @@ impl Pages {
             .when(leads, |s| {
                 s.cursor_pointer()
                     .role(gpui::accesskit::Role::Link)
-                    .hover(move |s| s.bg(t.hover))
+                    .hover(move |s| s.bg(t.card.blend(t.hover)))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if let Some(place) = place.clone() {
                             this.go(place, cx);
@@ -327,11 +328,9 @@ fn row_words(row: &Row, cx: &gpui::App) -> gpui::Div {
         })
         .children(row.meter.map(|full| {
             let share = f32::from(u16::try_from(full.min(100)).unwrap_or(100)) / 100.;
-            let fill = match full {
-                90.. => t.bad,
-                70..=89 => t.warn,
-                _ => t.primary,
-            };
-            div().pt(px(6.)).max_w(px(360.)).child(meter(share, fill, cx))
+            div()
+                .pt(px(6.))
+                .max_w(px(360.))
+                .child(meter(share, color(row.tone, &t), cx))
         }))
 }

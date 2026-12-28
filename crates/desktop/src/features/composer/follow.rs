@@ -2,10 +2,11 @@ use gpui::prelude::*;
 use gpui::{App, Context, Div, Focusable as _, SharedString, Window, div, px};
 use serde::{Deserialize, Serialize};
 use shed_ui_core::{Reply, ThreadCall, fmt};
-use shed_ui_kit::{Icon, Kind, Theme, button, icon, icon_button};
+use shed_ui_kit::{Icon, Kind, ROUND, Relief, Theme, button, icon, icon_button};
 
+use super::Composer;
 use super::attach::Attached;
-use super::{Composer, Drafts};
+use super::desk::came_back;
 use crate::base::feature::slashes;
 use crate::base::here::{News, View, fresh};
 use crate::base::part::Asks;
@@ -43,7 +44,7 @@ impl Composer {
 
     pub(super) fn command(&mut self, text: &str, cx: &mut Context<Self>) -> bool {
         let here = self.here.read(cx);
-        if !matches!(here.view, View::Thread(_)) || !self.attached.is_empty() {
+        if !matches!(here.view(), View::Thread(_)) || !self.attached.is_empty() {
             return false;
         }
         let known = slashes(here.features).map(|s| s.name);
@@ -98,33 +99,26 @@ impl Composer {
         }
         let index = u32::try_from(index).unwrap_or(u32::MAX);
         let from = thread.clone();
-        self.ask(
-            ThreadCall::Unqueue { thread, index },
-            window,
-            cx,
-            move |this, reply, window, cx| {
-                if let Reply::Prompt { text, files } = reply
-                    && edit
-                {
-                    this.put_back(&from, text, files, window, cx);
-                }
-            },
-        );
-    }
-
-    fn put_back(&mut self, from: &str, text: String, files: Vec<String>, window: &mut Window, cx: &mut Context<Self>) {
-        let known = |f: String| Attached::known(fresh(), fmt::upload_name(&f).to_owned(), f);
-        let files: Vec<Attached> = files.into_iter().map(known).collect();
-        if self.thread_id(cx).as_deref() != Some(from) {
-            cx.default_global::<Drafts>().0.insert(from.to_owned(), (text, files));
-            return;
-        }
-        if !self.field.read(cx).text().trim().is_empty() || !self.attached.is_empty() {
-            self.stash(window, cx);
-        }
-        self.attached.extend(files);
-        self.field.update(cx, |c, cx| c.set(text, cx));
-        self.focus(window, cx);
+        let taken = move |result: Result<Reply, String>, cx: &mut App| match result {
+            Ok(Reply::Prompt { text, files }) if edit => {
+                let known = |f: String| Attached::known(fresh(), fmt::upload_name(&f).to_owned(), f);
+                let files = files.into_iter().map(known).collect();
+                came_back(&from, (text, files), None, cx);
+                None
+            }
+            Ok(_) => None,
+            Err(why) => Some(why),
+        };
+        let (gone, shown) = (taken.clone(), thread.clone());
+        let then = move |this: &mut Self, result, window: &mut Window, cx: &mut Context<Self>| {
+            if let Some(why) = taken(result, cx) {
+                this.notice(why, true, cx);
+            } else if edit && this.held.as_ref() == Some(&shown) {
+                this.focus(window, cx);
+            }
+        };
+        let call = ThreadCall::Unqueue { thread, index };
+        self.ask_safely(call, window, cx, then, move |result, cx| drop(gone(result, cx)));
     }
 
     fn waiting(index: usize, text: &str, cx: &Context<Self>) -> Div {
@@ -186,10 +180,8 @@ impl Composer {
                 .flex_col()
                 .px(px(12.))
                 .py(px(6.))
-                .rounded(px(12.))
-                .border_1()
-                .border_color(t.border)
-                .bg(t.card)
+                .rounded(px(ROUND))
+                .raised(cx)
                 .text_color(t.muted)
                 .children(paused)
                 .children(rows),

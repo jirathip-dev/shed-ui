@@ -30,7 +30,7 @@ fn checks(shed: &Shed) -> Result<Vec<DoctorCheck>, Error> {
 fn verdict(check: &DoctorCheck) -> Row {
     let tone = match check.status {
         CheckStatus::Ok => Tone::Good,
-        CheckStatus::Warn => Tone::Warn,
+        CheckStatus::Warn => Tone::Info,
         CheckStatus::Fail => Tone::Bad,
     };
     let glyph = if tone == Tone::Good { Glyph::Check } else { Glyph::Alert };
@@ -93,7 +93,6 @@ impl Hub {
         ];
         blocks.extend(self.account_rows(&logins));
         blocks.extend(self.site_rows());
-        blocks.extend(self.tracker_rows());
         blocks.extend(self.guide_rows());
         blocks.extend(self.writer_rows());
         blocks.push(section("Projects", "Where each one is pushed"));
@@ -108,7 +107,7 @@ impl Hub {
                     .into(),
             );
         }
-        let mut actions = vec![super::sites::add(), super::trackers::connect()];
+        let mut actions = vec![super::sites::add()];
         actions.extend(self.account_form(logins));
         Page {
             title: "Source control".into(),

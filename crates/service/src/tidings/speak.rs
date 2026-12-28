@@ -17,10 +17,9 @@ const VERSIONS: [&str; 2] = ["2026-07-28", "2025-06-18"];
 const USUAL: u64 = 100;
 const MOST: u64 = 1_000;
 const NEXT_MS: u32 = 5_000;
-const LISTS: [(&str, &str); 3] = [
+const LISTS: [(&str, &str); 2] = [
     ("threads", "Only these threads, by id"),
-    ("projects", "Only the threads and workflows of these projects, by id"),
-    ("workflows", "Only these workflows, by name"),
+    ("projects", "Only the threads of these projects, by id"),
 ];
 
 /// Why something an app asked for does not happen.
@@ -113,7 +112,6 @@ fn wanted(params: &Value) -> Result<Wanted, Refusal> {
         kind: kind.to_owned(),
         threads: list(given, "threads")?,
         projects: list(given, "projects")?,
-        workflows: list(given, "workflows")?,
         subagents,
     })
 }
@@ -144,21 +142,17 @@ fn takes() -> Value {
 }
 
 fn gives(kind: &str) -> Value {
-    let (base, more): (&[&str], &[&str]) = match kind {
-        "thread.run_settled" => (&["thread", "title", "project", "parent"], &["outcome", "error"]),
-        "thread.needs_input" => (&["thread", "title", "project", "parent"], &["request", "question"]),
-        "thread.guest_request_resolved" => (&["thread", "title", "project", "parent"], &["request", "outcome"]),
-        "thread.input_resolved" | "thread.guest_request" => (&["thread", "title", "project", "parent"], &["request"]),
-        "pr.watch_wake" => (&["thread", "title", "project", "parent"], &["link"]),
-        _ => (&["run", "workflow", "project"], &["question", "outcome", "error"]),
+    let more: &[&str] = match kind {
+        "thread.run_settled" => &["outcome", "error"],
+        "thread.needs_input" => &["request", "question"],
+        "thread.input_resolved" => &["request"],
+        _ => &["link"],
     };
-    let words = base.iter().chain(more);
+    let words = ["thread", "title", "project", "parent"].iter().chain(more);
     let mut all: Map<String, Value> = words
         .map(|k| ((*k).to_owned(), json!({"type": ["string", "null"]})))
         .collect();
-    if !kind.starts_with("workflow.") {
-        all.insert("subagent".into(), json!({"type": "boolean"}));
-    }
+    all.insert("subagent".into(), json!({"type": "boolean"}));
     if kind == "pr.watch_wake" {
         all.insert("lines".into(), json!({"type": "array", "items": {"type": "string"}}));
     }

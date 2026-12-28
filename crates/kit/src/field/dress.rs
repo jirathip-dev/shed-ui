@@ -111,7 +111,7 @@ fn worn(mut run: TextRun, ink: Ink, theme: &Theme) -> TextRun {
             run.background_color = Some(alpha(theme.fg, 0.08));
         }
         Ink::Quote => run.color = theme.muted,
-        Ink::Link => run.color = theme.primary,
+        Ink::Link => run.color = theme.info,
         Ink::Sign => run.color = theme.faint,
     }
     run

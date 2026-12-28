@@ -20,7 +20,7 @@ use crate::now;
 const KEPT: usize = 1_000;
 
 /// What an app from outside can hear of.
-pub const KINDS: [(&str, &str); 9] = [
+pub const KINDS: [(&str, &str); 4] = [
     (
         "thread.run_settled",
         "The agent of a thread stopped working. `outcome` is completed, stopped, limited or failed.",
@@ -33,20 +33,9 @@ pub const KINDS: [(&str, &str); 9] = [
         "thread.input_resolved",
         "What an agent waited for was answered, or it no longer waits.",
     ),
-    ("thread.guest_request", "A guest of a shared thread wrote something."),
-    (
-        "thread.guest_request_resolved",
-        "The message of a guest was sent, dismissed, or ended with its link. `outcome` says which.",
-    ),
     (
         "pr.watch_wake",
         "A watched pull request changed, and its thread heard about it.",
-    ),
-    ("workflow.run_started", "A workflow started."),
-    ("workflow.needs_input", "A workflow asks the person a question."),
-    (
-        "workflow.run_ended",
-        "A workflow ended. `outcome` is done, failed or stopped.",
     ),
 ];
 
@@ -81,7 +70,6 @@ pub struct Wanted {
     pub kind: String,
     pub threads: Option<Vec<String>>,
     pub projects: Option<Vec<String>>,
-    pub workflows: Option<Vec<String>>,
     /// Also threads that an agent handed to another one.
     pub subagents: bool,
 }
@@ -94,7 +82,6 @@ impl Wanted {
         tiding.kind == self.kind
             && named(&self.threads, "thread")
             && named(&self.projects, "project")
-            && named(&self.workflows, "workflow")
             && (self.subagents || !sub)
     }
 }

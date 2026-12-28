@@ -4,10 +4,11 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use shed_ui_core::{Body, Reply, Status};
+use shed_ui_core::{Body, Reply, Status, Thread};
 use shed_ui_forge::{Forge, many, number_in, text, time};
 
-use crate::hub::Hub;
+use crate::db::Held;
+use crate::hub::{Hub, World};
 use crate::{Error, fail};
 
 const MISSES: u32 = 8;
@@ -131,6 +132,10 @@ fn message(link: &str, lines: &[String]) -> String {
     )
 }
 
+fn watches(thread: &Thread, link: &str) -> bool {
+    thread.watched && thread.pull_request.as_deref() == Some(link)
+}
+
 impl Hub {
     /// Let a thread hear what happens to its pull request, or no longer.
     pub fn watch(&self, id: &str, on: bool) -> Result<Reply, Error> {
@@ -152,7 +157,10 @@ impl Hub {
     /// Look at every watched pull request, and wake the agents that have news.
     pub fn mind_pulls(self: &Arc<Self>) {
         let world = self.world();
-        let watched = world.threads.values().filter(|l| l.record.thread.watched);
+        let watched = world
+            .threads
+            .values()
+            .filter(|l| l.record.thread.watched && !l.held_back());
         let watched: Vec<_> = watched.map(|l| l.record.clone()).collect();
         drop(world);
         for record in watched {
@@ -163,7 +171,7 @@ impl Hub {
                 let link = thread.pull_request.clone().unwrap_or_default();
                 match self.look_at(&self.pull_dir(&record), &link) {
                     Ok((new, said)) => self.heard(&thread.id, &record.watch, &link, new, &said),
-                    Err(e) => self.missed(&thread.id, &e),
+                    Err(e) => self.missed(&thread.id, &link, &e),
                 }
             }
         }
@@ -195,18 +203,30 @@ impl Hub {
             misses: 0,
             chatter,
         };
-        if kept != *was {
-            self.edit(id, |r| {
-                r.watch = kept;
-                r.thread.watched = over.is_none() && r.thread.watched;
-                r.thread.pull_state = over.or(r.thread.pull_state.take());
-            })
-            .ok();
-        }
+        let note = |world: &mut World| {
+            let live = world.live(id)?;
+            let (held_back, record) = (live.held_back(), &live.record);
+            if held_back || record.watch != *was || !watches(&record.thread, link) {
+                return fail("It hears of it later, or no longer");
+            }
+            if kept != *was {
+                world.edit(id, &|e| self.emit(e), |r| {
+                    r.watch = kept;
+                    r.thread.watched = over.is_none();
+                    r.thread.pull_state = over.or(r.thread.pull_state.take());
+                })?;
+            }
+            Ok(())
+        };
         if woke {
+            let prompt = Held::new(message(link, &news.lines), Vec::new());
+            if self.accept_itself(id, prompt, note).is_err() {
+                return;
+            }
             let more = [("link", json!(link)), ("lines", json!(news.lines))];
             self.tell_of("pr.watch_wake", id, &more);
-            self.send(id, &message(link, &news.lines), Vec::new()).ok();
+        } else if note(&mut self.world()).is_err() {
+            return;
         }
         if chatter >= CHATTER {
             self.unwatch(
@@ -216,9 +236,14 @@ impl Hub {
         }
     }
 
-    fn missed(&self, id: &str, why: &Error) {
-        self.edit(id, |r| r.watch.misses += 1).ok();
-        let misses = self.world().live(id).map_or(0, |l| l.record.watch.misses);
+    fn missed(&self, id: &str, link: &str, why: &Error) {
+        let mut world = self.world();
+        if !world.thread(id).is_ok_and(|t| watches(t, link)) {
+            return;
+        }
+        world.edit(id, &|e| self.emit(e), |r| r.watch.misses += 1).ok();
+        let misses = world.live(id).map_or(0, |l| l.record.watch.misses);
+        drop(world);
         if misses >= MISSES {
             self.unwatch(id, &format!("The pull request is no longer watched: {}", why.0));
         }

@@ -91,6 +91,7 @@ impl Composer {
     }
 
     fn set(&mut self, change: impl FnOnce(&mut Own), cx: &mut Context<Self>) {
+        self.own_now(cx);
         change(&mut self.own);
         self.remember(ID, &self.own, cx);
         self.wear(cx);

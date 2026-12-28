@@ -5,6 +5,7 @@ mod device;
 mod files;
 mod git;
 mod glass;
+mod home;
 mod limit;
 mod page;
 mod project;
@@ -18,8 +19,8 @@ use shed_ui_client::Link;
 use shed_ui_core::aim::Aimed;
 use shed_ui_core::{
     Agent, AppletCall, BoardCall, BrowserCall, Command, Defaults, DeviceCall, FilesCall, Fleet, GitCall, GlassCall,
-    LimitCall, Named, PageCall, Project, ProjectCall, ShelfCall, Snapshot, Strain, TerminalCall, Thread, ThreadCall,
-    WriteCall,
+    Home, LimitCall, Named, PageCall, Project, ProjectCall, ShelfCall, Snapshot, Strain, TerminalCall, Thread,
+    ThreadCall, WriteCall,
 };
 
 #[uniffi::remote(Enum)]
@@ -59,6 +60,7 @@ pub struct Snapshot {
     pub defaults: Defaults,
     pub strains: Vec<Strain>,
     pub fleet: Fleet,
+    pub home: Option<Home>,
 }
 
 #[uniffi::remote(Record)]

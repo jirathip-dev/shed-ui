@@ -6,6 +6,7 @@ use serde_json::{Value, json};
 use shed_ui_core::web::escaped;
 
 use super::account::Gh;
+use super::parcel::WHO;
 use super::rest::Rest;
 use super::{Site, bitbucket, cursor, git, gitcafe, many, tanstack, text};
 use crate::{Error, fail};
@@ -231,6 +232,19 @@ pub fn set_origin(dir: &Path, address: &str) -> Result<(), Error> {
     git::git(dir, &["remote", "add", "--", "origin", address]).map(drop)
 }
 
+fn fill(at: &Path, name: &str, env: &[(&str, &str)]) -> Result<(), Error> {
+    git::git_with(at, &["init", "--quiet"], env)?;
+    std::fs::write(at.join("README.md"), format!("# {name}\n"))?;
+    git::add_all(at, &[], env)?;
+    let ident = |who: &str| git::git_with(at, &["var", &format!("GIT_{who}_IDENT")], env);
+    let unknown = |who: &str| ident(who).map_or(true, |known| known.contains("<>"));
+    let missing = ["AUTHOR", "COMMITTER"].map(|who| (who, unknown(who)));
+    let lacks = |key: &str| missing.iter().any(|(who, gone)| *gone && key.contains(who));
+    let own = WHO.into_iter().filter(|(key, _)| lacks(key));
+    let env: Vec<(&str, &str)> = env.iter().copied().chain(own).collect();
+    git::git_with(at, &["commit", "-m", "Start"], &env).map(drop)
+}
+
 /// Make a folder with a repository, a README and a first commit in it.
 pub fn start(name: &str, parent: &Path) -> Result<PathBuf, Error> {
     let name = name.trim();
@@ -243,12 +257,7 @@ pub fn start(name: &str, parent: &Path) -> Result<PathBuf, Error> {
         return fail(format!("{} already exists", at.display()));
     }
     std::fs::create_dir(&at)?;
-    let fill = || {
-        git::git(&at, &["init", "--quiet"])?;
-        std::fs::write(at.join("README.md"), format!("# {name}\n"))?;
-        git::commit(&at, "Start", &[])
-    };
-    if let Err(why) = fill() {
+    if let Err(why) = fill(&at, name, &[]) {
         std::fs::remove_dir_all(&at)?;
         return Err(why);
     }
@@ -258,6 +267,34 @@ pub fn start(name: &str, parent: &Path) -> Result<PathBuf, Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_first_commit_needs_no_name_but_takes_the_one_git_knows() {
+        let by = |key: &str, value: &str| {
+            let dir = tempfile::tempdir().unwrap();
+            let env = [
+                ("HOME", "/nowhere"),
+                ("XDG_CONFIG_HOME", "/nowhere"),
+                ("GIT_CONFIG_NOSYSTEM", "1"),
+                ("GIT_CONFIG_COUNT", "3"),
+                ("GIT_CONFIG_KEY_0", "user.useConfigOnly"),
+                ("GIT_CONFIG_VALUE_0", "true"),
+                ("GIT_CONFIG_KEY_1", "user.name"),
+                ("GIT_CONFIG_VALUE_1", "sam"),
+                ("GIT_CONFIG_KEY_2", key),
+                ("GIT_CONFIG_VALUE_2", value),
+            ];
+            fill(dir.path(), "app", &env).unwrap();
+            git::git(dir.path(), &["log", "--format=%an %ae %cn"]).unwrap()
+        };
+        assert_eq!(by("user.email", "sam@example.com"), "sam sam@example.com sam\n");
+        assert_eq!(by("author.email", "sam@example.com"), "sam sam@example.com shed-ui\n");
+        assert_eq!(
+            by("committer.email", "sam@example.com"),
+            "shed-ui shed-ui@localhost sam\n"
+        );
+        assert_eq!(by("user.other", ""), "shed-ui shed-ui@localhost shed-ui\n");
+    }
 
     #[test]
     fn a_name_is_split_into_its_owner_and_itself() {

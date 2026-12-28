@@ -1,7 +1,7 @@
 use gpui::prelude::*;
 use gpui::{AnyElement, App, Context, Div, Entity, FontWeight, Hsla, SharedString, Stateful, Window, div, px};
 use shed_ui_core::{Board, BoardCall, Poke, Push, Slab};
-use shed_ui_kit::{Icon, Kind, Theme, button, icon, icon_button, meter};
+use shed_ui_kit::{Icon, Kind, ROUND, Relief, Theme, button, icon, icon_button, meter};
 
 use crate::base::feature::Feature;
 use crate::base::here::Here;
@@ -33,8 +33,10 @@ impl Part for Boards {
     }
 
     fn slot(&mut self, slot: &Slot, _: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let Slot::Board(key, board) = slot else { return None };
-        Some(Self::card(key, board, cx).into_any_element())
+        let Slot::Board(key, board, note) = slot else {
+            return None;
+        };
+        Some(Self::card(key, board, note, cx).into_any_element())
     }
 }
 
@@ -63,7 +65,7 @@ fn ticked(id: SharedString, name: &str, on: bool, cx: &App) -> Stateful<Div> {
         .rounded(px(5.))
         .border_1()
         .border_color(if on { t.primary } else { t.faint })
-        .when(on, |s| s.bg(t.primary).child(icon(Icon::Check, 11., t.bg)));
+        .when(on, |s| s.bg(t.primary).child(icon(Icon::Check, 11., t.on_primary)));
     div()
         .id(id)
         .flex()
@@ -142,7 +144,7 @@ impl Boards {
                     about.clone()
                 };
                 let share = f32::from(u16::try_from(*percent).unwrap_or(100)) / 100.;
-                let fill = Some(color(*tone, &t)).filter(|c| *c != t.muted).unwrap_or(t.primary);
+                let fill = color(*tone, &t);
                 div()
                     .flex()
                     .flex_col()
@@ -178,7 +180,7 @@ impl Boards {
         }
     }
 
-    fn card(key: &str, board: &Board, cx: &Context<Self>) -> Div {
+    fn card(key: &str, board: &Board, note: &str, cx: &Context<Self>) -> Div {
         let t = Theme::of(cx);
         let parts = (0_u32..).zip(&board.parts);
         let head = div()
@@ -186,7 +188,21 @@ impl Boards {
             .items_center()
             .gap(px(8.))
             .child(icon(Icon::Phone, 14., t.faint))
-            .child(div().font_weight(FontWeight::MEDIUM).child(board.title.clone()));
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .font_weight(FontWeight::MEDIUM)
+                    .child(board.title.clone()),
+            )
+            .when(!note.is_empty(), |s| {
+                let note = div()
+                    .flex_none()
+                    .text_size(px(12.))
+                    .text_color(t.muted)
+                    .child(note.to_owned());
+                s.child(note.pr(px(26.)))
+            });
         div()
             .flex()
             .flex_col()
@@ -194,11 +210,9 @@ impl Boards {
             .my(px(6.))
             .p(px(14.))
             .w_full()
-            .max_w(px(WIDE))
-            .rounded(px(14.))
-            .border_1()
-            .border_color(t.border)
-            .bg(t.card)
+            .when(note.is_empty(), |s| s.max_w(px(WIDE)))
+            .rounded(px(ROUND))
+            .raised(cx)
             .child(head)
             .children(parts.map(|(at, part)| Self::part(key, board, at, part, cx)))
     }

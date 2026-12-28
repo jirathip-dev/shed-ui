@@ -1,7 +1,7 @@
 use gpui::prelude::*;
 use gpui::{AnyElement, FontWeight, div, px};
 use shed_ui_core::page::Bar;
-use shed_ui_kit::{Theme, alpha, tip};
+use shed_ui_kit::{ROUND, Relief, Theme, alpha, tip};
 
 fn bar_columns(bars: &[Bar], top: u64, cx: &gpui::App) -> Vec<AnyElement> {
     let t = Theme::of(cx);
@@ -23,7 +23,7 @@ fn bar_columns(bars: &[Bar], top: u64, cx: &gpui::App) -> Vec<AnyElement> {
                         .h(gpui::relative(short(bar.value)))
                         .min_h(px(if bar.value > 0 { 2. } else { 0. }))
                         .rounded_t(px(3.))
-                        .bg(alpha(t.primary, 0.85)),
+                        .bg(alpha(t.info, 0.85)),
                 )
                 .into_any_element()
         })
@@ -56,10 +56,8 @@ pub(crate) fn bars_card(title: &str, bars: &[Bar], cx: &gpui::App) -> AnyElement
         .gap(px(8.))
         .my(px(6.))
         .p(px(14.))
-        .rounded(px(12.))
-        .border_1()
-        .border_color(t.border)
-        .bg(t.card)
+        .rounded(px(ROUND))
+        .raised(cx)
         .child(
             div()
                 .flex()

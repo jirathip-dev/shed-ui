@@ -2,6 +2,7 @@ use gpui::{App, Context, Window};
 use shed_ui_core::{Reply, WriteCall};
 
 use super::{Composer, HINT};
+use crate::base::here::View;
 use crate::base::part::Asks;
 
 impl Composer {
@@ -13,9 +14,14 @@ impl Composer {
 
     pub(super) fn show_next(&self, cx: &mut Context<Self>) {
         let next = self.here.read(cx).open.as_ref().and_then(|o| o.thread.next.clone());
+        let hint = if matches!(self.here.read(cx).view(), View::Thread(_)) {
+            "Message"
+        } else {
+            HINT
+        };
         self.field.update(cx, |c, cx| {
             c.offering = next.is_some();
-            c.set_placeholder(next.map_or_else(|| HINT.to_owned(), |next| format!("{next}  ⇥")));
+            c.set_placeholder(next.map_or_else(|| hint.to_owned(), |next| format!("{next}  ⇥")));
             cx.notify();
         });
     }
@@ -49,7 +55,7 @@ impl Composer {
     }
 
     pub(super) fn tidy(&self, before: String, heard: String, window: &Window, cx: &Context<Self>) {
-        let (at, key) = (before.len(), self.draft_key(cx));
+        let (at, key) = (before.len(), self.held.clone());
         let text = heard.clone();
         self.ask(
             WriteCall::Tidy { text, before },
@@ -57,7 +63,7 @@ impl Composer {
             cx,
             move |this, reply, _, cx| {
                 let Reply::Text { text } = reply else { return };
-                if text == heard || this.draft_key(cx) != key {
+                if text == heard || this.held != key {
                     return;
                 }
                 this.field.update(cx, |c, cx| {

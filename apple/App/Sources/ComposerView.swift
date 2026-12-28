@@ -9,9 +9,6 @@ struct ComposerView: View {
     @State private var dictation = Dictation()
     @State private var waiting = false
     @AppStorage("follow") private var follow = Follow.steer
-    @AppStorage("dictation") private var dictates = true
-    @AppStorage("language") private var language = ""
-    @AppStorage("writes") private var writes = Writes.near
 
     private var thread: Thread { conversation.thread }
     private var text: String {
@@ -23,33 +20,12 @@ struct ComposerView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            AttachmentStrip(attachments: attachments)
-            if dictation.on { DictationBar(dictation: dictation) }
-            if !busy, text.isEmpty, let next = thread.next { suggestion(next) }
-            PromptField(
-                name: "Message",
-                label: "Ask anything. @ files, # pull requests",
-                text: Binding { text } set: { text = $0 },
-                place: thread.id,
-                commands: commands,
-                attachments: attachments,
-                lines: 1 ... 8
-            )
-            HStack(spacing: 10) {
-                AttachMenu(attachments: attachments).foregroundStyle(Tone.muted)
-                ScrollView(.horizontal) {
-                    HStack(spacing: 14) { pickers }.font(.footnote)
-                }
-                .scrollIndicators(.hidden)
-                if dictates { micButton }
-                sendButton
-            }
+            if !busy, text.isEmpty, let next = thread.next { suggestion(next).padding(.horizontal, 12) }
+            SlimInput(
+                name: "Message", hint: "Message", text: Binding { text } set: { text = $0 }, place: thread.id, commands: commands,
+                attachments: attachments, agent: thread.agent, access: thread.access, dictation: dictation, waiting: $waiting, go: { send() }
+            ) { pickers } send: { sendButton }
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 10)
-        .background(Tone.card, in: .rect(cornerRadius: 20))
-        .overlay { RoundedRectangle(cornerRadius: 20).stroke(Tone.border) }
-        .onDisappear { dictation.cancel() }
     }
 
     private func suggestion(_ next: String) -> some View {
@@ -64,52 +40,6 @@ struct ComposerView: View {
         .font(.subheadline)
         .foregroundStyle(Tone.muted)
         .buttonStyle(.plain)
-    }
-
-    private var micButton: some View {
-        Button(dictation.on ? "Stop and write it down" : "Dictate", systemImage: dictation.on ? "stop.circle" : "mic") {
-            if dictation.on { dictation.stop() } else { dictate() }
-        }
-        .labelStyle(Reachable())
-        .padding(-9.5)
-        .foregroundStyle(dictation.on ? Tone.bad : Tone.muted)
-        .disabled(dictation.stage == .finishing)
-    }
-
-    private func dictate() {
-        guard writes != .near else { return dictation.write(language: language, model: model, done: take) }
-        let lost = Trouble.Offline(message: "The recording could not be sent")
-        dictation.record { sound, trouble in
-            guard let sound else { return take("", trouble) }
-            if writes == .sound {
-                let before = attachments.ready.count
-                await attachments.add(name: "Dictation.wav", bytes: sound, to: model)
-                return take("", attachments.ready.count > before ? nil : lost)
-            }
-            guard let upload = await model.upload(name: "Dictation.wav", bytes: sound) else { return take("", lost) }
-            do {
-                let answer = try await model.attempt(.write(.hear(upload: upload, language: language)))
-                if case let .text(said) = answer { take(said, nil) }
-            } catch {
-                take("", error)
-            }
-        }
-    }
-
-    private func take(_ said: String, _ trouble: Error?) {
-        if let trouble { model.trouble = model.message(trouble) }
-        let before = text
-        if !said.isEmpty { text += (text.isEmpty || text.last?.isWhitespace == true ? "" : " ") + said }
-        if waiting, trouble == nil { send() } else if !said.isEmpty { tidy(said, after: before) }
-        waiting = false
-    }
-
-    private func tidy(_ said: String, after before: String) {
-        Task {
-            guard case let .text(tidied)? = try? await model.attempt(.write(.tidy(text: said, before: before))), tidied != said,
-                  let place = text.range(of: said, options: .backwards) else { return }
-            text.replaceSubrange(place, with: tidied)
-        }
     }
 
     private var sendButton: some View {
@@ -137,9 +67,7 @@ struct ComposerView: View {
         }
         .labelStyle(.iconOnly)
         .fontWeight(.semibold)
-        .buttonStyle(.borderedProminent)
-        .buttonBorderShape(.circle)
-        .tint(stops ? Tone.bad : Tone.primary)
+        .buttonStyle(Solid(bad: stops, round: true))
         .disabled((empty && !busy) || attachments.waiting)
         .keyboardShortcut(.return, modifiers: .command)
     }
@@ -195,7 +123,9 @@ struct ComposerView: View {
         let agent = model.agent(thread.agent)
         ModelMenu(thread: thread)
         if let efforts = agent?.efforts, !efforts.isEmpty {
-            PickerMenu(label: effortName(thread.effort), options: efforts.map { Named(id: $0, name: $0) }, chosen: thread.effort) {
+            PickerMenu(
+                label: effortName(thread.effort), symbol: "gauge.medium", options: efforts.map { Named(id: $0, name: $0) }, chosen: thread.effort
+            ) {
                 model.tell(.thread(.setEffort(thread: thread.id, effort: $0)))
             }
         }
@@ -203,6 +133,7 @@ struct ComposerView: View {
         if conversation.modes.count > 1 {
             PickerMenu(
                 label: conversation.modes.first { $0.id == conversation.mode }?.name ?? "Mode",
+                symbol: "hand.raised",
                 options: conversation.modes,
                 chosen: conversation.mode
             ) { model.tell(.thread(.setMode(thread: thread.id, mode: $0))) }

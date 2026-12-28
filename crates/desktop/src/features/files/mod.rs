@@ -53,6 +53,7 @@ pub(crate) const FEATURE: Feature = Feature {
         rank: 2,
         needs_thread: false,
         needs_git: false,
+        tab: true,
     }),
     ..Feature::new(open::<Files>)
 };

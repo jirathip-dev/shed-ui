@@ -1,7 +1,7 @@
 use gpui::prelude::*;
 use gpui::{App, ClickEvent, Div, Entity, Focusable as _, FontWeight, Hsla, SharedString, Stateful, Window, div, px};
-use shed_ui_core::{Tone, fmt};
-use shed_ui_kit::{Field, Hold, Icon, Kind, Theme, badge, button, icon, icon_button};
+use shed_ui_core::{Hand, Stand, Tone, fmt};
+use shed_ui_kit::{Field, Hold, Icon, Kind, ROUND, Relief, Theme, badge, button, icon, icon_button};
 
 use crate::base::here::{Here, News, Wish};
 
@@ -12,7 +12,7 @@ pub(crate) const fn color(tone: Tone, t: &Theme) -> Hsla {
     match tone {
         Tone::Plain => t.muted,
         Tone::Good => t.ok,
-        Tone::Warn => t.warn,
+        Tone::Warn => t.need,
         Tone::Bad => t.bad,
         Tone::Info => t.info,
     }
@@ -48,10 +48,10 @@ pub(crate) fn boxed(field: &Entity<Field>, cx: &App) -> Div {
         .flex_none()
         .px(px(11.))
         .py(px(7.))
-        .rounded(px(8.))
+        .rounded(px(10.))
         .border_1()
         .border_color(t.input)
-        .bg(t.card)
+        .sunk(cx)
         .child(field.clone())
 }
 
@@ -145,15 +145,7 @@ pub fn line(title: &'static str, about: impl Into<SharedString>, control: impl I
 
 /// A card of settings.
 pub fn card(cx: &App) -> Div {
-    let t = Theme::of(cx);
-    div()
-        .flex()
-        .flex_col()
-        .rounded(px(12.))
-        .border_1()
-        .border_color(t.border)
-        .bg(t.card)
-        .overflow_hidden()
+    div().flex().flex_col().rounded(px(ROUND)).raised(cx).overflow_hidden()
 }
 
 pub(crate) fn project_badge(name: &str, size: f32, cx: &App) -> Div {
@@ -164,8 +156,69 @@ pub(crate) fn project_badge(name: &str, size: f32, cx: &App) -> Div {
 pub(crate) fn pull_color(state: &str, t: &Theme) -> Hsla {
     match state.to_lowercase().as_str() {
         "open" => t.ok,
-        "merged" => t.keyword,
+        "merged" => t.review,
         "closed" => t.bad,
         _ => t.faint,
     }
+}
+
+pub(crate) const fn stand_look(stand: Stand, t: &Theme) -> (Icon, Hsla) {
+    match stand {
+        Stand::NeedsYou => (Icon::Ask, t.need),
+        Stand::Failed => (Icon::Fail, t.bad),
+        Stand::Starting => (Icon::Clock, t.info),
+        Stand::Working => (Icon::Gear, t.info),
+        Stand::Reading => (Icon::Book, t.info),
+        Stand::Writing => (Icon::Code, t.info),
+        Stand::Testing => (Icon::Tested, t.check),
+        Stand::Reviewing => (Icon::Eye, t.review),
+        Stand::Done => (Icon::Done, t.ok),
+    }
+}
+
+const MARK: f32 = 19.;
+const LAP: f32 = 7.;
+const MARKS: usize = 3;
+
+pub(crate) fn marks_width(count: usize) -> f32 {
+    let more = u16::try_from(count.clamp(1, MARKS) - 1).unwrap_or_default();
+    f32::from(more).mul_add(MARK - LAP, MARK)
+}
+
+pub(crate) fn agent_marks(crew: &[Hand], cx: &App) -> Div {
+    let t = Theme::of(cx);
+    let from = crew.len().saturating_sub(MARKS);
+    let shown = crew.get(from..).unwrap_or_default();
+    let mark = |(i, hand): (usize, &Hand)| {
+        let name = fmt::agent_name(&hand.agent);
+        let color = if i + 1 == shown.len() { t.fg } else { t.faint };
+        let own = match name.as_str() {
+            "Claude" => icon(Icon::Star, 13., color).into_any_element(),
+            "Codex" => icon(Icon::Hexagon, 13., color).into_any_element(),
+            _ => div()
+                .text_size(px(9.5))
+                .line_height(px(13.))
+                .font_weight(FontWeight::BOLD)
+                .text_color(color)
+                .child(name.chars().take(1).collect::<String>())
+                .into_any_element(),
+        };
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .size(px(MARK))
+            .when(i > 0, |s| s.ml(px(-LAP)))
+            .rounded_full()
+            .border_1()
+            .border_color(t.border)
+            .bg(t.sidebar)
+            .child(own)
+    };
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .children(shown.iter().enumerate().map(mark))
 }

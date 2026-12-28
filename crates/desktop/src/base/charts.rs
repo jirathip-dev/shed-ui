@@ -3,7 +3,7 @@ use gpui::{
     AnyElement, App, Bounds, Div, FontWeight, Hsla, PathBuilder, Pixels, Window, canvas, div, point, px, relative,
 };
 use shed_ui_core::graph::{Graph, GraphKind, TOP};
-use shed_ui_kit::{Theme, tip};
+use shed_ui_kit::{ROUND, Relief, Theme, tip};
 
 use super::text::copy_button;
 
@@ -206,10 +206,8 @@ pub(crate) fn chart_card(id: &str, chart: &Graph, cx: &App) -> AnyElement {
         .gap(px(12.))
         .my(px(6.))
         .p(px(14.))
-        .rounded(px(12.))
-        .border_1()
-        .border_color(t.border)
-        .bg(t.card)
+        .rounded(px(ROUND))
+        .raised(cx)
         .child(div().flex().items_center().gap(px(8.)).child(title).child(copy))
         .children(legend(chart, &colors, cx))
         .child(

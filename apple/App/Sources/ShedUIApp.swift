@@ -14,7 +14,7 @@ struct ShedUIApp: App {
                 if model.service == nil {
                     PairView()
                 } else {
-                    HomeView()
+                    RootView()
                 }
             }
             .modifier(TroubleAlert(level: 0))
@@ -24,6 +24,7 @@ struct ShedUIApp: App {
             .preferredColorScheme(look.scheme)
             .onChange(of: phase) {
                 if phase == .active {
+                    model.rest(false)
                     model.wake()
                     Pushes.follow()
                     Task {
@@ -34,6 +35,7 @@ struct ShedUIApp: App {
                 }
                 if phase == .background {
                     Alerts.plan()
+                    model.rest(true)
                     model.keep()
                 }
             }
@@ -96,66 +98,5 @@ struct SheetTrouble: ViewModifier {
                 level = model.sheets
             }
             .onDisappear { model.sheets -= 1 }
-    }
-}
-
-enum Spot: Hashable {
-    case thread(String)
-    case page(String)
-}
-
-struct HomeView: View {
-    @Environment(Model.self) private var model
-    @State private var selected: Spot?
-    @State private var composing = false
-
-    var body: some View {
-        NavigationSplitView {
-            ThreadsView(selected: $selected, composing: $composing)
-        } detail: {
-            switch selected {
-            case let .thread(id): ThreadView(id: id) { selected = nil }.id(id)
-            case let .page(place): PageStack(place: place) { selected = .thread($0) }.id(place)
-            case nil: ContentUnavailableView("No thread open", systemImage: "bubble.left.and.text.bubble.right")
-            }
-        }
-        .sheet(isPresented: $composing) {
-            NewThreadView { selected = $0 }.modifier(SheetTrouble())
-        }
-        .environment(\.openURL, OpenURLAction { url in
-            let link = url.absoluteString
-            if let file = fileLink(link: link) {
-                if model.current != nil { model.aimed = file }
-                return .handled
-            }
-            if mayBeOurs(link: link) {
-                Task { await follow(url) }
-                return .handled
-            }
-            guard url.scheme == "shed-ui" else { return .systemAction }
-            visit(url)
-            return .handled
-        })
-        .onOpenURL(perform: visit)
-        .onChange(of: model.given?.id, initial: true) { if model.given != nil { composing = true } }
-        .onChange(of: model.wanted, initial: true) {
-            guard let wanted = model.wanted else { return }
-            (model.wanted, composing, selected) = (nil, false, .thread(wanted))
-        }
-    }
-
-    private func visit(_ url: URL) {
-        if url.host() == "new" { return composing = true }
-        if url.host() == "widget" { return model.push(from: url) }
-        let known = model.snapshot?.threads.contains { $0.id == url.lastPathComponent } ?? true
-        if known { model.wanted = url.lastPathComponent } else { model.notice = "That thread is gone" }
-    }
-
-    private func follow(_ url: URL) async {
-        if case let .outcome(found)? = try? await model.attempt(.page(.find(link: url.absoluteString))), let place = found.place {
-            (composing, selected) = (false, .page(place))
-        } else {
-            await UIApplication.shared.open(url)
-        }
     }
 }

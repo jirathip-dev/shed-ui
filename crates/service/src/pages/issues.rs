@@ -1,3 +1,4 @@
+use std::path::Path;
 use std::sync::Arc;
 
 use serde_json::Value;
@@ -7,9 +8,8 @@ use shed_ui_core::{Action, Block, Glyph, Outcome, Page, Project, Reply, Row, Ton
 use super::views::List;
 use super::{Args, Doors, done, edits, empty, halves, joined, line, pick, section, switch, text as area, unknown};
 use crate::hub::{Hub, Seat};
-use crate::trackers::Issue;
 use crate::{Error, fail, now};
-use shed_ui_forge::{many, number, text, time, yes};
+use shed_ui_forge::{Forge, Step, many, number, text, time, yes};
 
 pub(super) const ENTRY: Doors = Doors {
     shows: &[
@@ -30,11 +30,7 @@ const LIST: List = List {
     id: "issues",
     title: "Issues",
     kinds: &KINDS,
-    ask: |hub, kind| {
-        let mut all = hub.ask_all(|forge| forge.issues(kind));
-        all.extend(hub.ask_trackers(kind));
-        all
-    },
+    ask: |hub, kind| hub.ask_all(|forge| forge.issues(kind)),
     row: listed,
     drafts: false,
 };
@@ -46,27 +42,16 @@ fn labelled(mut row: Row, issue: &Value) -> Row {
     row
 }
 
-fn called(issue: &Value) -> String {
-    match text(issue, "/key") {
-        key if key.is_empty() => format!("#{}", number(issue, "/number")),
-        key => key,
-    }
-}
-
 fn listed(project: &Project, issue: &Value) -> Row {
     let open = text(issue, "/state") == "OPEN";
     let row = Row::new(Glyph::Issue, text(issue, "/title"))
         .about(joined([
-            format!("{} {}", project.name, called(issue)),
+            format!("{} #{}", project.name, number(issue, "/number")),
             text(issue, "/author/login"),
         ]))
         .side(fmt::ago(now(), time(issue, "/updatedAt")))
         .tone(if open { Tone::Good } else { Tone::Info })
-        .to(format!(
-            "issue/{}/{}",
-            project.id,
-            called(issue).trim_start_matches('#')
-        ));
+        .to(format!("issue/{}/{}", project.id, number(issue, "/number")));
     labelled(row, issue)
 }
 
@@ -74,23 +59,14 @@ fn actions(project: &str, issue: &Value, site: &str) -> Vec<Action> {
     let act = |name: &str, verb: &str| {
         Action::new(name, format!("issue.{verb}"))
             .arg("project", project)
-            .arg("number", called(issue).trim_start_matches('#'))
+            .arg("number", number(issue, "/number").to_string())
     };
-    let moves = many(issue, "/moves").iter();
-    let moves: Vec<(String, String)> = moves.map(|m| (text(m, "/id"), text(m, "/name"))).collect();
-    let last = if !moves.is_empty() {
-        act("Move", "move").input(pick("state", "To", None, moves, None))
-    } else if text(issue, "/state") == "OPEN" {
+    let last = if text(issue, "/state") == "OPEN" {
         act("Close", "close").confirm("Close this issue?")
     } else {
         act("Reopen", "reopen")
     };
     let comment = act("Comment", "comment").input(area("text", "Comment"));
-    let comment = if yes(issue, "/desk") {
-        comment.input(switch("open", "The customer sees it", false))
-    } else {
-        comment
-    };
     let start = act("Start a thread", "thread")
         .input(area("text", "What should the agent do?").value("Fix this issue."))
         .input(switch("worktree", "In its own worktree", true));
@@ -104,19 +80,9 @@ fn actions(project: &str, issue: &Value, site: &str) -> Vec<Action> {
 }
 
 impl Hub {
-    fn issue_places(&self) -> Vec<(String, String)> {
-        let projects = self.project_choices();
-        let followed = self.bound().into_iter().filter_map(|b| {
-            let (id, name) = projects.iter().find(|(id, _)| *id == b.project)?;
-            Some((format!("{id}//{}", b.group), format!("{name} in {}", b.group)))
-        });
-        let followed: Vec<_> = followed.collect();
-        self.place_choices().into_iter().chain(followed).collect()
-    }
-
     pub(super) fn issues_page(&self, rest: &str) -> Page {
         let new = Action::new("New issue", "issue.new")
-            .input(pick("project", "Project", None, self.issue_places(), None))
+            .input(pick("project", "Project", None, self.place_choices(), None))
             .input(line("title", "Title"))
             .input(area("text", "Description"));
         let mut page = self.list_page(&LIST, rest);
@@ -127,8 +93,8 @@ impl Hub {
     pub(super) fn issue_page(&self, rest: &str) -> Result<Page, Error> {
         let (id, key) = halves(rest);
         let project = self.project_at(id)?;
-        let at = self.issue_of(id, key)?;
-        let issue = at.read()?;
+        let (forge, number) = self.issue_of(id, key)?;
+        let issue = forge.issue(number)?;
         let open = text(&issue, "/state") == "OPEN";
         let (word, tone) = if open {
             ("Open", Tone::Good)
@@ -151,7 +117,7 @@ impl Hub {
             },
             section("Comments", ""),
         ]);
-        let mut actions = actions(id, &issue, at.site());
+        let mut actions = actions(id, &issue, forge.name());
         actions.extend(self.link_action(&link));
         let said = many(&issue, "/comments");
         for note in said {
@@ -166,7 +132,7 @@ impl Hub {
         }
         Ok(Page {
             title: text(&issue, "/title"),
-            about: format!("{} {}", project.name, at.called()),
+            about: format!("{} #{number}", project.name),
             back: Some("issues/open".into()),
             actions,
             blocks,
@@ -175,35 +141,37 @@ impl Hub {
     }
 
     pub(super) fn issue_act(self: &Arc<Self>, verb: &str, args: &Args) -> Result<Outcome, Error> {
-        let (id, group) = args
-            .need("project")?
-            .split_once("//")
-            .unwrap_or((args.get("project"), ""));
+        let id = args.need("project")?;
         if verb == "new" {
-            let key = self.new_issue(id, group, args.need("title")?, args.get("text"))?;
-            return Ok(super::go(format!("issue/{id}/{key}")));
+            let forge = self.forge_at(Path::new(&self.project_at(id)?.path))?;
+            let number = forge.report(args.need("title")?, args.get("text"))?;
+            return Ok(super::go(format!("issue/{id}/{number}")));
         }
-        let issue = self.issue_of(id, args.need("number")?)?;
+        let (forge, number) = self.issue_of(id, args.need("number")?)?;
         match verb {
-            "comment" => issue.say(args.need("text")?, args.on("open"))?,
+            "comment" => forge.tend(number, Step::Comment(args.need("text")?))?,
             "edit" => {
-                let (title, body) = edits::words(args, &issue.read()?)?;
-                issue.edit(edits::said(&title, body.as_ref()))?;
+                let (title, body) = edits::words(args, &forge.issue(number)?)?;
+                forge.tend(number, Step::Edit(edits::said(&title, body.as_ref())))?;
             }
-            "close" | "reopen" => issue.go(verb)?,
-            "move" => issue.go(args.need("state")?)?,
-            "thread" => return self.issue_thread(&self.project_at(id)?, &issue, args),
+            "close" => forge.tend(number, Step::Close)?,
+            "reopen" => forge.tend(number, Step::Reopen)?,
+            "thread" => return self.issue_thread(&self.project_at(id)?, (forge.as_ref(), number), args),
             _ => return unknown(),
         }
         Ok(done("Done"))
     }
 
-    fn issue_thread(self: &Arc<Self>, project: &Project, at: &Issue, args: &Args) -> Result<Outcome, Error> {
-        let issue = at.read()?;
+    fn issue_thread(
+        self: &Arc<Self>,
+        project: &Project,
+        (forge, number): (&dyn Forge, u64),
+        args: &Args,
+    ) -> Result<Outcome, Error> {
+        let issue = forge.issue(number)?;
         let ask = format!(
-            "{}\n\nIssue {}: {} ({})\n\n{}",
+            "{}\n\nIssue #{number}: {} ({})\n\n{}",
             args.need("text")?,
-            at.called(),
             text(&issue, "/title"),
             text(&issue, "/url"),
             text(&issue, "/body")

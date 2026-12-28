@@ -34,25 +34,15 @@ struct Badge: View {
     var body: some View {
         let hue = Double(ShedFFI.tint(name: name, count: 360)) / 360
         let dark = scheme == .dark
-        Text(monogram(name: name))
-            .font(.system(size: size * 0.48, weight: .bold))
-            .foregroundStyle(Color(hue: hue, saturation: dark ? 0.35 : 0.85, brightness: dark ? 0.95 : 0.5))
-            .frame(width: size, height: size)
-            .background(Color(hue: hue, saturation: 0.7, brightness: 0.8).opacity(0.2), in: .rect(cornerRadius: size * 0.28))
-            .accessibilityHidden(true)
-    }
-}
-
-nonisolated struct Mark: Shape {
-    func path(in rect: CGRect) -> Path {
-        let at = { (x: CGFloat, y: CGFloat) in
-            CGPoint(x: rect.minX + x / 24 * rect.width, y: rect.minY + y / 24 * rect.height)
+        let none = name.isEmpty || name == "No project"
+        Group {
+            if none { Image(systemName: "bubble.left.fill").imageScale(.small) } else { Text(monogram(name: name)) }
         }
-        var path = Path()
-        path.addLines([at(3, 11), at(12, 4), at(21, 11)])
-        path.addLines([at(5.5, 9.5), at(5.5, 20), at(18.5, 20), at(18.5, 9.5)])
-        path.addLines([at(9, 20), at(9, 14), at(15, 14), at(15, 20)])
-        return path.strokedPath(StrokeStyle(lineWidth: rect.width / 14, lineCap: .round, lineJoin: .round))
+        .font(.system(size: size * 0.48, weight: .bold))
+        .foregroundStyle(none ? Tone.muted : Color(hue: hue, saturation: dark ? 0.35 : 0.85, brightness: dark ? 0.95 : 0.5))
+        .frame(width: size, height: size)
+        .background(none ? Tone.message : Color(hue: hue, saturation: 0.7, brightness: 0.8).opacity(0.2), in: .rect(cornerRadius: size * 0.28))
+        .accessibilityHidden(true)
     }
 }
 

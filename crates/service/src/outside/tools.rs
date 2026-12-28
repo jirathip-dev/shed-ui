@@ -83,6 +83,7 @@ pub const TOOLS: &[Tool] = &[
                 "agent": {"type": "string", "description": "Such as claude or codex. The project's when left out"},
                 "model": {"type": "string", "description": "A model of that agent; threads lists them"},
                 "worktree": {"type": "boolean", "description": "In a git worktree of its own"},
+                "review": {"type": "boolean", "description": "True when it only reads and judges work"},
                 "base": {"type": "string", "description": "The branch or commit the worktree starts from"},
                 "effort": {"type": "string", "description": "How hard it thinks, one the agent knows"},
                 "mode": {"type": "string", "description": "One of the agent's own modes"},
@@ -116,7 +117,7 @@ pub const TOOLS: &[Tool] = &[
         level: Level::Ask,
         run: |hub, who, given| {
             let thread = who.reach(hub, given)?;
-            hub.send(&thread.id, text(given, "text"), Vec::new())?;
+            hub.send_itself(&thread.id, text(given, "text"))?;
             Ok(short("Sent", &thread))
         },
     },
@@ -315,12 +316,12 @@ fn start_as(hub: &Arc<Hub>, who: &Outsider, given: &Value, name: Option<String>)
     }
     detailed(&mut start, who, given)?;
     let title = text(given, "title").to_owned();
-    let by = who.computer.clone();
+    let (by, review) = (who.computer.clone(), flag(given, "review") == Some(true));
     let named = |record: &mut crate::db::Record| {
         if !title.is_empty() {
             record.thread.title = title;
         }
-        record.by = by;
+        (record.by, record.review) = (by, review);
         record.took.extend(name);
     };
     match hub.launch_with(start, Seat::New, named)? {
@@ -330,7 +331,7 @@ fn start_as(hub: &Arc<Hub>, who: &Outsider, given: &Value, name: Option<String>)
 }
 
 impl Outsider {
-    fn reach(&self, hub: &Hub, given: &Value) -> Result<Thread, Error> {
+    pub(super) fn reach(&self, hub: &Hub, given: &Value) -> Result<Thread, Error> {
         let id = text(given, "thread");
         let thread = hub.world().thread(id)?.clone();
         if self.computer.is_some() && self.level < Level::Full {

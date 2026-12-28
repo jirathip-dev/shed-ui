@@ -17,7 +17,7 @@ A real iPhone is never listed or used.
 
 ## Beside a thread
 
-Choose **Open a simulator or phone** in the command palette, or **Simulators and phones** in a thread's menu on the iPhone. A device that is off starts first. Its screen is then under Live:
+Choose **Open a simulator or phone** in Search (⌘K), or **Simulators and phones** in a thread's menu on the iPhone. A device that is off starts first. Its screen is then under Live:
 
 - Click or tap, drag or scroll, and write. The buttons above it are Home, Back, the open apps, power and turning.
 - The gear opens its settings: light or dark, text size, contrast, motion, VoiceOver and other accessibility settings, network, location, permissions of an app, links, starting and stopping an app, and a test notification.

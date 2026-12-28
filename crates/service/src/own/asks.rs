@@ -3,7 +3,6 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use shed_client::proto::Question;
 use shed_ui_core::{Action, Approval, Arg, Choice, Event, Outcome, Reply, Status};
 
-use crate::guests::Letter;
 use crate::hub::{Hub, Live};
 use crate::{Error, fail};
 
@@ -20,7 +19,6 @@ pub struct Ask {
 enum To {
     Tool(Sender<Vec<Arg>>),
     Agent(Box<Question>),
-    Nobody,
 }
 
 pub fn choice(id: &str, name: &str, kind: &str) -> Choice {
@@ -51,7 +49,7 @@ impl Ask {
     pub const fn question(&self) -> Option<&Question> {
         match &self.to {
             To::Agent(question) => Some(question),
-            _ => None,
+            To::Tool(_) => None,
         }
     }
 }
@@ -114,27 +112,6 @@ impl Hub {
     /// Take away the card of what is done.
     pub fn settle_offer(&self, thread: &str, about: &str) -> Result<(), Error> {
         self.change_asks(thread, |live| live.asks.retain(|a| a.about.as_deref() != Some(about)))
-    }
-
-    /// Ask what to do with the message of a guest.
-    pub fn offer_letter(&self, thread: &str, letter: &Letter) -> Result<(), Error> {
-        let look = (!letter.files.is_empty()).then(|| choice("look", "Look at the files", "allow_always"));
-        let sent = [
-            choice("dismiss", "Dismiss", "reject_once"),
-            choice("send", "Send", "allow_once"),
-        ];
-        let ask = Ask {
-            card: Approval {
-                id: letter.id.clone(),
-                tool: "A guest wrote".into(),
-                detail: letter.whole(),
-                options: sent.into_iter().chain(look).collect(),
-            },
-            form: None,
-            about: Some(letter.id.clone()),
-            to: To::Nobody,
-        };
-        self.change_asks(thread, |live| live.asks.push(ask))
     }
 
     pub(super) fn confirm(&self, thread: &str, title: &str, why: &str, yes: &str) -> Result<Receiver<Vec<Arg>>, Error> {

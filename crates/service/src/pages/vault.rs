@@ -24,7 +24,7 @@ impl Hub {
         let mut blocks: Vec<Block> = vec![
             section(
                 "1Password",
-                "Write op://vault/item/field in place of a key: for sites, trackers, speech, writing, a project's \
+                "Write op://vault/item/field in place of a key: for sites, speech, writing, a project's \
                  values and what an agent asks for. It is read when needed and never saved",
             ),
             Row::new(Glyph::Key, "1Password")

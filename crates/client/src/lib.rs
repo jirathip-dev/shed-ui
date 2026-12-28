@@ -1,31 +1,36 @@
+mod disk;
+mod letter;
 mod outbox;
 mod tunnel;
+mod watch;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use futures_util::StreamExt as _;
 use reqwest::{Client, RequestBuilder, StatusCode, Url};
 use serde::de::DeserializeOwned;
-use shed_ui_core::call::{Failure, PairRequest, Paired};
+use shed_ui_core::call::{APP, Failure, PairRequest, Paired};
 use shed_ui_core::{Command, Event, Reply, Snapshot, Store, TerminalCall, ThreadCall};
 use tokio::runtime::Runtime;
 use tokio::sync::Notify;
 
+pub use letter::{Letter, Packed};
 use outbox::Kept;
-pub use outbox::{Letter, Packed};
 
 const QUIET_LIMIT: Duration = Duration::from_secs(40);
 const RETRY: Duration = Duration::from_secs(2);
 
-/// Why a request failed.
+/// Why a request failed. Only `Refused` says for sure that nothing came of it and nothing will.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Error {
     Unpaired,
     Offline(String),
     Refused(String),
+    Unsure(String),
 }
 
 impl fmt::Display for Error {
@@ -33,7 +38,7 @@ impl fmt::Display for Error {
         match self {
             Self::Unpaired => f.write_str("This device is not paired"),
             Self::Offline(_) => f.write_str("The shed-ui service cannot be reached"),
-            Self::Refused(why) => f.write_str(why),
+            Self::Refused(why) | Self::Unsure(why) => f.write_str(why),
         }
     }
 }
@@ -63,6 +68,9 @@ struct Shared {
     store: Mutex<Store>,
     link: Mutex<Link>,
     open: Mutex<BTreeSet<String>>,
+    app: String,
+    eyes: watch::Eyes,
+    gaps: AtomicU64,
     tunnels: Mutex<BTreeMap<u16, u16>>,
     kept: Mutex<Kept>,
     wake: Notify,
@@ -115,9 +123,20 @@ async fn reach(request: RequestBuilder) -> Result<reqwest::Response, Error> {
             .json::<Failure>()
             .await
             .map_or_else(|_| format!("The service answered {status}"), |f| f.error);
-        return Err(Error::Refused(why));
+        return Err(if status.is_server_error() {
+            Error::Unsure(why)
+        } else {
+            Error::Refused(why)
+        });
     }
     Ok(response)
+}
+
+const fn place(command: &Command) -> Option<&String> {
+    match command {
+        Command::Terminal(TerminalCall::Open { thread } | TerminalCall::Run { thread, .. }) => Some(thread),
+        _ => None,
+    }
 }
 
 async fn answer<T: DeserializeOwned>(request: RequestBuilder) -> Result<T, Error> {
@@ -166,12 +185,16 @@ impl Session {
             kept: Mutex::new(kept),
             link: Mutex::default(),
             open: Mutex::default(),
+            app: outbox::new_id(),
+            eyes: watch::Eyes::default(),
+            gaps: AtomicU64::new(0),
             tunnels: Mutex::default(),
             wake: Notify::new(),
             changed: Box::new(changed),
         });
         let runtime = runtime()?;
         runtime.spawn(Arc::clone(&shared).run());
+        runtime.spawn(Arc::clone(&shared).tell());
         Ok(Self {
             shared,
             runtime: Some(runtime),
@@ -301,14 +324,30 @@ impl Shared {
         if seen {
             (self.changed)();
         }
+        let mut gaps = self.gaps.load(Ordering::SeqCst);
         let reply = match self.call(&command).await {
             Err(Error::Offline(_)) if seen => return Ok(Reply::Done),
             reply => reply?,
         };
+        if let Reply::Terminal { terminal } = &reply {
+            while gaps != self.gaps.load(Ordering::SeqCst) {
+                gaps = self.gaps.load(Ordering::SeqCst);
+                let terminal = terminal.clone();
+                self.call(&TerminalCall::Scrollback { terminal }.into()).await?;
+            }
+            if lock(&self.store).ended(terminal) {
+                return Err(Error::Refused("That terminal is closed".into()));
+            }
+        }
         if self.take(&command, &reply) {
             (self.changed)();
         }
         Ok(reply)
+    }
+
+    fn asking(&self, command: &Command) -> RequestBuilder {
+        let request = self.http.post(self.at("call")).bearer_auth(&self.token);
+        request.header(APP, &self.app).json(command)
     }
 
     async fn call(&self, command: &Command) -> Result<Reply, Error> {
@@ -316,7 +355,7 @@ impl Shared {
     }
 
     async fn call_once(&self, command: &Command, once: Option<&str>) -> Result<Reply, Error> {
-        let mut request = self.http.post(self.at("call")).bearer_auth(&self.token).json(command);
+        let mut request = self.asking(command);
         if let Some(once) = once {
             request = request.header("x-once", once);
         }
@@ -346,15 +385,10 @@ impl Shared {
                 project: project.clone(),
             })),
             Reply::Terminal { terminal } => {
-                let Command::Terminal(TerminalCall::Open { thread }) = command else {
+                let Some(thread) = place(command) else {
                     return false;
                 };
-                let Some(detail) = store.details.get_mut(thread) else {
-                    return false;
-                };
-                if !detail.terminals.contains(terminal) {
-                    detail.terminals.push(terminal.clone());
-                }
+                store.opened(thread, terminal);
             }
             _ => return false,
         }
@@ -371,6 +405,7 @@ impl Shared {
     }
 
     async fn load(&self) -> Result<(), Error> {
+        self.gaps.fetch_add(1, Ordering::SeqCst);
         let request = self.http.get(self.at("snapshot")).bearer_auth(&self.token);
         let snapshot: Snapshot = answer(request.timeout(Duration::from_secs(20))).await?;
         let mut open = lock(&self.open).clone();
@@ -398,6 +433,7 @@ impl Shared {
                 Err(Error::Unpaired) => Link::Unpaired,
                 _ => Link::Offline,
             };
+            self.gaps.fetch_add(1, Ordering::SeqCst);
             self.say(link);
             tokio::select! {
                 () = tokio::time::sleep(RETRY) => {}
@@ -407,7 +443,8 @@ impl Shared {
     }
 
     async fn follow(self: &Arc<Self>) -> Result<(), Error> {
-        let response = self.http.get(self.at("stream")).bearer_auth(&self.token).send().await?;
+        let asked = self.http.get(self.at("stream")).header(APP, &self.app);
+        let response = asked.bearer_auth(&self.token).send().await?;
         if response.status() == StatusCode::UNAUTHORIZED {
             return Err(Error::Unpaired);
         }
@@ -440,6 +477,7 @@ impl Shared {
                 if resync {
                     self.load().await?;
                     self.say(Link::Online);
+                    self.eyes.again();
                     tokio::spawn(Arc::clone(self).deliver());
                 }
                 dirty = true;

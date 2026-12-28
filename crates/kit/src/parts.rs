@@ -6,7 +6,7 @@ use gpui::{
 };
 
 use crate::icon::{Icon, icon};
-use crate::theme::{Theme, alpha};
+use crate::theme::{Relief, Theme, alpha};
 
 /// How strongly a [`button`] asks to be pressed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -30,7 +30,8 @@ pub fn button(id: impl Into<ElementId>, label: impl Into<SharedString>, kind: Ki
     let hover = match kind {
         Kind::Primary => alpha(t.primary, 0.88),
         Kind::Danger => alpha(t.bad, 0.18),
-        _ => t.hover,
+        Kind::Outline => t.card.blend(t.active),
+        Kind::Ghost => t.hover,
     };
     div()
         .id(id)
@@ -44,17 +45,18 @@ pub fn button(id: impl Into<ElementId>, label: impl Into<SharedString>, kind: Ki
         .gap(px(6.))
         .h(px(30.))
         .px(px(12.))
-        .rounded(px(8.))
+        .rounded(px(9.))
         .border_1()
         .border_color(border)
         .bg(bg)
+        .when(kind == Kind::Outline, |s| s.raised(cx).shadow(t.drop(8.)))
         .text_color(fg)
         .text_size(px(13.))
         .font_weight(FontWeight::MEDIUM)
         .cursor_pointer()
         .hover(move |s| s.bg(hover))
         .active(|s| s.opacity(0.8))
-        .focus_visible(move |s| s.border_color(t.primary))
+        .focus_visible(move |s| s.border_color(t.info))
         .child(div().min_w_0().child(label))
 }
 
@@ -194,7 +196,7 @@ pub fn switch(id: impl Into<ElementId>, name: impl Into<SharedString>, on: bool,
         .p(px(2.))
         .rounded_full()
         .cursor_pointer()
-        .bg(if on { t.primary } else { alpha(t.fg, 0.22) })
+        .bg(if on { t.ok } else { alpha(t.fg, 0.22) })
         .when(on, gpui::Styled::justify_end)
         .child(knob)
 }
@@ -218,7 +220,9 @@ pub fn segment(id: impl Into<ElementId>, label: impl Into<SharedString>, on: boo
         .font_weight(FontWeight::MEDIUM)
         .cursor_pointer()
         .text_color(if on { t.fg } else { t.muted })
-        .when(on, move |s| s.bg(t.active))
+        .border_1()
+        .border_color(gpui::transparent_black())
+        .when(on, |s| s.raised(cx).shadow(t.drop(8.)))
         .hover(move |s| s.text_color(t.fg))
         .child(label.into())
 }

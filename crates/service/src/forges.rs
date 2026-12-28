@@ -1,7 +1,7 @@
 use std::path::Path;
 
 use shed_ui_core::mention::FAR_LINK;
-use shed_ui_forge::{Forge, Site, git};
+use shed_ui_forge::{Forge, Site, git, number_in, text};
 
 use crate::hub::Hub;
 use crate::{Error, fail};
@@ -34,20 +34,24 @@ impl Hub {
             return Some(format!("far/{far}"));
         }
         let sites = self.sites();
-        let of_site = self.places().into_iter().find_map(|p| {
+        self.places().into_iter().find_map(|p| {
             let web = shed_ui_forge::web(Path::new(&p.path), &sites)?;
             let page = shed_ui_forge::page_in(&web, link)?;
             let (kind, rest) = page.split_once('/')?;
             Some(format!("{kind}/{}/{rest}", p.id))
-        });
-        of_site.or_else(|| {
-            let of = |t: shed_ui_forge::track::Tracker| Some((t.key_in(link)?, t.id));
-            let (key, tracker) = self.trackers().into_iter().find_map(of)?;
-            let group = key.rsplit_once('-').map_or("", |(group, _)| group);
-            let mut bound = self.bound().into_iter();
-            let at = bound.find(|b| b.tracker == tracker && b.group.eq_ignore_ascii_case(group))?;
-            Some(format!("issue/{}/{key}", at.project))
         })
+    }
+
+    /// The site and the number of the issue that a number or a link names.
+    pub fn issue_of(&self, project: &str, said: &str) -> Result<(Box<dyn Forge>, u64), Error> {
+        let said = said.trim();
+        let number = number_in(said.trim_start_matches('#'));
+        let number = number.ok_or_else(|| crate::gone::no_issue(said, "There is no such issue"))?;
+        let forge = self.forge_at(Path::new(&self.project_at(project)?.path))?;
+        if said.contains("://") && text(&forge.issue(number)?, "/url").trim_end_matches('/') != said {
+            return fail("That issue belongs to another project");
+        }
+        Ok((forge, number))
     }
 
     /// Push the folder's branch and open a pull request for it. Returns the link.

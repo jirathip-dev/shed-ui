@@ -5,7 +5,7 @@ use gpui::{
 
 use super::workspace::Workspace;
 use crate::base::apart::{Apart, arrange, main_window, own_window};
-use crate::base::here::{News, View};
+use crate::base::here::{News, View, Wish};
 use crate::base::part::Asks;
 use crate::base::prefs::Saved;
 
@@ -67,6 +67,13 @@ pub(crate) fn show_in(window: Option<AnyWindowHandle>, view: View, cx: &mut App)
     });
 }
 
+pub(crate) fn into(window: AnyWindowHandle, view: View, news: News, cx: &mut App) {
+    within(Some(window), cx, |this, window, cx| {
+        window.activate_window();
+        this.wish(Wish::Into(view, news), cx);
+    });
+}
+
 pub(crate) fn tell_in(window: AnyWindowHandle, news: News, cx: &mut App) {
     within(Some(window), cx, |this, window, cx| {
         window.activate_window();
@@ -80,7 +87,7 @@ pub(crate) fn tidy_windows(cx: &App) {
         if main_window(cx).as_ref().is_some_and(gone) {
             let left = arrange(std::mem::take, cx).alone;
             for window in left.into_values() {
-                window.update(cx, |_, window, _| window.remove_window()).ok();
+                within(Some(window), cx, |this, window, cx| this.close(window, cx));
             }
         } else {
             arrange(|apart| apart.alone.retain(|_, w| !gone(w)), cx);
@@ -93,16 +100,31 @@ impl Workspace {
     pub(super) fn listen(window: &Window, cx: &mut Context<Self>) -> [gpui::Subscription; 2] {
         let arranged = cx.observe_global::<Apart>(|this, cx| this.here.update(cx, |_, cx| cx.notify()));
         let saved = cx.observe_global_in::<Saved>(window, |this, window, cx| {
-            let Some(Saved(prefs)) = cx.try_global::<Saved>().cloned() else {
+            let Some(prefs) = cx.try_global::<Saved>().map(|saved| saved.prefs.clone()) else {
                 return;
             };
+            this.tell_trouble(window, cx);
+            let dragged = this.dragged.filter(|_| cx.has_active_drag());
+            let prefs = this.here.read(cx).prefs.taking(&prefs, dragged);
             if this.here.read(cx).prefs != prefs {
                 this.here.update(cx, |here, _| here.prefs = prefs);
                 this.spread(&News::Prefs, window, cx);
                 cx.notify();
             }
         });
+        cx.defer_in(window, |this, window, cx| this.tell_trouble(window, cx));
         [arranged, saved]
+    }
+
+    fn tell_trouble(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let new = cx.try_global::<Saved>().is_some_and(|s| s.trouble.is_some() && !s.told);
+        if !new || main_window(cx) != Some(window.window_handle()) {
+            return;
+        }
+        if let Some(why) = cx.global_mut::<Saved>().tell() {
+            let text = format!("Your settings are not on the disk yet, the next change tries again: {why}");
+            self.say(text, true, false, cx);
+        }
     }
 
     pub(super) fn elsewhere(&self, view: &View, cx: &App) -> Option<AnyWindowHandle> {

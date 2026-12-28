@@ -37,6 +37,7 @@ pub(crate) const FEATURE: Feature = Feature {
         rank: 6,
         needs_thread: true,
         needs_git: false,
+        tab: false,
     }),
     ..Feature::new(open::<Glasses>)
 };

@@ -1,7 +1,7 @@
 use gpui::prelude::*;
 use gpui::{Context, Div, Window, div, px};
 use shed_ui_core::{Reply, WriteCall, keys};
-use shed_ui_kit::{Icon, Kind, Theme, button, icon};
+use shed_ui_kit::{Icon, Kind, ROUND, Relief, Theme, button, icon};
 
 use super::Composer;
 use crate::base::part::Asks;
@@ -56,12 +56,10 @@ impl Composer {
                 .gap(px(8.))
                 .px(px(12.))
                 .py(px(6.))
-                .rounded(px(12.))
-                .border_1()
-                .border_color(t.border)
-                .bg(t.card)
+                .rounded(px(ROUND))
+                .raised(cx)
                 .text_color(t.muted)
-                .child(icon(Icon::Lock, 14., t.warn))
+                .child(icon(Icon::Lock, 14., t.need))
                 .child(div().flex_1().min_w_0().child(about))
                 .child(
                     button("leave-key", "Leave it", Kind::Ghost, cx).on_click(cx.listener(|this, _, _, cx| {

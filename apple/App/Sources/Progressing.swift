@@ -19,12 +19,12 @@ extension Glance {
             .map { thread in
                 Line(
                     id: thread.id, title: thread.title, project: thread.project.flatMap { names[$0] } ?? folderName(path: thread.cwd),
-                    state: State(thread), since: Date(timeIntervalSince1970: Double(thread.workingSince ?? thread.updated))
+                    state: State(thread), since: Date(timeIntervalSince1970: Double(thread.workingSince ?? thread.updated)), doing: Doing(thread)
                 )
             }
         guard next.lines != old?.lines || Date.now.timeIntervalSince(old?.read ?? .distantPast) > 60 else { return }
         next.save()
-        if next.lines != old?.lines { WidgetCenter.shared.reloadAllTimelines() }
+        if next.lines.map(\.steady) != old?.lines.map(\.steady) { WidgetCenter.shared.reloadAllTimelines() }
     }
 
     static func measure(_ page: Sheet) {
@@ -46,6 +46,22 @@ extension Glance.State {
         case .failed: .failed
         case .idle: thread.unread ? .done : .quiet
         }
+    }
+}
+
+extension Glance.Doing {
+    init?(_ thread: Thread) {
+        let standing = threadStand(thread: thread)
+        let deed: Glance.Deed? = switch standing.stand {
+        case .reading: .reading
+        case .writing: .writing
+        case .testing: .testing
+        case .reviewing: .reviewing
+        case .working: .working
+        case .needsYou, .failed, .starting, .done: nil
+        }
+        guard let deed else { return nil }
+        self.init(deed: deed, since: Date(timeIntervalSince1970: Double(standing.since)))
     }
 }
 

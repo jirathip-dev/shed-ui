@@ -2,7 +2,7 @@ use gpui::prelude::*;
 use gpui::{AnyElement, Context, Div, FontWeight, Stateful, Window, div, px};
 use shed_ui_core::folders::{Folder, folders};
 use shed_ui_core::{ProjectCall, Thread};
-use shed_ui_kit::{Icon, Side, Theme, icon, icon_button, item, menu, popover, rule};
+use shed_ui_kit::{Icon, Relief, Side, Theme, icon, icon_button, item, menu, popover, rule};
 
 use super::Sidebar;
 use super::shelf::{OPEN, urgency};
@@ -24,13 +24,11 @@ impl Render for Moving {
         div()
             .px(px(10.))
             .py(px(5.))
-            .rounded(px(8.))
-            .border_1()
-            .border_color(t.border)
-            .bg(t.popover)
+            .rounded(px(9.))
+            .raised(cx)
             .text_color(t.fg)
             .text_size(px(13.))
-            .shadow_md()
+            .shadow(t.drop(40.))
             .child(self.name.clone())
     }
 }

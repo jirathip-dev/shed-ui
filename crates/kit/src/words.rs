@@ -218,7 +218,7 @@ impl Element for Words {
         let sought = cx.try_global::<Sought>();
         let sought = sought.filter(|s| !s.word.is_empty() && s.window == window.window_handle().window_id());
         for range in sought.map_or_default(|s| matches(&layout.text(), &s.word)) {
-            mark(&layout, &range, bounds.right(), alpha(Theme::of(cx).warn, 0.35), window);
+            mark(&layout, &range, bounds.right(), alpha(Theme::of(cx).info, 0.35), window);
         }
         self.point(&layout, bounds.right(), window, cx);
         self.text.paint(None, inspector, bounds, state, &mut (), window, cx);
@@ -251,7 +251,7 @@ impl Words {
         };
         let text = layout.text();
         let range = bytes(&text, range.start)..bytes(&text, range.end);
-        mark(layout, &range, right, alpha(Theme::of(cx).primary, 0.35), window);
+        mark(layout, &range, right, Theme::of(cx).selection, window);
         if let Some(at) = layout.position_for_index(range.start) {
             let seen = Bounds::from_corners(at, at + point(px(1.), layout.line_height()));
             cx.global_mut::<Pointed>().seen = Some(seen);

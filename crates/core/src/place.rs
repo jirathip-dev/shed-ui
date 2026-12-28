@@ -25,7 +25,8 @@ pub fn pull_place(thread: &Thread, git: Option<&Git>) -> Option<String> {
     let number = link.trim_end_matches('/').rsplit('/').next()?;
     let mut repos = git.map_or_default(|g| g.repos.iter());
     let repo = repos.find(|r| r.pull_request.as_ref() == Some(link));
-    let project = within(thread.project.as_ref()?, repo.and_then(|r| r.name.as_deref()));
+    let known = repo.map_or(thread.pull_repo.as_deref(), |r| r.name.as_deref());
+    let project = within(thread.project.as_ref()?, known);
     Some(format!("pull/{project}/{number}"))
 }
 
@@ -60,6 +61,8 @@ mod tests {
             ..Git::default()
         };
         assert_eq!(pull_place(&thread, Some(&git)).as_deref(), Some("pull/p~web/7"));
+        thread.pull_repo = Some("web".into());
+        assert_eq!(pull_place(&thread, None).as_deref(), Some("pull/p~web/7"));
         thread.project = None;
         assert_eq!(pull_place(&thread, Some(&git)), None);
     }

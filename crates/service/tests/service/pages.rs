@@ -3,56 +3,16 @@ use std::path::Path;
 use crate::rig::{rig, rows, until};
 use serde_json::json;
 use shed_client::proto::Method;
-use shed_ui_core::{PageCall, menu};
+use shed_ui_core::{Block, PageCall, menu};
 
 #[test]
-fn a_workflow_goes_on_when_its_agent_is_done_asks_and_uses_the_answer() {
-    let rig = rig();
-    let project = rig.project(false);
-    let steps = "Plan it\n---\nask: Shall I?\n---\nDo {{answer}} after {{last}}\n---\nalso: Write docs";
-    let made = rig
-        .act(
-            "workflow.save",
-            &[("name", "Ship"), ("project", &project.id), ("steps", steps)],
-        )
-        .unwrap();
-    let flow = made.place.unwrap().replace("workflow/", "");
-    let run = rig.act("workflow.run", &[("id", &flow)]).unwrap().place.unwrap();
-    let thread = until("the first step", || {
-        rig.session.store().snapshot.threads.first().cloned()
-    });
-    until("the first prompt", || (rig.prompts().len() == 1).then_some(()));
-    rig.finish(&thread.id, "Plan it", "the plan");
-    until("the question", || {
-        rig.hub.step_runs();
-        rig.page(&run)
-            .actions
-            .iter()
-            .any(|a| a.act == "run.answer")
-            .then_some(())
-    });
-    let id = run.replace("run/", "");
-    rig.act("run.answer", &[("id", &id), ("answer", "yes")]).unwrap();
-    until("both last prompts", || (rig.prompts().len() == 3).then_some(()));
-    let sent = rig.prompts().join("\n");
-    assert!(
-        sent.contains("Do yes after the plan") && sent.contains("Write docs"),
-        "{sent}"
-    );
-    let ids: Vec<String> = rig
-        .session
-        .store()
-        .snapshot
-        .threads
-        .iter()
-        .map(|t| t.id.clone())
-        .collect();
-    assert_eq!(ids.len(), 2);
-    for id in &ids {
-        rig.finish(id, "x", "done");
-    }
-    rig.hub.step_runs();
-    assert_eq!(rows(&rig.page(&run))[0].tags[0].text, "Done");
+fn an_older_app_hears_where_the_widgets_went() {
+    let page = rig().page("widgets");
+    let [Block::Empty { text }] = &page.blocks[..] else {
+        panic!("{page:?}")
+    };
+    assert!(text.contains("on Home now") && page.actions.is_empty(), "{text}");
+    assert!(menu::SETTINGS.iter().all(|s| s.place != "widgets"));
 }
 
 #[test]

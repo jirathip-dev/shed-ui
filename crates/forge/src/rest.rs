@@ -23,7 +23,6 @@ pub struct Rest {
 enum Way {
     Bearer,
     Named(String),
-    Bare,
 }
 
 fn client() -> Option<&'static Client> {
@@ -49,7 +48,6 @@ fn why(status: u16, said: &str) -> String {
         "/error",
         "/error_description",
         "/errors/0/message",
-        "/errorMessages/0",
         "/detail",
         "/title",
     ];
@@ -105,8 +103,7 @@ impl Rest {
         let token = site.token.clone().filter(|_| safe_for_token(&site.web));
         let (way, token) = match (site.kind.as_str(), token) {
             ("azure", token) => (Way::Named(String::new()), token),
-            ("linear", token) => (Way::Bare, token),
-            ("bitbucket" | "jira", Some(both)) => match both.split_once(':') {
+            ("bitbucket", Some(both)) => match both.split_once(':') {
                 Some((name, token)) => (Way::Named(name.to_owned()), Some(token.to_owned())),
                 None => (Way::Bearer, Some(both)),
             },
@@ -132,7 +129,6 @@ impl Rest {
             request = match &self.way {
                 Way::Named(name) => request.basic_auth(name, Some(token)),
                 Way::Bearer => request.header(AUTHORIZATION, secret(&format!("Bearer {token}"))?),
-                Way::Bare => request.header(AUTHORIZATION, secret(token)?),
             };
         }
         Ok(request)
@@ -248,11 +244,7 @@ mod tests {
     fn a_refusal_says_why_in_the_sites_own_words() {
         assert_eq!(why(409, r#"{"message":["Already exists"]}"#), "Already exists");
         assert_eq!(why(400, r#"{"error":"bad base"}"#), "bad base");
-        assert_eq!(why(400, r#"{"errorMessages":["No such project"]}"#), "No such project");
-        assert_eq!(
-            why(400, r#"{"errorMessages":[],"errors":{"summary":"Too long"}}"#),
-            "summary: Too long"
-        );
+        assert_eq!(why(400, r#"{"errors":{"summary":"Too long"}}"#), "summary: Too long");
         assert_eq!(why(500, "<html>"), "The site answered 500");
     }
 }

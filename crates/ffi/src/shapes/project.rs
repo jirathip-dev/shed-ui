@@ -100,5 +100,6 @@ pub struct Shared {
     pub scripts: Vec<Script>,
     pub layout: Option<Layout>,
     pub files: Option<Extent>,
+    pub tests: Vec<String>,
     pub wrong: Option<String>,
 }

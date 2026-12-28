@@ -1,6 +1,9 @@
 use shed_ui_core::call::{Picked, StartThread};
 use shed_ui_core::store::Sections;
-use shed_ui_core::{Access, Approval, Choice, Defaults, Limit, Linked, Moved, Status, Thread, ThreadCall, Tie};
+use shed_ui_core::{
+    Access, Approval, Before, Choice, Deed, Defaults, Doing, Hand, Limit, Linked, Moved, Pull, Pulls, Stand, Status,
+    Thread, ThreadCall, Tie,
+};
 
 #[uniffi::remote(Enum)]
 pub enum ThreadCall {
@@ -175,6 +178,7 @@ pub struct Thread {
     pub window: u64,
     pub pull_request: Option<String>,
     pub pull_state: Option<String>,
+    pub pull_repo: Option<String>,
     pub watched: bool,
     pub linked: Vec<Linked>,
     pub snoozed: Option<u64>,
@@ -184,10 +188,73 @@ pub struct Thread {
     pub group: Option<String>,
     pub rank: Option<u64>,
     pub next: Option<String>,
+    pub unsent: Option<u64>,
     pub limit: Option<Limit>,
-    pub guest: Option<u32>,
     pub moved: Option<Moved>,
     pub glass: Option<String>,
+    pub doing: Option<Doing>,
+    pub stood: Option<u64>,
+    pub finished: Option<u64>,
+    pub merged: Option<u64>,
+    pub agents: Vec<Hand>,
+}
+
+#[uniffi::remote(Record)]
+pub struct Hand {
+    pub agent: String,
+    pub model: Option<String>,
+}
+
+#[uniffi::remote(Record)]
+pub struct Pull {
+    pub name: String,
+    pub title: String,
+    pub link: String,
+    pub place: Option<String>,
+    pub state: Option<String>,
+    pub merged: Option<u64>,
+}
+
+#[uniffi::remote(Record)]
+pub struct Pulls {
+    pub text: String,
+    pub count: u32,
+    pub state: Option<String>,
+}
+
+#[uniffi::remote(Record)]
+pub struct Doing {
+    pub deed: Deed,
+    pub since: u64,
+    pub before: Option<Before>,
+}
+
+#[uniffi::remote(Record)]
+pub struct Before {
+    pub deed: Deed,
+    pub secs: u64,
+}
+
+#[uniffi::remote(Enum)]
+pub enum Deed {
+    Reading,
+    Writing,
+    Testing,
+    Reviewing,
+    Working,
+}
+
+#[uniffi::remote(Enum)]
+pub enum Stand {
+    NeedsYou,
+    Failed,
+    Starting,
+    Working,
+    Reading,
+    Writing,
+    Testing,
+    Reviewing,
+    Done,
 }
 
 #[uniffi::remote(Record)]
@@ -203,6 +270,7 @@ pub struct Linked {
     pub kind: Tie,
     pub title: String,
     pub state: Option<String>,
+    pub merged: Option<u64>,
 }
 
 #[uniffi::remote(Enum)]

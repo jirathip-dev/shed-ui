@@ -46,12 +46,17 @@ extension Tile.Pressed {
 }
 
 extension Model {
-    func tile() async {
+    func tile() async { await alone(tileOnce) }
+
+    private func tileOnce() async {
         for (file, pressed) in Tile.waiting() {
             do {
-                _ = try await post(pressed.command)
+                _ = try await post(pressed.command, once: pressed.id.uuidString)
+            } catch Trouble.Refused(let message) {
+                notice = message
             } catch {
                 notice = message(error)
+                continue
             }
             try? FileManager.default.removeItem(at: file)
         }
@@ -82,13 +87,18 @@ extension Model {
 
 struct TileCard: View {
     let board: Board
+    var about = ""
     @Environment(Model.self) private var model
     @State private var telling = false
 
     var body: some View {
         let tile = Tile(board)
         VStack(alignment: .leading, spacing: 10) {
-            Text(tile.title).font(.subheadline.weight(.medium))
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text(tile.title).font(.subheadline.weight(.medium))
+                Spacer(minLength: 0)
+                if !about.isEmpty { Text(about).font(.caption).foregroundStyle(Tone.muted).lineLimit(1) }
+            }
             TileFace(tile: tile) { at, name, tap, label in
                 Button {
                     if tap == .push { model.push(tile, at) } else {
@@ -100,8 +110,7 @@ struct TileCard: View {
             Button("Add to Home Screen", systemImage: "plus.app") { telling = true }.font(.footnote)
         }
         .padding(14)
-        .background(Tone.card, in: .rect(cornerRadius: 12))
-        .overlay(RoundedRectangle(cornerRadius: 12).stroke(Tone.border))
+        .modifier(Raised())
         .task(id: board) { await model.tile() }
         .alert("Add “\(board.title)”", isPresented: $telling) {
             Button("OK") {}

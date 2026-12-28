@@ -48,7 +48,7 @@ Do that only with signed calls, and never for the whole service.
 ## While this computer is off
 
 A call to this computer is lost while it sleeps. A [linked computer](computers.md) that stays on can take the calls
-instead: choose **Have them held…** on the page of a task or a workflow with a web hook. The link must allow more than
+instead: choose **Have them held…** on the page of a task with a web hook. The link must allow more than
 reading.
 
 - Every web hook of this computer then has a second address, on that computer. Give the sender that one. The page shows

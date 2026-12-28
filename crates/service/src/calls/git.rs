@@ -4,7 +4,7 @@ use shed_client::Calls as _;
 use shed_ui_core::place::parted;
 use shed_ui_core::{Body, Event, GitCall, Linked, Reply, Tie};
 
-use super::branch::told;
+use crate::db::Carry;
 use crate::hub::Hub;
 use crate::repos::{Kind, inner};
 use crate::{Error, fail};
@@ -91,6 +91,7 @@ impl Hub {
             kind: Tie::Pull,
             title: title.to_owned(),
             state: Some("open".into()),
+            merged: None,
         };
         let was = self.world().thread(parted(thread).0)?.pull_request.clone();
         let own = at.kind == Kind::Own || was.is_none();
@@ -170,13 +171,12 @@ impl Hub {
         if world.thread(id)?.status.busy() {
             return fail("A message started the agent again, so nothing went back");
         }
-        let mut left = world.fold(id)?.items.clone();
-        left.retain(|i| i.id < item);
-        let carry = told(&left);
+        world.fold(id)?;
         world.catch_up()?;
+        world.show_missed(id)?;
         let mut record = world.live(id)?.record.clone();
         let old = record.thread.session.take();
-        (record.approval, record.carry, record.transcript, record.tip) = (None, carry, None, None);
+        (record.approval, record.carry, record.tip) = (None, Some(Carry::Talk), None);
         (record.thread.used, record.thread.window) = (0, 0);
         world.hide(old)?;
         world.db.cut(&record, item, u64::MAX)?;

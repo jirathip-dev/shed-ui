@@ -1,16 +1,20 @@
 mod dialogs;
 mod folders;
+mod glance;
 mod menu;
 mod nap;
+mod places;
 mod relocate;
+mod row;
 mod shelf;
 mod undo;
 mod view;
 
 use std::collections::BTreeSet;
+use std::time::Duration;
 
 use gpui::prelude::*;
-use gpui::{AnyElement, Context, Div, Entity, Focusable as _, KeyDownEvent, Subscription, Window, actions};
+use gpui::{AnyElement, Context, Div, Entity, Focusable as _, KeyDownEvent, Subscription, Task, Window, actions};
 use serde::{Deserialize, Serialize};
 use shed_ui_kit::{Field, FieldEvent, Icon};
 
@@ -30,11 +34,13 @@ actions!(
         Next,
         Previous,
         Undo,
-        ByProject
+        ByProject,
+        ShowDetails
     ]
 );
 
 const ID: &str = "sidebar";
+const TICK: Duration = Duration::from_secs(20);
 
 #[derive(Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -59,6 +65,11 @@ pub(crate) const FEATURE: Feature = Feature {
             .everywhere::<ToggleSidebar>(),
         Key::new::<Next>("next", "Next thread", "cmd-shift-]", 18).item("View", 40, "Next Thread"),
         Key::new::<Previous>("previous", "Previous thread", "cmd-shift-[", 19).item("View", 41, "Previous Thread"),
+        Key::new::<ShowDetails>("glance", "Show or hide the details of the thread's row", "cmd-i", 62).item(
+            "View",
+            42,
+            "Details of the Row",
+        ),
         Key::new::<Undo>("undo-move", "Take back what moved a thread", "cmd-z", 60),
     ],
     offers: &[
@@ -74,6 +85,10 @@ pub(crate) const FEATURE: Feature = Feature {
 pub struct Sidebar {
     here: Entity<Here>,
     search: Entity<Field>,
+    seeking: bool,
+    tall: f32,
+    pointed: Option<String>,
+    pointing: Option<(String, Task<()>)>,
     unfolded: BTreeSet<&'static str>,
     own: Own,
     picked: BTreeSet<String>,
@@ -90,11 +105,12 @@ impl Asks for Sidebar {
 impl Part for Sidebar {
     fn new(here: Entity<Here>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let search = cx.new(|cx| Field::new("Search threads", cx));
-        let held = cx.subscribe_in(&search, window, |this, _, event, _, cx| {
-            if *event == FieldEvent::Changed {
-                this.resection(cx);
-            }
+        let held = cx.subscribe_in(&search, window, |this, _, event, window, cx| match event {
+            FieldEvent::Changed => this.resection(cx),
+            FieldEvent::Escape => this.sought(window, cx),
+            _ => {}
         });
+        Self::tick(&here, cx);
         let own = here.read(cx).prefs.own(ID);
         Self {
             here,
@@ -102,6 +118,10 @@ impl Part for Sidebar {
             picked: BTreeSet::new(),
             moved: Vec::new(),
             search,
+            seeking: false,
+            tall: 0.,
+            pointed: None,
+            pointing: None,
             unfolded: BTreeSet::from(["Working"]),
             _held: held,
         }
@@ -112,6 +132,7 @@ impl Part for Sidebar {
     }
 
     fn slot(&mut self, _: &Slot, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        self.tall = f32::from(window.viewport_size().height);
         let foot = fill(&self.here, &Slot::SidebarFoot, window, cx);
         Some(self.body(foot, cx).into_any_element())
     }
@@ -122,6 +143,7 @@ impl Part for Sidebar {
             News::Undo => self.undo(window, cx),
             News::Next => self.onward(cx),
             News::Search => self.find(window, cx),
+            News::Entered => self.unpoint(cx),
             _ => {}
         }
     }
@@ -136,6 +158,7 @@ impl Part for Sidebar {
         let root = on::<_, Next>(root, this, |this, _, cx| this.step(true, cx));
         let root = on::<_, Undo>(root, this, |this, _, cx| this.tell_all(News::Undo, cx));
         let root = on::<_, ByProject>(root, this, |this, _, cx| this.by_project(cx));
+        let root = on::<_, ShowDetails>(root, this, |this, _, cx| this.point_here(cx));
         let root = on::<_, Previous>(root, this, |this, _, cx| this.step(false, cx));
         let this = this.clone();
         root.on_key_down(move |event: &KeyDownEvent, _, cx| {
@@ -150,7 +173,29 @@ impl Part for Sidebar {
 }
 
 impl Sidebar {
-    fn find(&self, window: &mut Window, cx: &mut Context<Self>) {
+    fn tick(here: &Entity<Here>, cx: &Context<Self>) {
+        let here = here.downgrade();
+        cx.spawn(async move |_, cx| {
+            loop {
+                cx.background_executor().timer(TICK).await;
+                if here.update(cx, |_, cx| cx.notify()).is_err() {
+                    return;
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn sought(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.seeking = false;
+        self.search.update(cx, |field, cx| field.set("", cx));
+        self.resection(cx);
+        window.blur(cx);
+        cx.notify();
+    }
+
+    fn find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.seeking = true;
         self.set_prefs(|p| p.sidebar_open = true, cx);
         let handle = self.search.focus_handle(cx);
         window.focus(&handle, cx);
@@ -167,12 +212,7 @@ impl Sidebar {
     }
 
     fn new_thread(&self, cx: &mut Context<Self>) {
-        let here = self.here.read(cx);
-        let last = || here.snap.newest().map(|p| p.id.clone());
-        let project = match &here.open {
-            Some(open) => open.thread.project.clone(),
-            None => here.filter.clone().or_else(last),
-        };
+        let project = self.here.read(cx).next_project();
         self.show(View::Draft(project), cx);
     }
 

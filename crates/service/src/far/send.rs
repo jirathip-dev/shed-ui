@@ -3,13 +3,13 @@ use std::sync::Arc;
 
 use reqwest::StatusCode;
 use serde::{Deserialize, Serialize};
-use shed_ui_core::{Access, Body, Item, Moved};
+use shed_ui_core::{Access, Body, Hand, Item, Moved};
 use shed_ui_forge::{git, parcel};
 
 use super::after::{Said, moving, new_way, unknown};
 use super::{Computer, SLOW, Way, client, repository};
 use crate::db::Record;
-use crate::hub::Hub;
+use crate::hub::{Hub, Live};
 use crate::outside::{Level, MOST};
 use crate::repos::{Kind, inner};
 use crate::{Error, fail, now};
@@ -37,6 +37,9 @@ pub struct Load {
     pub id: Option<String>,
     pub title: String,
     pub agent: String,
+    /// The agents it had; none from an older shed-ui.
+    #[serde(default)]
+    pub agents: Vec<Hand>,
     pub model: Option<String>,
     pub effort: Option<String>,
     pub access: Access,
@@ -106,6 +109,18 @@ enum Cargo {
     Folder,
     Code(Code),
     Missing(String),
+}
+
+const LATER: &str = "It is not known yet what becomes of a stop";
+
+fn goes_itself(live: &Live) -> Result<(), Error> {
+    if live.held_back() || live.record.goes_on().is_some() {
+        return fail(LATER);
+    }
+    if live.record.parked {
+        return fail("You stopped its agent. Move it from its menu when you want that");
+    }
+    Ok(())
 }
 
 impl Hub {
@@ -223,6 +238,7 @@ impl Hub {
             id: Some(way.id.clone()),
             title: thread.title.clone(),
             agent: thread.agent.clone(),
+            agents: thread.crew(),
             model: thread.model.clone(),
             effort: thread.effort.clone(),
             access: thread.access,
@@ -258,6 +274,9 @@ impl Hub {
 
     fn depart(self: &Arc<Self>, trip: &Trip, waited: bool) -> Result<Went, Error> {
         let _alone = self.doing.alone(&moving(&trip.thread));
+        if waited {
+            goes_itself(self.world().live(&trip.thread)?)?;
+        }
         let record = self.may_move(&trip.thread)?;
         let computer = self.computer(&trip.computer)?;
         if computer.level == Level::Read {
@@ -311,7 +330,11 @@ impl Hub {
 
     fn claim(&self, trip: &Trip, way: &Way, computer: &Computer, waited: bool) -> Result<Record, Error> {
         let mut world = self.world();
-        let record = world.live(&trip.thread)?.record.clone();
+        let live = world.live(&trip.thread)?;
+        if waited {
+            goes_itself(live)?;
+        }
+        let record = live.record.clone();
         if record.thread.status.busy() || !record.held.is_empty() {
             return fail("A message came in meanwhile, so the thread stays here");
         }
@@ -333,15 +356,16 @@ impl Hub {
         self.follow_moves(now());
         let due: Vec<Trip> = {
             let world = self.world();
-            let records = world.threads.values().map(|l| &l.record);
-            let ready = records.filter(|r| !r.thread.status.busy());
-            ready.filter_map(|r| r.going.clone()).collect()
+            let ready = world.threads.values().filter(|l| !l.record.thread.status.busy());
+            let ready = ready.filter(|l| !l.held_back());
+            ready.filter_map(|l| l.record.going.clone()).collect()
         };
         for trip in due {
             let text = match self.depart(&trip, true) {
                 Ok(Went::There(_)) => continue,
                 Ok(Went::Unsure(why)) => why,
                 Ok(Went::Missing(_)) => stays("It does not have this project. Move the thread from its menu to add it"),
+                Err(e) if e.0 == LATER => continue,
                 Err(e) => stays(&e.0),
             };
             let mut world = self.world();
@@ -356,7 +380,11 @@ impl Hub {
                 r.going = None;
                 r.stay_with(trip.next.clone());
             };
-            world.edit(&trip.thread, &emit, stay).ok();
+            if world.edit(&trip.thread, &emit, stay).is_ok()
+                && let Ok(live) = world.live(&trip.thread)
+            {
+                emit(live.waits(&trip.thread));
+            }
             world.say(&trip.thread, &emit, Body::Note { text }).ok();
         }
     }

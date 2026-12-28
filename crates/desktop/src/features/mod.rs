@@ -11,7 +11,7 @@ mod far;
 mod files;
 mod fork;
 mod glass;
-mod guests;
+mod home;
 mod limits;
 mod linked;
 mod pages;
@@ -45,7 +45,7 @@ pub(crate) static FEATURES: &[Feature] = &[
     files::FEATURE,
     fork::FEATURE,
     glass::FEATURE,
-    guests::FEATURE,
+    home::FEATURE,
     limits::FEATURE,
     linked::FEATURE,
     pages::FEATURE,

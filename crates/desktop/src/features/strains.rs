@@ -115,15 +115,15 @@ impl Strains {
             .pr(px(5.))
             .py(px(6.))
             .rounded(px(9.))
-            .bg(alpha(t.warn, 0.09))
+            .bg(alpha(t.bad, 0.09))
             .cursor_pointer()
             .on_click(cx.listener(|this, _, _, cx| this.go("diagnostics", cx)))
-            .child(icon(Icon::Alert, 14., t.warn))
+            .child(icon(Icon::Alert, 14., t.bad))
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
-                    .child(div().text_size(px(12.5)).text_color(t.warn).child(strain.text.clone()))
+                    .child(div().text_size(px(12.5)).text_color(t.bad).child(strain.text.clone()))
                     .child(
                         div()
                             .text_size(px(11.5))

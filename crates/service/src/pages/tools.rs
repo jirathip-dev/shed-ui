@@ -293,6 +293,9 @@ impl Hub {
             }
             "own" => {
                 let (mut off, group) = (self.withheld(), args.need("group")?);
+                if !GROUPS.iter().any(|g| g.id == group) {
+                    return fail("There are no such tools");
+                }
                 let count = off.len();
                 off.retain(|o| o != group);
                 if off.len() == count {

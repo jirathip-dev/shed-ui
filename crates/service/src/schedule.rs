@@ -1,4 +1,5 @@
-use std::sync::Arc;
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use jiff::civil::{Date, DateTime, Time};
 use jiff::{Timestamp, ToSpan as _, Zoned};
@@ -6,9 +7,10 @@ use serde::{Deserialize, Serialize};
 use shed_ui_core::call::StartThread;
 use shed_ui_core::{Access, Reply};
 
-use crate::db::Held;
+use crate::calls::BUSY;
+use crate::db::{Held, Record};
 use crate::hooks::Hook;
-use crate::hub::{Hub, Seat};
+use crate::hub::{Hub, Seat, World};
 use crate::{Error, fail};
 
 /// When a task runs, in this computer's time zone.
@@ -36,11 +38,10 @@ pub enum Aim {
 pub struct Ran {
     pub at: u64,
     pub thread: Option<String>,
-    pub run: Option<String>,
     pub error: Option<String>,
 }
 
-/// A prompt or a workflow that starts by itself.
+/// A prompt that goes out by itself.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Schedule {
     pub id: String,
@@ -48,7 +49,6 @@ pub struct Schedule {
     /// None: every run gets a folder of its own.
     pub project: Option<String>,
     pub prompt: String,
-    pub workflow: Option<String>,
     pub agent: Option<String>,
     pub access: Access,
     pub worktree: bool,
@@ -65,7 +65,39 @@ pub struct Schedule {
     pub hook: Option<Hook>,
     pub on: bool,
     pub next: Option<u64>,
+    /// The name of the run whose time has come, until it began.
+    #[serde(default)]
+    pub waiting: Option<String>,
     pub ran: Vec<Ran>,
+}
+
+const OFF: &str = "The task was switched off";
+const FIRST_WAIT: u64 = 10;
+const LONGEST_WAIT: u64 = 300;
+
+/// How long each task that could not start waits, and when it is tried again.
+#[derive(Default)]
+pub struct Tries(Mutex<BTreeMap<String, (u64, u64)>>);
+
+impl Tries {
+    fn all(&self) -> MutexGuard<'_, BTreeMap<String, (u64, u64)>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn rests(&self, task: &str, now: u64) -> bool {
+        self.all().get(task).is_some_and(|(_, next)| *next > now)
+    }
+
+    fn keep(&self, waits: impl Fn(&str) -> bool) {
+        self.all().retain(|task, _| waits(task));
+    }
+
+    fn failed(&self, task: &str, now: u64) {
+        let mut all = self.all();
+        let (wait, next) = all.entry(task.to_owned()).or_default();
+        *wait = (*wait * 2).clamp(FIRST_WAIT, LONGEST_WAIT);
+        *next = now.saturating_add(*wait);
+    }
 }
 
 fn clock(text: &str) -> Result<Time, Error> {
@@ -157,8 +189,30 @@ impl Schedule {
         let stamp = Timestamp::from_second(i64::try_from(now).unwrap_or(0)).map_err(|e| Error(e.to_string()))?;
         let next = self.when.after(&stamp.to_zoned(jiff::tz::TimeZone::system()))?;
         self.next = next.as_ref().map(unix);
-        self.on = self.on && (self.next.is_some() || self.when == When::Called);
+        self.on = self.on && self.more();
         Ok(())
+    }
+
+    fn due(&self, now: u64) -> bool {
+        self.waiting.is_some() || (self.on && self.next.is_some_and(|at| at <= now))
+    }
+
+    fn note(&mut self, ran: Ran) {
+        self.ran.insert(0, ran);
+        self.ran.truncate(20);
+    }
+
+    fn more(&self) -> bool {
+        self.next.is_some() || self.when == When::Called
+    }
+
+    fn wanted(&self, world: &World) -> Result<(), Error> {
+        let all: Vec<Self> = world.db.get("schedules")?.unwrap_or_default();
+        let same = |t: &Self| t.id == self.id && t.waiting == self.waiting;
+        if self.waiting.is_none() || all.iter().any(same) {
+            return Ok(());
+        }
+        fail(OFF)
     }
 }
 
@@ -171,30 +225,96 @@ impl Hub {
     pub fn with_schedules<T>(&self, change: impl FnOnce(&mut Vec<Schedule>) -> Result<T, Error>) -> Result<T, Error> {
         let world = self.world();
         let mut all: Vec<Schedule> = world.db.get("schedules")?.unwrap_or_default();
+        let before = all.clone();
         let out = change(&mut all)?;
-        world.db.set("schedules", &all)?;
+        if all != before {
+            world.db.set("schedules", &all)?;
+        }
         Ok(out)
     }
 
     /// Start every task that is due and whose last thread is no longer working.
     pub fn run_due(self: &Arc<Self>, now: u64) {
-        for task in self.schedules() {
-            if !task.on || task.next.is_none_or(|at| at > now) {
-                continue;
+        if self.world().shed.is_some() {
+            let tasks = self.schedules();
+            self.tries
+                .keep(|id| tasks.iter().any(|t| t.id == id && t.waiting.is_some()));
+            for task in tasks {
+                self.run_on_time(&task, now).ok();
             }
-            let ran = task.ran.first().and_then(|r| r.thread.as_ref());
-            let last = task.thread.as_ref().or(ran).filter(|_| !task.joins);
-            if last.is_some_and(|id| self.world().thread(id).is_ok_and(|t| t.status.busy())) {
-                continue;
-            }
-            self.run_task(&task.id, now, None).ok();
         }
         self.run_gathered(now);
-        self.step_runs();
-        self.mind_flows(now);
     }
 
-    /// Start a task because its time has come, or with the prompt a hook or a person gives it.
+    fn run_on_time(self: &Arc<Self>, task: &Schedule, now: u64) -> Result<(), Error> {
+        let began = task.waiting.as_ref().is_some_and(|name| self.taker(name).is_some());
+        let ran = task.ran.first().and_then(|r| r.thread.as_ref());
+        let last = task.thread.as_ref().or(ran).filter(|_| !task.joins && !began);
+        let busy = last.is_some_and(|id| self.world().thread(id).is_ok_and(|t| t.status.busy()));
+        if busy || self.tries.rests(&task.id, now) || !task.due(now) {
+            return Ok(());
+        }
+        let task = self.with_schedules(|all| {
+            let Some(task) = all.iter_mut().find(|t| t.id == task.id && t.due(now)) else {
+                return fail(OFF);
+            };
+            if task.waiting.is_none() {
+                task.plan(now)?;
+                (task.on, task.waiting) = (true, Some(crate::auth::new_id()?));
+            }
+            Ok(task.clone())
+        })?;
+        let ran = self.try_task(&task, now);
+        if ran.error.as_deref() == Some(BUSY) {
+            return Ok(());
+        }
+        let hopeful = ran.error.is_some() && self.can_run(&task);
+        self.with_schedules(|all| {
+            let Some(own) = all.iter_mut().find(|t| t.id == task.id) else {
+                return Ok(());
+            };
+            let again = own.waiting == task.waiting && hopeful && !own.more();
+            if again {
+                self.tries.failed(&task.id, now);
+            }
+            if again && own.ran.first().is_some_and(|last| last.error == ran.error) {
+                return Ok(());
+            }
+            if own.waiting == task.waiting && !again {
+                (own.on, own.waiting) = (own.on && own.more(), None);
+            }
+            if ran.error.as_deref() != Some(OFF) {
+                own.note(ran);
+            }
+            Ok(())
+        })
+    }
+
+    fn can_run(&self, task: &Schedule) -> bool {
+        let world = self.world();
+        let thread = task
+            .thread
+            .as_ref()
+            .is_none_or(|id| world.thread(id).is_ok_and(|t| !t.archived));
+        thread && task.project.as_ref().is_none_or(|id| world.project(id).is_ok())
+    }
+
+    fn try_task(self: &Arc<Self>, task: &Schedule, now: u64) -> Ran {
+        match self.launch(task) {
+            Ok(thread) => Ran {
+                at: now,
+                thread: Some(thread),
+                error: None,
+            },
+            Err(e) => Ran {
+                at: now,
+                error: Some(e.0),
+                ..Ran::default()
+            },
+        }
+    }
+
+    /// Start a task because a person or a hook asks for it, with the prompt they give it or its own.
     pub fn run_task(self: &Arc<Self>, id: &str, now: u64, prompt: Option<String>) -> Result<Ran, Error> {
         let mut task = self.with_schedules(|all| {
             let Some(task) = all.iter_mut().find(|t| t.id == id) else {
@@ -206,31 +326,23 @@ impl Hub {
             Ok(task.clone())
         })?;
         task.prompt = prompt.unwrap_or(task.prompt);
-        let ran = match self.launch(&task) {
-            Ok((thread, run)) => Ran {
-                at: now,
-                thread,
-                run,
-                error: None,
-            },
-            Err(e) => Ran {
-                at: now,
-                error: Some(e.0),
-                ..Ran::default()
-            },
-        };
+        task.waiting = None;
+        let ran = self.try_task(&task, now);
         self.with_schedules(|all| {
             if let Some(task) = all.iter_mut().find(|t| t.id == id) {
-                task.ran.insert(0, ran.clone());
-                task.ran.truncate(20);
+                task.note(ran.clone());
             }
             Ok(())
-        })?;
+        })
+        .ok();
         Ok(ran)
     }
 
     fn come_back(self: &Arc<Self>, task: &Schedule, id: &str) -> Result<(), Error> {
-        let thread = self.world().thread(id)?.clone();
+        let (thread, held_back) = {
+            let mut world = self.world();
+            (world.thread(id)?.clone(), world.live(id)?.held_back())
+        };
         if let Some(moved) = &thread.moved {
             self.unbind(id)?;
             return fail(format!("Its thread moved to {}. Make this task there", moved.name));
@@ -238,17 +350,18 @@ impl Hub {
         if thread.archived {
             return fail("Its thread is archived. Bring it back, and settle it to have it out of the way");
         }
-        let busy = thread.status.busy();
+        let busy = thread.status.busy() || held_back;
         if task.aim == Aim::Fresh && !busy {
-            self.clear(id)?;
+            self.clear_when(id, &|world| task.wanted(world))?;
         }
         let prompt = Held {
             text: task.prompt.clone(),
+            once: task.waiting.clone(),
             ..Held::default()
         };
-        self.send_call(id, prompt, task.joins)?;
+        self.send_when(id, prompt, task.joins, &|world| task.wanted(world))?;
         if !busy {
-            self.edit(id, |r| r.quiet = true)?;
+            self.edit(id, |r| r.quiet = true).ok();
         }
         Ok(())
     }
@@ -257,19 +370,37 @@ impl Hub {
     pub fn unbind(&self, thread: &str) -> Result<(), Error> {
         self.with_schedules(|all| {
             let own = all.iter_mut().filter(|t| t.thread.as_deref() == Some(thread));
-            own.for_each(|t| (t.on, t.thread) = (false, None));
+            own.for_each(|t| (t.on, t.thread, t.waiting) = (false, None, None));
             Ok(())
         })
     }
 
-    fn launch(self: &Arc<Self>, task: &Schedule) -> Result<(Option<String>, Option<String>), Error> {
-        if let Some(workflow) = &task.workflow {
-            return Ok((None, Some(self.start_run(workflow)?)));
-        }
+    fn launch(self: &Arc<Self>, task: &Schedule) -> Result<String, Error> {
+        let began = task.waiting.as_ref().and_then(|name| self.taker(name));
         if let Some(thread) = &task.thread {
-            self.come_back(task, thread)?;
-            return Ok((Some(thread.clone()), None));
+            if began.is_none() {
+                self.come_back(task, thread)?;
+            }
+            return Ok(thread.clone());
         }
+        let id = began.map_or_else(|| self.start_task(task), |thread| Ok(thread.id))?;
+        self.edit(&id, |r| {
+            task.name.clone_into(&mut r.thread.title);
+            r.quiet = true;
+        })
+        .ok();
+        if task.aim != Aim::New {
+            self.with_schedules(|all| {
+                let own = all.iter_mut().filter(|t| t.id == task.id);
+                own.for_each(|t| t.thread = Some(id.clone()));
+                Ok(())
+            })
+            .ok();
+        }
+        Ok(id)
+    }
+
+    fn start_task(self: &Arc<Self>, task: &Schedule) -> Result<String, Error> {
         let known = |id: &String| self.world().project(id).cloned();
         let project = task.project.as_ref().map(known).transpose()?;
         let base = self.starting(project.as_ref())?;
@@ -284,21 +415,9 @@ impl Hub {
             project: base.project,
             ..StartThread::default()
         };
-        match self.start_on(start, Seat::New)? {
-            Reply::Thread { thread } => {
-                self.edit(&thread.id, |r| {
-                    task.name.clone_into(&mut r.thread.title);
-                    r.quiet = true;
-                })?;
-                if task.aim != Aim::New {
-                    self.with_schedules(|all| {
-                        let own = all.iter_mut().filter(|t| t.id == task.id);
-                        own.for_each(|t| t.thread = Some(thread.id.clone()));
-                        Ok(())
-                    })?;
-                }
-                Ok((Some(thread.id), None))
-            }
+        let named = |r: &mut Record| r.took.extend(task.waiting.clone());
+        match self.launch_when(start, Seat::New, named, |world| task.wanted(world))? {
+            Reply::Thread { thread } => Ok(thread.id),
             _ => fail("The thread did not start"),
         }
     }
@@ -329,6 +448,21 @@ mod tests {
         let once = |at: &str| When::Once { at: at.into() };
         assert_eq!(next(&once("2030-03-02 08:15"), friday), "2030-03-02 08:15 Sat");
         assert_eq!(next(&once("2030-02-02 08:15"), friday), "never");
+    }
+
+    #[test]
+    fn a_run_that_cannot_start_waits_twice_as_long_each_time_up_to_five_minutes() {
+        let tries = Tries::default();
+        let mut at = Vec::new();
+        for now in (0..1_500).step_by(5).filter(|now| !tries.rests("a", *now)) {
+            tries.failed("a", now);
+            at.push(now);
+        }
+        assert_eq!(at, [0, 10, 30, 70, 150, 310, 610, 910, 1_210]);
+        assert!(!tries.rests("b", 0));
+        tries.failed("b", 1_300);
+        tries.keep(|task| task == "b");
+        assert!(!tries.rests("a", 1_300) && tries.rests("b", 1_300));
     }
 
     #[test]

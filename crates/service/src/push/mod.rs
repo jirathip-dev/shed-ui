@@ -51,13 +51,7 @@ pub struct Desk {
     trouble: Mutex<Option<String>>,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-struct Stand {
-    status: Status,
-    guest: Option<u32>,
-}
-
-type Stands = BTreeMap<String, Stand>;
+type Stands = BTreeMap<String, Status>;
 
 struct News {
     thread: String,
@@ -67,24 +61,18 @@ struct News {
 }
 
 impl News {
-    fn of(thread: &Thread, was: Stand) -> Option<Self> {
-        let wrote = thread.guest_wrote(was.guest);
-        let text = if wrote {
-            "A guest wrote"
-        } else {
-            thread.news(was.status)?
-        };
+    fn of(thread: &Thread, was: Status) -> Option<Self> {
         Some(Self {
             thread: thread.id.clone(),
             title: thread.title.clone(),
-            text,
-            asks: wrote || thread.status == Status::Approval,
+            text: thread.news(was)?,
+            asks: thread.status == Status::Approval,
         })
     }
 
     fn body(&self, titles: bool) -> Value {
         let text = match self.text.split_at_checked(1) {
-            Some((first, rest)) if !titles && !self.text.starts_with("A ") => {
+            Some((first, rest)) if !titles => {
                 format!("A thread {}{rest}", first.to_lowercase())
             }
             _ => self.text.to_owned(),
@@ -97,13 +85,6 @@ impl News {
             },
             "thread": self.thread, "asks": self.asks,
         })
-    }
-}
-
-fn stand(thread: &Thread) -> Stand {
-    Stand {
-        status: thread.status,
-        guest: thread.guest,
     }
 }
 
@@ -239,7 +220,7 @@ impl Hub {
     }
 
     fn push_news(&self, thread: &Thread, stands: &mut Stands) {
-        let was = stands.insert(thread.id.clone(), stand(thread));
+        let was = stands.insert(thread.id.clone(), thread.status);
         if let Some(news) = was.and_then(|was| News::of(thread, was)) {
             self.push_and_note(&news).ok();
         }
@@ -252,12 +233,11 @@ impl Hub {
             let world = hub.world();
             world.threads.values().map(|l| l.record.thread.clone()).collect()
         };
-        let mut stands: Stands = all(&self).iter().map(|t| (t.id.clone(), stand(t))).collect();
+        let mut stands: Stands = all(&self).iter().map(|t| (t.id.clone(), t.status)).collect();
         loop {
             match events.blocking_recv() {
                 Ok((_, Event::Thread { thread })) => {
-                    let new = stand(&thread);
-                    if stands.get(&thread.id) != Some(&new) {
+                    if stands.get(&thread.id) != Some(&thread.status) {
                         self.push_news(&thread, &mut stands);
                     }
                 }

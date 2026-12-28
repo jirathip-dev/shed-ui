@@ -148,17 +148,29 @@ impl Hub {
         found.map_or_else(|_| PathBuf::from(&record.thread.cwd), |c| c.path)
     }
 
-    pub(crate) fn still_on(&self, id: &str, read: Option<String>) -> Result<Option<String>, Error> {
+    fn unsteady(&self, id: &str) -> Result<bool, Error> {
+        let world = self.world();
+        let cwd = &world.thread(id)?.cwd;
+        let mut all = world.threads.values().map(|l| &l.record);
+        Ok(self.moving.has(cwd) || all.any(|r| r.unmade && r.thread.cwd == *cwd))
+    }
+
+    pub(crate) fn still_on(&self, id: &str, read: impl FnOnce() -> Option<String>) -> Result<Option<String>, Error> {
+        let before = self.unsteady(id)?;
+        let read = read();
+        let unsteady = before || self.unsteady(id)?;
         let thread = self.world().thread(id)?.clone();
-        let away = !Path::new(&thread.cwd).exists() || (thread.worktree && read.is_none());
+        let away = unsteady || !Path::new(&thread.cwd).exists() || (thread.worktree && read.is_none());
         Ok(if away { thread.branch } else { read })
     }
 
     pub(crate) fn git(&self, id: &str) -> Result<Reply, Error> {
         let (thread, named) = parted(id);
-        let at = self.checkout(id)?;
-        let mut git = git::status(&at.path);
-        let branch = self.still_on(thread, Some(git.branch.clone()).filter(|b| !b.is_empty()))?;
+        let (at, mut git) = (self.checkout(id)?, Git::default());
+        let branch = self.still_on(thread, || {
+            git = git::status(&at.path);
+            Some(git.branch.clone()).filter(|b| !b.is_empty())
+        })?;
         if named.is_none() && self.world().thread(thread)?.branch != branch {
             self.edit(thread, |r| r.thread.branch = branch)?;
         }

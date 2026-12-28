@@ -9,7 +9,8 @@ use shed_ui_core::fmt::is_picture;
 use shed_ui_core::mention::pasted_name;
 use shed_ui_kit::{Icon, Theme, icon, icon_button, spinner};
 
-use super::{Composer, Drafts};
+use super::drafts::Sent;
+use super::{Begun, Composer};
 use crate::base::here::{News, fresh};
 use crate::base::part::Asks;
 use crate::base::uploads::picture;
@@ -24,6 +25,20 @@ pub struct Attached {
     /// What the service calls it, once it is there.
     pub upload: Option<String>,
     picture: Option<ImageSource>,
+}
+
+impl Sent for Attached {
+    fn id(&self) -> u64 {
+        self.id
+    }
+
+    fn waits(&self) -> bool {
+        self.upload.is_none()
+    }
+
+    fn arrive(&mut self, name: &str) {
+        self.upload = Some(name.to_owned());
+    }
 }
 
 impl Attached {
@@ -66,7 +81,7 @@ impl Composer {
         name: String,
         picture: Option<ImageSource>,
         bytes: impl FnOnce() -> Result<Vec<u8>, String> + Send + 'static,
-        window: &Window,
+        _: &Window,
         cx: &mut Context<Self>,
     ) {
         let Some(session) = self.here.read(cx).session.clone() else {
@@ -84,34 +99,15 @@ impl Composer {
             let bytes = bytes()?;
             session.upload(&name, bytes).await.map_err(|e| e.to_string())
         });
-        cx.spawn_in(window, async move |this, cx| {
+        cx.spawn(async move |_, cx| {
             let sent = sending.await;
-            this.update(cx, |this, cx| {
-                match sent {
-                    Ok(upload) => {
-                        let kept = cx
-                            .default_global::<Drafts>()
-                            .0
-                            .values_mut()
-                            .flat_map(|(_, files)| files);
-                        if let Some(file) = this.attached.iter_mut().chain(kept).find(|a| a.id == id) {
-                            file.upload = Some(upload);
-                        }
-                    }
-                    Err(why) => {
-                        this.attached.retain(|a| a.id != id);
-                        this.notice(why, true, cx);
-                    }
-                }
-                cx.notify();
-            })
-            .ok();
+            cx.update(|cx| cx.default_global::<Begun>().done(id, sent));
         })
         .detach();
     }
 
     pub(super) fn attach_paths(&mut self, paths: &[PathBuf], window: &Window, cx: &mut Context<Self>) {
-        if self.on_page(cx) {
+        if !self.writes(cx) {
             return;
         }
         let (folders, files): (Vec<_>, Vec<_>) = paths.iter().partition(|p| p.is_dir());
@@ -184,7 +180,7 @@ impl Composer {
     }
 
     pub(super) fn pick_files(&self, window: &Window, cx: &mut Context<Self>) {
-        if self.on_page(cx) {
+        if !self.writes(cx) {
             return;
         }
         let picked = cx.prompt_for_paths(PathPromptOptions {

@@ -1,8 +1,8 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-use crate::queue::{send, working};
-use crate::rig::{Rig, kept, rig, serve, texts, until};
+use crate::queue::{cancelled, send, working};
+use crate::rig::{Rig, fake, kept, opened, rig, serve, texts, until};
 use crate::turns::{idle, sent};
 use serde_json::{Value, json};
 use shed_client::proto::{ErrorCode, Method, RpcError};
@@ -28,6 +28,14 @@ pub fn heard(rig: &Rig, id: &str) -> u64 {
     rig.hub.world().live(id).unwrap().heard
 }
 
+pub fn handed(rig: &Rig, id: &str, prompt: &str) {
+    until("the handover", || {
+        let out = rig.hub.world().live(id).unwrap().record.out.clone();
+        let sent = rig.prompts().iter().any(|p| p.contains(prompt));
+        (sent && out.is_none_or(|o| o.handed)).then_some(())
+    });
+}
+
 pub fn end(rig: &Rig, id: &str) {
     rig.emit(id, json!({"event": "reply", "text": "", "stop_reason": "end_turn"}));
 }
@@ -40,7 +48,7 @@ fn ends_late(after: bool) {
     let launching = Arc::clone(&rig.hub.world().live(&id).unwrap().launching);
     let mut door = Some(launching.lock().unwrap());
     let turn = rig.hub.world().live(&id).unwrap().turn;
-    rig.hub.bury(&id, turn);
+    rig.hub.bury(&id, turn).unwrap();
     if rig.hub.world().thread(&id).unwrap().status != Status::Starting {
         rig.call(ThreadCall::Resume { thread: id.clone() });
     }
@@ -125,6 +133,23 @@ fn a_second_try_after_a_restart_hears_everything_the_first_one_was_to_hear() {
     hub.send_left();
     assert_eq!(rig.prompts().len(), 2);
     assert_eq!(looks.load(Ordering::SeqCst), AFTER_THE_REPLAY + 2);
+}
+
+#[test]
+fn a_service_that_outlives_its_shed_finds_no_other_one() {
+    let shed = fake();
+    let dir = tempfile::tempdir().unwrap();
+    let hub = opened(&shed, &dir.path().join("data"), 0).unwrap();
+    assert!(hub.shed().hello().is_ok());
+    let place = shed.socket().to_owned();
+    drop(shed);
+    let taken = place.parent().unwrap();
+    let other = std::fs::create_dir(taken).and_then(|()| std::os::unix::net::UnixListener::bind(&place));
+    let shut = || std::os::unix::net::UnixStream::connect(&hub.config.shed).is_err();
+    until("the end of its own shed", || shut().then_some(()));
+    if other.is_ok() {
+        std::fs::remove_dir_all(taken).unwrap();
+    }
 }
 
 pub fn late_message(rig: &Rig) -> (String, String) {
@@ -410,7 +435,7 @@ fn a_stop_that_shed_did_not_hear_is_said_again() {
     assert!(rig.hub.stop(&id).is_err());
     assert_eq!(
         (rig.hub.world().thread(&id).unwrap().status, kills(&rig)),
-        (Status::Failed, 1)
+        (Status::Starting, 1)
     );
     rig.emit(&id, json!({"event": "turn", "prompt": "Go on", "agent": []}));
     until("the turn", || {
@@ -418,6 +443,27 @@ fn a_stop_that_shed_did_not_hear_is_said_again() {
     });
     deaf.store(false, Ordering::SeqCst);
     rig.hub.stop(&id).unwrap();
+    assert!(cancelled(&rig));
+    rig.emit(&id, json!({"event": "reply", "text": "", "stop_reason": "cancelled"}));
     until("the end", || (!rig.detail(&id).thread.status.busy()).then_some(()));
-    assert_eq!(kills(&rig), 2);
+    assert_eq!(kills(&rig), 1);
+}
+
+#[test]
+fn a_stop_ends_a_turn_that_began_while_shed_was_asked() {
+    let rig = rig();
+    let id = idle(&rig);
+    send(&rig, &id, "Go on", false);
+    until("the prompt", || (sent(&rig, "Go on") == 1).then_some(()));
+    rig.shed.hold(Method::Kill, None);
+    std::thread::scope(|scope| {
+        let stop = scope.spawn(|| rig.hub.stop(&id));
+        until("the kill", || (kills(&rig) == 1).then_some(()));
+        rig.emit(&id, json!({"event": "turn", "prompt": "Go on", "agent": []}));
+        is(&rig, &id, Status::Working);
+        rig.shed.release(Method::Kill, None);
+        stop.join().unwrap().unwrap();
+    });
+    until("the end", || (!rig.detail(&id).thread.status.busy()).then_some(()));
+    assert_eq!(kills(&rig), 1);
 }

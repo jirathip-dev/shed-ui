@@ -7,7 +7,8 @@ use shed_ui_core::{ShelfCall, Status, Thread, ThreadCall};
 use shed_ui_kit::{Icon, Side, Theme, icon, icon_button, item, menu, popover, rule};
 
 use super::Sidebar;
-use crate::base::here::{News, View};
+use crate::base::carried::Carried;
+use crate::base::here::{News, View, Wish};
 use crate::base::naming::{Naming, Words};
 use crate::base::part::Asks;
 use crate::base::text::now;
@@ -16,37 +17,6 @@ pub(super) const OPEN: &str = "Open";
 pub(super) const SETTLED: &str = "Settled";
 const DAY: u64 = 86_400;
 
-/// Threads on their way to another place in the list.
-#[derive(Clone)]
-pub struct Carried {
-    threads: Vec<Thread>,
-    group: Option<String>,
-}
-
-impl Render for Carried {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let t = Theme::of(cx);
-        let title = match (&self.group, self.threads.as_slice()) {
-            (Some(group), _) => group.clone(),
-            (None, [one]) => one.title.clone(),
-            (None, all) => format!("{} threads", all.len()),
-        };
-        div()
-            .max_w(px(220.))
-            .truncate()
-            .px(px(10.))
-            .py(px(5.))
-            .rounded(px(8.))
-            .border_1()
-            .border_color(t.border)
-            .bg(t.popover)
-            .text_color(t.fg)
-            .text_size(px(13.))
-            .shadow_md()
-            .child(title)
-    }
-}
-
 fn ids(threads: &[Thread]) -> Vec<String> {
     threads.iter().map(|t| t.id.clone()).collect()
 }
@@ -54,7 +24,6 @@ fn ids(threads: &[Thread]) -> Vec<String> {
 pub(super) const fn urgency(thread: &Thread) -> u8 {
     match thread.status {
         Status::Approval => 4,
-        _ if matches!(thread.guest, Some(1..)) => 4,
         Status::Failed => 3,
         Status::Starting | Status::Working => 2,
         Status::Idle if thread.unread => 1,
@@ -336,8 +305,7 @@ impl Sidebar {
             .on_drag(carried, |carried, _, _, cx| cx.new(|_| carried.clone()))
             .on_drop(cx.listener(move |this, paths: &ExternalPaths, _, cx| {
                 let paths: Vec<PathBuf> = paths.paths().to_vec();
-                this.show(View::Thread(id.clone()), cx);
-                this.tell_all(News::Attach(paths), cx);
+                this.wish(Wish::Into(View::Thread(id.clone()), News::Attach(paths)), cx);
             }));
         if !open {
             return base;
@@ -351,7 +319,7 @@ impl Sidebar {
             .h(px(2.))
             .rounded_full()
             .invisible()
-            .group_drag_over::<Carried>("thread", move |s| s.visible().bg(t.primary));
+            .group_drag_over::<Carried>("thread", move |s| s.visible().bg(t.info));
         let (at, first) = (thread.clone(), self.first_of(thread, cx));
         base.child(line)
             .on_drop(cx.listener(move |this, carried: &Carried, window, cx| {

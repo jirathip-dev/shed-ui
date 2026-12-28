@@ -39,7 +39,7 @@ fn overview(guide: &Guide, at: (&str, u64)) -> Vec<Block> {
         let row = if stop.look.is_empty() {
             row
         } else {
-            row.tag("Look closely", Tone::Warn)
+            row.tag("Look closely", Tone::Info)
         };
         if seen { row.tone(Tone::Good).into() } else { row.into() }
     };
@@ -53,7 +53,7 @@ fn stop_blocks(stop: &Stop, n: usize, of: usize, at: (&str, u64)) -> Vec<Block> 
     let mut out = vec![section(&stop.title, format!("Stop {} of {of}", n.saturating_add(1)))];
     if !stop.look.is_empty() {
         let look = Row::new(Glyph::Alert, "Look closely").about(&stop.look);
-        out.push(look.tone(Tone::Warn).into());
+        out.push(look.tone(Tone::Info).into());
     }
     if !stop.text.is_empty() {
         out.push(Block::Markdown {
@@ -155,7 +155,7 @@ impl Hub {
         }
         if forge.diff(number).is_ok_and(|now| mark(&now) != guide.of) {
             let row = Row::new(Glyph::Alert, "The pull request changed after this guide was written");
-            page.blocks.push(row.tone(Tone::Warn).into());
+            page.blocks.push(row.tone(Tone::Info).into());
         }
         page.blocks.extend(overview(&guide, at));
     }

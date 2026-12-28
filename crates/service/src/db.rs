@@ -1,29 +1,89 @@
+mod devices;
+mod holds;
+mod kept;
+
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 
-use rusqlite::{Connection, OptionalExtension as _, Transaction, params};
+use rusqlite::types::ValueRef;
+use rusqlite::{Connection, Transaction, params};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
-use shed_ui_core::{Approval, Device, Item, Project, Status, Thread};
+use shed_ui_core::linked::same_item;
+use shed_ui_core::{Approval, Body, Item, Project, Status, Thread, Tie};
 
-use crate::Error;
+use crate::early::{ROOM, Start};
 use crate::far::{Trip, Way};
 use crate::watch::Watch;
+use crate::{Error, fail};
 
 /// A prompt with what is attached to it.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "Saved")]
 pub struct Held {
+    /// What tells it from every other one, also from one with the same words. It never changes.
+    pub key: u64,
     pub text: String,
     pub files: Vec<String>,
     /// The name its client gave it, by which it knows one that comes twice.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub once: Option<String>,
     /// It goes out only when the person sends it.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub by_hand: bool,
-    /// It starts a turn of its own and never joins the running one, like the message of a workflow.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub alone: bool,
+    /// It was queued when the person stopped the thread, and stays until the person goes on.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub rests: bool,
+}
+
+#[derive(Deserialize)]
+struct Saved {
+    #[serde(default)]
+    key: u64,
+    text: String,
+    files: Vec<String>,
+    #[serde(default)]
+    once: Option<String>,
+    #[serde(default)]
+    by_hand: bool,
+    #[serde(default)]
+    alone: bool,
+    #[serde(default)]
+    rests: bool,
+}
+
+impl From<Saved> for Held {
+    fn from(saved: Saved) -> Self {
+        Self {
+            key: saved.key,
+            text: saved.text,
+            files: saved.files,
+            once: saved.once,
+            by_hand: saved.by_hand || saved.alone,
+            rests: saved.rests,
+        }
+    }
+}
+
+impl Default for Held {
+    fn default() -> Self {
+        Self {
+            key: new_key(),
+            text: String::new(),
+            files: Vec::new(),
+            once: None,
+            by_hand: false,
+            rests: false,
+        }
+    }
+}
+
+static LAST: AtomicU64 = AtomicU64::new(0);
+
+fn new_key() -> u64 {
+    LAST.fetch_max(crate::moment(), Ordering::SeqCst);
+    LAST.fetch_add(1, Ordering::SeqCst) + 1
 }
 
 impl Held {
@@ -35,9 +95,14 @@ impl Held {
         }
     }
 
+    /// Whether it is the same prompt, whatever it waits for.
+    pub const fn is(&self, other: &Self) -> bool {
+        self.key == other.key
+    }
+
     /// Whether it has to wait for the running turn to end.
     pub fn keeps_out(&self) -> bool {
-        self.alone || self.text.starts_with('/')
+        self.text.starts_with('/')
     }
 }
 
@@ -57,17 +122,6 @@ pub struct Out {
     pub handed: bool,
 }
 
-/// The turn that a named prompt began, with its first and its last entry.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct Span {
-    pub name: String,
-    pub from: u64,
-    pub to: u64,
-    /// Why it failed, when it did.
-    pub why: Option<String>,
-}
-
 /// A message that went into the running turn, until shed says what became of it.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -84,6 +138,15 @@ pub struct Joining {
     pub next: bool,
 }
 
+/// A stop that was asked for the running turn, until it is known what became of it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Asked {
+    pub at: u64,
+    /// The agent was silent for too long; otherwise the person asked.
+    pub silence: bool,
+}
+
 /// How a turn ended.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct End {
@@ -96,6 +159,15 @@ pub struct End {
 pub struct Tip {
     pub thread: String,
     pub item: u64,
+}
+
+/// What the agent of a thread has to hear before its next prompt.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Carry {
+    Talk,
+    #[serde(untagged)]
+    Text(String),
 }
 
 /// One repository of a worktree that was removed.
@@ -117,16 +189,19 @@ pub struct Record {
     pub terminal: String,
     /// The last shed event its saved timeline holds.
     pub seq: u64,
-    /// Where a session shed already kept has its transcript, until that is read.
-    pub transcript: Option<String>,
+    /// The start of a conversation from outside, until that is read.
+    #[serde(alias = "transcript")]
+    pub start: Option<Start>,
     /// Prompts that wait for the running turn to end.
     pub held: Vec<Held>,
     /// The agent mode the user picked, which wins over the one [`shed_ui_core::Access`] asks for.
     pub mode: Option<String>,
+    /// The mode the service itself chose for an agent that asks first.
+    pub asks_in: Option<String>,
     /// The repository a worktree belongs to.
     pub repo: Option<String>,
-    /// What a new session has to hear first, after the conversation went back.
-    pub carry: Option<String>,
+    /// What a new session has to hear first: all that stands here, or a text from elsewhere.
+    pub carry: Option<Carry>,
     /// Where it branched off, until its own session starts.
     pub tip: Option<Tip>,
     /// What its agent waits for the user to approve.
@@ -150,7 +225,8 @@ pub struct Record {
     pub landing: Option<String>,
     /// The prompt that its agent may not have yet.
     pub out: Option<Out>,
-    /// The person stopped the turn, so nothing held goes out when it ends.
+    /// What an older service wrote when all that is held waits for the person.
+    #[serde(skip_serializing)]
     pub halted: bool,
     /// The turn ended in a way that lets the first held prompt go.
     pub due: bool,
@@ -158,86 +234,61 @@ pub struct Record {
     pub unready: bool,
     /// The names of the prompts it took, its first one and the latest.
     pub took: Vec<String>,
-    /// The name of the prompt that started the latest turn.
-    pub on: Option<String>,
-    /// The entry that began that turn.
-    pub from: u64,
     /// What went into the running turn, until shed says what became of it.
     pub joining: Vec<Joining>,
     /// How the turn ended that is not over yet, because a message that went into it is still open.
     pub end: Option<End>,
+    /// Why that turn failed, in the words of the timeline.
+    pub why: Option<String>,
     /// Its agent is starting or reading its conversation, and says nothing until that is done.
     pub loading: bool,
-    /// What the thread says once the agent that was told to stop is gone.
-    pub farewell: Option<String>,
+    /// The stop that was asked for its turn. Nothing starts by itself until it is settled.
+    pub asked: Option<Asked>,
     /// In how many turns its agent is, as of `seq`.
     pub turns: Option<usize>,
     /// When the usage limit resets that ended a turn which is not over yet.
     pub resets: Option<u64>,
-    /// The person stopped it with a message open, so it does not go on by itself when a usage limit resets.
+    /// The person stopped it, so until the person goes on it does not move, and nothing goes on after a usage limit.
     pub parked: bool,
     /// How often its terminal got a new name, because a message may still have been on its way to the old one.
     pub strays: u32,
-    /// The latest turns of named prompts that ended.
-    pub spans: Vec<Span>,
-    /// It was stopped before its turn began, but its agent could not be told yet.
-    pub unstopped: bool,
     /// A prompt that the agent may have got just before the service stopped.
     pub doubt: Option<Out>,
     /// Its worktree was not made yet, so what lies in its folder is not its own.
     pub unmade: bool,
     /// Which repositories its worktree has to hold, by name, from before it is removed until it is whole again.
     pub trees: BTreeMap<String, Tree>,
-    /// The names of prompts that the person took back before the agent had them.
-    pub back: Vec<String>,
+    /// It reads and judges work, until it changes files itself.
+    pub review: bool,
+    /// Its agent has changed files.
+    pub wrote: bool,
 }
 
 const TOOK: usize = 40;
 
 impl Record {
     pub fn take(&mut self, prompt: &Held) {
-        self.note_name(prompt.once.as_ref());
+        self.note_name(prompt.once.as_deref());
     }
 
     /// Remember the name of something that was done here, so that it is not done again.
-    pub fn note_name(&mut self, name: Option<&String>) {
-        let new = name.filter(|name| !self.took.contains(name)).cloned();
-        self.took.extend(new);
+    pub fn note_name(&mut self, name: Option<&str>) {
+        let new = name.filter(|name| self.took.iter().all(|t| t != name));
+        self.took.extend(new.map(str::to_owned));
         if self.took.len() > TOOK {
             self.took.remove(1);
         }
     }
 
-    /// Remember that the person took a prompt back.
-    pub fn put_back(&mut self, name: Option<String>) {
-        self.back.extend(name);
-        self.back.drain(..self.back.len().saturating_sub(TOOK));
+    /// Note that a turn begins, so nothing of the one before it is open.
+    pub fn begins(&mut self) {
+        (self.out, self.end, self.resets, self.why) = (None, None, None, None);
     }
 
-    /// Remember with which entry the turn of a named prompt ended, and why it failed.
-    pub fn close_turn(&mut self, to: u64, why: Option<&str>) {
-        let Some(name) = self.on.clone() else { return };
-        let (from, why) = (self.from, why.map(str::to_owned));
-        self.spans.retain(|s| s.name != name);
-        self.spans.push(Span { name, from, to, why });
-        self.spans.drain(..self.spans.len().saturating_sub(TOOK));
-    }
-
-    /// Give the turn that begins with entry `next` to its prompt, or to nobody when that is not known.
-    pub fn begins(&mut self, next: u64) {
-        let own = self.out.take().is_some_and(|o| o.item == self.from);
-        let limited = self.end.take().map(|e| e.limited);
-        self.resets = None;
-        if self.unstopped || self.thread.status == Status::Starting {
-            self.from = if own { next } else { self.from };
-        } else if limited == Some(false) || !self.thread.status.busy() {
-            (self.on, self.from) = (None, next);
-        }
-    }
-
-    /// Have messages wait again that the agent may not have got, until the person sends them.
+    /// Have messages wait again that the agent may not have got, until the person sends them. Whoever asked to send one before does not find it any more.
     pub fn wait_again(&mut self, lost: Vec<Joining>) {
         let by_hand = |j: Joining| Held {
+            key: new_key(),
             by_hand: true,
             ..j.prompt
         };
@@ -250,7 +301,7 @@ impl Record {
         let out = self.out.take_if(|o| !o.handed)?;
         self.held.insert(0, out.prompt.clone());
         self.doubt = Some(out.clone()).filter(|o| o.text.is_some());
-        self.halted = true;
+        self.hold_all();
         if self.thread.status == Status::Starting {
             (self.thread.status, self.thread.working_since) = (Status::Failed, None);
             let why = "The service stopped while your message was on its way. The message waits: go on to send it";
@@ -270,35 +321,67 @@ impl Record {
         let prepared = !self.unready || self.thread.status != Status::Starting;
         if !prepared {
             (self.thread.status, self.thread.working_since, self.thread.unread) = (Status::Idle, None, true);
-            self.due = !self.held.is_empty() && !self.halted;
+            self.due = self.first_free().is_some();
         }
         !prepared
     }
 
-    /// Have the words wait here that its agent was to go on with elsewhere, until the person sends them.
-    pub fn stay_with(&mut self, next: Option<String>) {
-        self.halted |= next.is_some();
-        self.held.extend(next.map(|text| Held {
-            text,
-            by_hand: true,
-            ..Held::default()
-        }));
+    /// Learn from its pull requests in which repository the thread's own one is.
+    pub fn place_pull(&mut self) {
+        let own = self.thread.pull_request.as_ref();
+        let of = self.pulls.iter().find(|(_, link)| Some(*link) == own);
+        self.thread.pull_repo = of.map(|(name, _)| name.clone()).filter(|n| !n.is_empty());
     }
 
-    /// Which held prompt may go by itself.
-    pub fn goes_on(&self) -> Option<usize> {
-        self.first_free().filter(|_| self.due && !self.halted)
+    fn mark_merged(&mut self, was: &Thread, now: u64) {
+        let thread = &mut self.thread;
+        let of = |t: &Thread| (t.pull_request.clone(), t.pull_state.clone());
+        if of(thread) == of(was) && thread.linked == was.linked {
+            return;
+        }
+        let open = |link: &str| {
+            was.pulls()
+                .iter()
+                .any(|p| same_item(&p.link, link) && p.state.as_deref() == Some("open"))
+        };
+        let known = |link: &str| {
+            was.pulls()
+                .iter()
+                .find(|p| same_item(&p.link, link))
+                .and_then(|p| p.merged)
+        };
+        let since = |link: &str, state: Option<&str>| {
+            let merged = state == Some("merged");
+            merged.then(|| known(link).or(open(link).then_some(now))).flatten()
+        };
+        let own = thread.pull_request.as_deref();
+        thread.merged = own.and_then(|link| since(link, thread.pull_state.as_deref()));
+        for linked in thread.linked.iter_mut().filter(|l| l.kind == Tie::Pull) {
+            linked.merged = since(&linked.link, linked.state.as_deref());
+        }
     }
 
-    /// The first held prompt that does not wait for the person.
-    pub fn first_free(&self) -> Option<usize> {
-        self.held.iter().position(|h| !h.by_hand)
+    /// Bring what follows from the rest up to date, when the thread was `was` before.
+    pub fn line_up(&mut self, was: &Thread, now: u64) {
+        if self.thread.status != was.status {
+            self.thread.stood = Some(now);
+        }
+        self.mode.take_if(|m| m.trim().is_empty());
+        self.mark_merged(was, now);
+        self.place_pull();
+        let waits = self.thread.status == Status::Idle && self.waits_for_person();
+        self.thread.unsent = waits.then(|| was.unsent.unwrap_or(now));
+        let works = self.thread.status == Status::Working;
+        self.thread.doing.take_if(|_| !works);
+        self.thread.sign_on();
     }
 
     pub fn queued(&self) -> Vec<String> {
         self.held.iter().map(|h| h.text.clone()).collect()
     }
 }
+
+const BROKEN: &str = "One entry could not be read";
 
 pub struct Db(Connection);
 
@@ -315,6 +398,12 @@ const TABLES: &str = "
     CREATE TABLE IF NOT EXISTS devices (id TEXT PRIMARY KEY, hash TEXT NOT NULL UNIQUE, json TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, json TEXT NOT NULL);
 ";
+
+fn entry(id: ValueRef<'_>, json: ValueRef<'_>) -> Option<(u64, Option<Item>)> {
+    let id = u64::try_from(id.as_i64().ok()?).ok()?;
+    let read = json.as_bytes().ok().and_then(|text| serde_json::from_slice(text).ok());
+    Some((id, read.filter(|i: &Item| i.id == id)))
+}
 
 fn keep(tx: &Transaction<'_>, record: &Record) -> Result<(), Error> {
     let json = serde_json::to_string(record)?;
@@ -344,15 +433,55 @@ impl Db {
     }
 
     pub fn records(&self) -> Result<Vec<Record>, Error> {
-        self.all("SELECT json FROM threads")
+        let mut all: Vec<Record> = self.all("SELECT json FROM threads")?;
+        for record in all.iter_mut().filter(|r| r.start.is_some()) {
+            if record.seq != 0 || self.spoke(&record.thread.id)? {
+                record.start.iter_mut().for_each(Start::goes_on);
+            }
+        }
+        Ok(all)
     }
 
+    fn spoke(&self, thread: &str) -> Result<bool, Error> {
+        let own = "SELECT EXISTS (SELECT 1 FROM items WHERE thread = ?1 AND id < ?2)";
+        let room = i64::try_from(ROOM).unwrap_or(i64::MAX);
+        Ok(self.0.query_row(own, params![thread, room], |r| r.get(0))?)
+    }
+
+    /// The entries of a thread. One that makes no sense says so in its place.
     pub fn items(&self, thread: &str) -> Result<Vec<Item>, Error> {
         let mut query = self
             .0
-            .prepare_cached("SELECT json FROM items WHERE thread = ?1 ORDER BY id")?;
-        let rows = query.query_map([thread], |row| row.get::<_, String>(0))?;
-        rows.map(|text| Ok(serde_json::from_str(&text?)?)).collect()
+            .prepare_cached("SELECT id, json FROM items WHERE thread = ?1 ORDER BY id")?;
+        let mut rows = query.query([thread])?;
+        let mut items: Vec<Item> = Vec::new();
+        while let Some(row) = rows.next()? {
+            let Some((id, read)) = entry(row.get_ref(0)?, row.get_ref(1)?) else {
+                continue;
+            };
+            let at = items.last().map_or(0, |i| i.at);
+            items.push(read.unwrap_or_else(|| Item {
+                id,
+                at,
+                body: Body::Note { text: BROKEN.into() },
+            }));
+        }
+        Ok(items)
+    }
+
+    /// Every note of a thread that begins with `start`, with the thread, the oldest of each first.
+    pub fn notes(&self, start: &str) -> Result<Vec<(String, Item)>, Error> {
+        let mut query = self.0.prepare(
+            "SELECT thread, id, json FROM items WHERE json LIKE '%\"type\":\"note\",\"text\":\"' || ?1 || '%' ORDER BY thread, id",
+        )?;
+        let mut rows = query.query([start])?;
+        let mut notes = Vec::new();
+        while let Some(row) = rows.next()? {
+            if let Some((_, Some(item))) = entry(row.get_ref(1)?, row.get_ref(2)?) {
+                notes.push((row.get(0)?, item));
+            }
+        }
+        Ok(notes)
     }
 
     /// Hear every entry that may hold `word`, a thread's oldest first.
@@ -361,11 +490,12 @@ impl Db {
         let sure = plain.max_by_key(|p| p.len()).unwrap_or_default();
         let mut query = self
             .0
-            .prepare("SELECT thread, json FROM items WHERE json LIKE '%' || ?1 || '%' ORDER BY thread, id")?;
+            .prepare("SELECT thread, id, json FROM items WHERE json LIKE '%' || ?1 || '%' ORDER BY thread, id")?;
         let mut rows = query.query([sure])?;
         while let Some(row) = rows.next()? {
-            let (thread, json): (String, String) = (row.get(0)?, row.get(1)?);
-            hear(&thread, &serde_json::from_str(&json)?);
+            if let Some((_, Some(item))) = entry(row.get_ref(1)?, row.get_ref(2)?) {
+                hear(&row.get::<_, String>(0)?, &item);
+            }
         }
         Ok(())
     }
@@ -436,9 +566,14 @@ impl Db {
         Ok(u64::try_from(count).unwrap_or(0))
     }
 
-    /// Give the space of deleted entries back.
+    /// Give the space of deleted entries back. It fails when something else holds the old state of the file.
     pub fn compact(&self) -> Result<(), Error> {
-        Ok(self.0.execute_batch("VACUUM; PRAGMA wal_checkpoint(TRUNCATE);")?)
+        self.0.execute_batch("VACUUM")?;
+        let busy: bool = self.0.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| r.get(0))?;
+        if busy {
+            return fail("Something else reads the database now. Try again in a moment");
+        }
+        Ok(())
     }
 
     pub fn remove_thread(&mut self, id: &str) -> Result<(), Error> {
@@ -448,56 +583,5 @@ impl Db {
         tx.execute("DELETE FROM kv WHERE key = 'applets/' || ?1", [id])?;
         tx.commit()?;
         Ok(())
-    }
-
-    pub fn get<T: DeserializeOwned>(&self, key: &str) -> Result<Option<T>, Error> {
-        let found = self
-            .0
-            .query_row("SELECT json FROM kv WHERE key = ?1", [key], |r| r.get::<_, String>(0));
-        found
-            .optional()?
-            .map(|text| Ok(serde_json::from_str(&text)?))
-            .transpose()
-    }
-
-    pub fn set<T: Serialize>(&self, key: &str, value: &T) -> Result<(), Error> {
-        let json = serde_json::to_string(value)?;
-        self.0
-            .execute("REPLACE INTO kv (key, json) VALUES (?1, ?2)", params![key, json])?;
-        Ok(())
-    }
-
-    pub fn remove(&self, key: &str) -> Result<(), Error> {
-        self.0.execute("DELETE FROM kv WHERE key = ?1", [key])?;
-        Ok(())
-    }
-
-    pub fn devices(&self) -> Result<Vec<Device>, Error> {
-        self.all("SELECT json FROM devices")
-    }
-
-    pub fn device(&self, hash: &str) -> Result<Option<Device>, Error> {
-        let found = self
-            .0
-            .query_row("SELECT json FROM devices WHERE hash = ?1", [hash], |r| {
-                r.get::<_, String>(0)
-            });
-        found
-            .optional()?
-            .map(|text| Ok(serde_json::from_str(&text)?))
-            .transpose()
-    }
-
-    pub fn save_device(&self, hash: &str, device: &Device) -> Result<(), Error> {
-        let json = serde_json::to_string(device)?;
-        self.0.execute(
-            "REPLACE INTO devices (id, hash, json) VALUES (?1, ?2, ?3)",
-            params![device.id, hash, json],
-        )?;
-        Ok(())
-    }
-
-    pub fn remove_device(&self, id: &str) -> Result<bool, Error> {
-        Ok(self.0.execute("DELETE FROM devices WHERE id = ?1", [id])? > 0)
     }
 }

@@ -4,18 +4,21 @@ mod bridge;
 mod calls;
 mod chrome;
 mod config;
+mod crew;
 mod current;
 mod db;
+mod deeds;
 mod device;
+mod early;
 mod far;
 mod files;
-mod flows;
 mod fold;
 mod forges;
 mod glass;
-mod guests;
+mod gone;
 mod guide;
 mod health;
+mod home;
 mod hooks;
 mod http;
 mod hub;
@@ -23,6 +26,7 @@ mod linked;
 mod marks;
 mod moment;
 mod oauth;
+mod offers;
 mod old;
 mod outside;
 mod own;
@@ -44,12 +48,10 @@ mod skills;
 mod spent;
 mod terminals;
 mod tidings;
-mod trackers;
 mod tunnel;
 mod uploads;
 mod vault;
 mod watch;
-mod workflow;
 mod world;
 mod writer;
 
@@ -87,9 +89,19 @@ impl std::fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
+const DATABASE: &str = "database: ";
+
+impl Error {
+    /// Whether the service itself failed, so that this says nothing about what was asked.
+    #[must_use]
+    pub fn is_own(&self) -> bool {
+        self.0.starts_with(DATABASE)
+    }
+}
+
 impl From<rusqlite::Error> for Error {
     fn from(e: rusqlite::Error) -> Self {
-        Self(format!("database: {e}"))
+        Self(format!("{DATABASE}{e}"))
     }
 }
 

@@ -9,22 +9,8 @@ use super::{Level, MOST};
 use crate::{Error, fail};
 
 const FLAGS: [&str; 4] = ["--worktree", "--full", "--wait", "--json"];
-const VALUES: [&str; 15] = [
-    "--access",
-    "--back",
-    "--build",
-    "--agent",
-    "--model",
-    "--title",
-    "--base",
-    "--port",
-    "--data",
-    "--input",
-    "--key",
-    "--status",
-    "--tag",
-    "--subject",
-    "--reason",
+const VALUES: [&str; 9] = [
+    "--access", "--back", "--build", "--agent", "--model", "--title", "--base", "--port", "--data",
 ];
 
 /// What was typed.
@@ -226,7 +212,6 @@ pub fn run(words: impl Iterator<Item = String>, home: &Path) -> Result<u8, Error
     };
     match line.word(0, "what to do")? {
         "thread" => thread(&door, &line),
-        "workflow" => super::words::workflow(&door, &line),
         "computer" => super::machine::computer(&door, &line),
         other => fail(format!("There is no {other}. See shed-ui-service --help")),
     }
@@ -242,6 +227,7 @@ mod tests {
         let line = read("thread start --model small . --wait Fix").unwrap();
         assert_eq!(line.words, ["thread", "start", ".", "Fix"]);
         assert!(line.on("--wait") && !line.on("--json") && line.get("--model") == "small");
+        assert!(read("thread start --key x . Fix").is_err());
         assert!(read("thread list --what").is_err() && read("thread list --model").is_err());
     }
 }

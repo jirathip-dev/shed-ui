@@ -8,6 +8,7 @@ mod sheet;
 mod spoken;
 mod strains;
 mod waiting;
+mod webview;
 mod work;
 
 use std::collections::BTreeSet;
@@ -31,31 +32,30 @@ use shed_ui_core::tex::{self, Math};
 use shed_ui_core::timeline::{self, Noise, Row};
 use shed_ui_core::{
     Approval, Board, Cell, Choice, Command, Device, Entry, Git, Glass, Hit, Named, Offer, Outcome, Port, Project,
-    Reply, Snapshot, Thread, fmt as text, sketch, web,
+    Reply, Snapshot, Thread, fmt as text, web,
 };
 
 pub use leaf::{FileRuns, LineRun, action_on_file, action_on_line};
 pub use sheet::{Fact, Part, Sheet, Stop, stops};
 pub use spoken::Spoken;
 pub use waiting::{Packed, Waiting};
-pub use work::{
-    folder_name, linked_name, news, project_folders, project_scripts, project_starts, pull_place, repo_id, thread_link,
-    thread_runs, unfinished, worker,
-};
+pub use webview::*;
+pub use work::*;
 
-/// Why a call failed; its text is what the user reads.
+/// Why a call failed; its text is what the user reads. Only `Refused` says for sure that nothing came of it.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Error)]
 #[uniffi(flat_error)]
 pub enum Trouble {
     Unpaired(String),
     Offline(String),
     Refused(String),
+    Unsure(String),
 }
 
 impl fmt::Display for Trouble {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Unpaired(why) | Self::Offline(why) | Self::Refused(why) => f.write_str(why),
+            Self::Unpaired(why) | Self::Offline(why) | Self::Refused(why) | Self::Unsure(why) => f.write_str(why),
         }
     }
 }
@@ -69,6 +69,7 @@ impl From<shed_ui_client::Error> for Trouble {
             shed_ui_client::Error::Unpaired => Self::Unpaired(why),
             shed_ui_client::Error::Offline(_) => Self::Offline(why),
             shed_ui_client::Error::Refused(_) => Self::Refused(why),
+            shed_ui_client::Error::Unsure(_) => Self::Unsure(why),
         }
     }
 }
@@ -188,20 +189,19 @@ impl Connection {
         self.session.keep();
     }
 
-    /// Do it now, or keep it until the service is back. Without an answer it waits.
-    pub async fn post(&self, command: Command, files: Vec<Packed>) -> Result<Option<Answer>, Trouble> {
+    /// Do it now, or keep it until the service is back. Without an answer it waits. Asked for twice under one name, it is one message.
+    pub async fn post(
+        &self,
+        command: Command,
+        files: Vec<Packed>,
+        once: Option<String>,
+    ) -> Result<Option<Answer>, Trouble> {
         let files = files.into_iter().map(Into::into).collect();
-        Ok(self.session.post(command, files).await?.map(Into::into))
-    }
-
-    /// What waits for the service, the oldest first.
-    pub fn waiting(&self) -> Vec<Waiting> {
-        self.session.letters().iter().map(Into::into).collect()
-    }
-
-    /// Take back something that waits.
-    pub fn take_back(&self, id: &str) {
-        self.session.take_back(id);
+        let answer = match once {
+            Some(id) => self.session.post_as(id, command, files).await?,
+            None => self.session.post(command, files).await?,
+        };
+        Ok(answer.map(Into::into))
     }
 
     /// Ask the service for something.
@@ -278,6 +278,10 @@ impl Connection {
 
     pub fn close(&self, thread: &str) {
         self.session.close(thread);
+    }
+
+    pub fn look(&self, terminals: Vec<String>) {
+        self.session.look(terminals.into_iter().collect());
     }
 
     pub fn screen(&self, terminal: &str) -> Option<Screen> {
@@ -503,73 +507,6 @@ pub fn tint(name: &str, count: u32) -> u32 {
 #[must_use]
 pub fn agent_name(id: &str) -> String {
     text::agent_name(id)
-}
-
-/// The web address a person means by what they typed.
-#[uniffi::export]
-#[must_use]
-pub fn web_address(typed: &str) -> Option<String> {
-    web::address(typed)
-}
-
-/// The whole page to load for the HTML an agent made.
-#[uniffi::export]
-#[must_use]
-pub fn sketch_document(html: &str, dark: bool) -> String {
-    sketch::document(html, dark)
-}
-
-/// Script that gives how high that page is.
-#[uniffi::export]
-#[must_use]
-pub fn sketch_high() -> String {
-    sketch::HIGH.to_owned()
-}
-
-/// Script that lets a finger choose an element of a page.
-#[uniffi::export]
-#[must_use]
-pub fn pick_script() -> String {
-    web::PICK.to_owned()
-}
-
-/// Script that lets a finger mark a part of the page.
-#[must_use]
-#[uniffi::export]
-pub fn mark_script() -> String {
-    web::MARK.to_owned()
-}
-
-/// Left, top, width and height of a marked part, and what to say of it.
-#[derive(uniffi::Record)]
-pub struct MarkedPart {
-    pub left: f64,
-    pub top: f64,
-    pub width: f64,
-    pub height: f64,
-    pub text: String,
-}
-
-/// What a marked part left.
-#[must_use]
-#[uniffi::export]
-pub fn marked_part(said: &str) -> Option<MarkedPart> {
-    let web::Marked { rect, text } = web::marked(said)?;
-    let [left, top, width, height] = rect;
-    Some(MarkedPart {
-        left,
-        top,
-        width,
-        height,
-        text,
-    })
-}
-
-/// Script that gives the chosen element's description, or nothing yet.
-#[uniffi::export]
-#[must_use]
-pub fn picked_script() -> String {
-    web::PICKED.to_owned()
 }
 
 #[cfg(test)]

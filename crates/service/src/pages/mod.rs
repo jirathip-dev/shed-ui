@@ -4,12 +4,11 @@ pub mod chrome;
 pub mod computers;
 pub mod edits;
 pub mod extents;
-pub mod flows;
 pub mod github;
 pub mod going;
-pub mod guests;
 pub mod guides;
 pub mod health;
+pub mod home;
 pub mod hooks;
 pub mod issues;
 pub mod linked;
@@ -36,14 +35,12 @@ pub mod speech;
 pub mod stacks;
 pub mod system;
 pub mod tools;
-pub mod trackers;
 pub mod usage;
 pub mod vault;
 pub mod views;
 pub mod welcome;
 pub mod widgets;
 pub mod work;
-pub mod workflows;
 pub mod writing;
 
 pub use parts::*;
@@ -53,12 +50,11 @@ pub(crate) const ENTRIES: &[Doors] = &[
     agents::ENTRY,
     chrome::ENTRY,
     computers::ENTRY,
-    flows::ENTRY,
     github::ENTRY,
     going::ENTRY,
-    guests::ENTRY,
     guides::ENTRY,
     health::ENTRY,
+    home::ENTRY,
     hooks::ENTRY,
     issues::ENTRY,
     linked::ENTRY,
@@ -81,13 +77,11 @@ pub(crate) const ENTRIES: &[Doors] = &[
     stacks::ENTRY,
     system::ENTRY,
     tools::ENTRY,
-    trackers::ENTRY,
     usage::ENTRY,
     vault::ENTRY,
     views::ENTRY,
     welcome::ENTRY,
     widgets::ENTRY,
     work::ENTRY,
-    workflows::ENTRY,
     writing::ENTRY,
 ];

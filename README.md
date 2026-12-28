@@ -14,7 +14,8 @@ and it is not made or endorsed by T3 Tools. See [Credits](#credits).
 
 ## Run it
 
-You need macOS 15 or newer, Rust, a running shed 0.5 and one agent, such as `shed agents add claude-acp`.
+You need macOS 15 or newer, Rust, Git 2.31 or newer, a running shed 0.5 and one agent, such as
+`shed agents add claude-acp`. The service runs on Linux too; see [Several computers](docs/computers.md#on-linux).
 
 ```sh
 cargo build --release -p shed-ui-desktop -p shed-ui-service

@@ -35,6 +35,7 @@ struct AskView: View {
                 if let confirm = asked.action.confirm { Section { Text(confirm).foregroundStyle(Tone.muted) } }
                 if let why { Section { FailureCard(text: why) }.listRowInsets(EdgeInsets()) }
             }
+            .modifier(Graphite())
             .navigationTitle(asked.action.name)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -65,7 +66,7 @@ struct AskView: View {
         case .secret:
             SecureField(input.hint, text: value(input.key)).textContentType(.password).accessibilityLabel(input.label)
         case .switch:
-            Toggle(input.label, isOn: Binding { filled[input.key] == "true" } set: { filled[input.key] = $0 ? "true" : "false" })
+            Toggle(input.label, isOn: Binding { filled[input.key] == "true" } set: { filled[input.key] = $0 ? "true" : "false" }).tint(Tone.ok)
         case .many:
             ForEach(input.options, id: \.id) { option in
                 let on = (filled[input.key] ?? "").split(separator: ",").contains(Substring(option.id))

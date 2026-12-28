@@ -16,7 +16,7 @@ fn now(rig: &Rig) -> Project {
     rig.hub.snapshot().projects.remove(0)
 }
 
-fn trust(rig: &Rig) {
+pub fn trust(rig: &Rig) {
     let page = rig.page(&format!("project/{}", now(rig).id));
     let commands = now(rig).shared.as_ref().map(Shared::commands).unwrap();
     assert!(serde_json::to_string(&page).unwrap().contains("Allow these commands"));
@@ -252,4 +252,30 @@ fn a_thread_whose_worktree_failed_goes_on_in_another_place() {
         moves_on(&unmade, "", elsewhere);
         moves_on(&unready, "preparation failed", elsewhere);
     }
+}
+
+#[test]
+fn a_thread_goes_on_after_its_worktree_could_not_be_removed_and_its_branch_changed() {
+    let rig = rig();
+    let project = rig.project(true);
+    let create = "git worktree add -q -b \"$SHED_UI_BRANCH\" \"$SHED_UI_WORKTREE\"";
+    write(
+        &project,
+        &json!({"layout": {"create": create, "remove": "echo no >&2; exit 1"}}),
+    );
+    trust(&rig);
+    let thread = rig.start(&project, true);
+    let id = thread.id.clone();
+    until("the prompt", || (rig.prompts().len() == 1).then_some(()));
+    rig.finish(&id, "Fix the login page", "Done");
+    let removed = rig.session.call(ThreadCall::Delete {
+        thread: id.clone(),
+        remove_worktree: true,
+    });
+    assert!(removed.is_err());
+    crate::leaving::sh(Path::new(&thread.cwd), "git checkout -q -b other");
+    rig.call(ThreadCall::Open { thread: id.clone() });
+    let branch = rig.hub.world().thread(&id).unwrap().branch.clone();
+    assert_eq!(branch.as_deref(), Some("other"));
+    crate::back::goes_on(&rig, &id);
 }

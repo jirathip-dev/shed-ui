@@ -23,10 +23,10 @@ fn mark(thread: &Thread, cx: &App) -> Option<AnyElement> {
             .into_any_element()
     };
     match thread.status {
-        Status::Approval => Some(dot(t.warn)),
+        Status::Approval => Some(dot(t.need)),
         Status::Failed => Some(dot(t.bad)),
         _ if thread.status.busy() => Some(spinner(format!("aside-{}", thread.id), t.info, cx)),
-        _ if thread.unread => Some(dot(t.primary)),
+        _ if thread.unread => Some(dot(t.ok)),
         _ => None,
     }
 }
@@ -220,7 +220,12 @@ impl Aside {
             Row::Applet { id, applet } => self.drawn(id, Drawn::Applet(applet), window, cx),
             Row::Chart { id, chart } => chart_card(&format!("aside-{id}"), &chart, cx),
             Row::Board { id, board } => div()
-                .children(fill(&self.here, &Slot::Board(format!("aside-{id}"), board), window, cx))
+                .children(fill(
+                    &self.here,
+                    &Slot::Board(format!("aside-{id}"), board, String::new()),
+                    window,
+                    cx,
+                ))
                 .into_any_element(),
             Row::Plan { id, steps } => {
                 let done = steps.iter().filter(|s| s.status == "completed").count();

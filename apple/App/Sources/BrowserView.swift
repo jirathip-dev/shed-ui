@@ -125,7 +125,7 @@ struct BrowserView: View {
             section("This thread's servers", ports.filter(\.here))
             section("Other servers", ports.filter { !$0.here })
             if ports.isEmpty {
-                Text("No server is running on your Mac. Start one in the terminal, or type an address above.").foregroundStyle(Tone.muted)
+                Text("No server is running on your computer. Start one in the terminal, or type an address above.").foregroundStyle(Tone.muted)
             }
         }
         .refreshable { await look() }

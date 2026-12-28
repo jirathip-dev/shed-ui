@@ -118,7 +118,7 @@ impl Hub {
                     next: args.some("next"),
                 };
                 self.settle_offer(id, MOVE)?;
-                self.edit(id, |r| r.going = Some(trip))?;
+                self.edit(id, |r| (r.going, r.parked) = (Some(trip), false))?;
                 Ok(done(format!("It moves to {} when its agent is done", computer.name)))
             }
             "stay" => {

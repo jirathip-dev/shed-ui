@@ -1,9 +1,45 @@
-use gpui::{App, Global, Hsla, WindowAppearance, rgb};
+use gpui::{
+    App, BoxShadow, Global, Hsla, Styled, WindowAppearance, linear_color_stop, linear_gradient, point, px, rgb,
+};
 
 /// The interface font.
 pub const UI: &str = ".SystemUIFont";
 /// The code and terminal font.
 pub const MONO: &str = "Menlo";
+
+/// The corners of a card.
+pub const ROUND: f32 = 16.;
+
+/// Looks that several elements share: raised for cards, buttons and what floats, sunk for fields and code.
+pub trait Relief: Styled + Sized {
+    #[must_use]
+    fn raised(self, cx: &App) -> Self {
+        let t = Theme::of(cx);
+        let (from, to, edge) = if t.dark {
+            (0x0026_2626, 0x001f_1f1f, alpha(hex(0x00ff_ffff), 0.07))
+        } else {
+            (0x00ff_ffff, 0x00fb_fbfb, alpha(hex(0), 0.05))
+        };
+        let shade = linear_gradient(180., linear_color_stop(hex(from), 0.), linear_color_stop(hex(to), 1.));
+        self.bg(shade).border_1().border_color(edge).shadow(t.drop(28.))
+    }
+
+    #[must_use]
+    fn sunk(self, cx: &App) -> Self {
+        let t = Theme::of(cx);
+        let depth = alpha(hex(0), if t.dark { 0.45 } else { 0.12 });
+        let inner = BoxShadow {
+            color: depth,
+            offset: point(px(0.), px(1.)),
+            blur_radius: px(4.),
+            spread_radius: px(0.),
+            inset: true,
+        };
+        self.bg(t.code).shadow(vec![inner])
+    }
+}
+
+impl<E: Styled> Relief for E {}
 
 /// Which of the two themes to show.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -33,10 +69,18 @@ pub struct Theme {
     pub on_primary: Hsla,
     pub message: Hsla,
     pub code: Hsla,
+    /// Done, passed, open.
     pub ok: Hsla,
-    pub warn: Hsla,
+    /// It waits for the person. Nothing else has this colour.
+    pub need: Hsla,
+    /// Failed, or too full.
     pub bad: Hsla,
+    /// At work, and news without a hurry.
     pub info: Hsla,
+    /// Tests and checks run.
+    pub check: Hsla,
+    /// Somebody reads the work; also what is merged.
+    pub review: Hsla,
     pub added: Hsla,
     pub removed: Hsla,
     /// How many lines were added.
@@ -71,31 +115,33 @@ impl Theme {
         let white = hex(0x00ff_ffff);
         Self {
             dark: true,
-            bg: hex(0x000a_0a0b),
-            sidebar: hex(0x0010_1012),
-            card: hex(0x0014_1416),
-            popover: hex(0x001a_1a1d),
-            fg: hex(0x00f4_f4f5),
-            muted: hex(0x00a1_a1aa),
-            faint: hex(0x0071_717a),
+            bg: hex(0x0016_1616),
+            sidebar: hex(0x0012_1212),
+            card: hex(0x0022_2222),
+            popover: hex(0x0026_2626),
+            fg: hex(0x00f2_f2f2),
+            muted: hex(0x00a3_a3a3),
+            faint: hex(0x008e_8e8e),
             hover: alpha(white, 0.05),
-            active: alpha(white, 0.09),
+            active: alpha(white, 0.10),
             border: alpha(white, 0.08),
             input: alpha(white, 0.12),
-            primary: hex(0x005b_7cfa),
-            on_primary: white,
-            message: hex(0x001f_1f23),
-            code: hex(0x0012_1214),
-            ok: hex(0x0034_d399),
-            warn: hex(0x00fb_bf24),
-            bad: hex(0x00f8_7171),
-            info: hex(0x0060_a5fa),
-            added: alpha(hex(0x0010_b981), 0.14),
-            removed: alpha(hex(0x00ef_4444), 0.14),
-            plus: hex(0x0034_d399),
-            minus: hex(0x00f8_7171),
-            selection: alpha(hex(0x005b_7cfa), 0.35),
-            scrim: alpha(hex(0), 0.55),
+            primary: hex(0x00f4_f4f4),
+            on_primary: hex(0x0017_1717),
+            message: hex(0x002a_2a2a),
+            code: hex(0x001d_1d1d),
+            ok: hex(0x008f_d09b),
+            need: hex(0x00f0_b45c),
+            bad: hex(0x00f0_937f),
+            info: hex(0x008a_b8f2),
+            check: hex(0x006d_d0c6),
+            review: hex(0x00b9_a6f7),
+            added: alpha(hex(0x008f_d09b), 0.14),
+            removed: alpha(hex(0x00f0_937f), 0.14),
+            plus: hex(0x008f_d09b),
+            minus: hex(0x00f0_937f),
+            selection: alpha(hex(0x008a_b8f2), 0.30),
+            scrim: alpha(hex(0), 0.50),
             keyword: hex(0x00c4_b5fd),
             string: hex(0x0086_efac),
             number: hex(0x00fd_ba74),
@@ -106,37 +152,39 @@ impl Theme {
 
     #[must_use]
     pub fn light() -> Self {
-        let ink = hex(0x0018_181b);
+        let ink = hex(0x001b_1b1b);
         Self {
             dark: false,
-            bg: hex(0x00ff_ffff),
-            sidebar: hex(0x00f7_f7f8),
+            bg: hex(0x00f6_f5f4),
+            sidebar: hex(0x00ef_edeb),
             card: hex(0x00ff_ffff),
             popover: hex(0x00ff_ffff),
             fg: ink,
-            muted: hex(0x0063_636c),
-            faint: hex(0x0085_858f),
+            muted: hex(0x005f_5f5f),
+            faint: hex(0x006b_6b6b),
             hover: alpha(ink, 0.045),
-            active: alpha(ink, 0.08),
+            active: alpha(ink, 0.09),
             border: alpha(ink, 0.10),
             input: alpha(ink, 0.16),
-            primary: hex(0x0033_55d8),
+            primary: ink,
             on_primary: hex(0x00ff_ffff),
-            message: hex(0x00ee_eef1),
-            code: hex(0x00f7_f7f8),
-            ok: hex(0x0004_7857),
-            warn: hex(0x00b4_5309),
-            bad: hex(0x00c8_1e1e),
-            info: hex(0x001d_4ed8),
-            added: alpha(hex(0x0010_b981), 0.13),
-            removed: alpha(hex(0x00ef_4444), 0.11),
-            plus: hex(0x0004_7857),
-            minus: hex(0x00c8_1e1e),
-            selection: alpha(hex(0x0033_55d8), 0.20),
+            message: hex(0x00e9_e8e6),
+            code: hex(0x00ec_ebe9),
+            ok: hex(0x002b_7040),
+            need: hex(0x0094_580d),
+            bad: hex(0x00b0_3a26),
+            info: hex(0x001f_5fb0),
+            check: hex(0x000b_6b6b),
+            review: hex(0x0068_46b8),
+            added: alpha(hex(0x002b_7040), 0.12),
+            removed: alpha(hex(0x00b0_3a26), 0.10),
+            plus: hex(0x002b_7040),
+            minus: hex(0x00b0_3a26),
+            selection: alpha(hex(0x001f_5fb0), 0.20),
             scrim: alpha(ink, 0.28),
             keyword: hex(0x007c_3aed),
             string: hex(0x0015_803d),
-            number: hex(0x00c2_410c),
+            number: hex(0x00be_400c),
             kind: hex(0x0003_69a1),
             series: [0x0033_55d8, 0x00eb_6834, 0x0019_9e70, 0x008e_44ad].map(hex),
         }
@@ -148,7 +196,7 @@ impl Theme {
         let (plus, minus) = if self.dark {
             (0x0060_a5fa, 0x00fb_923c)
         } else {
-            (0x001d_4ed8, 0x00c2_410c)
+            (0x001d_4ed8, 0x00be_400c)
         };
         Self {
             added: alpha(hex(0x003b_82f6), 0.20),
@@ -157,6 +205,20 @@ impl Theme {
             minus: hex(minus),
             ..self
         }
+    }
+
+    /// The soft shadow below something raised, `far` pixels deep.
+    #[must_use]
+    pub fn drop(&self, far: f32) -> Vec<BoxShadow> {
+        let (near, wide) = if self.dark { (0.45, 0.55) } else { (0.08, 0.16) };
+        let shadow = |down: f32, blur: f32, spread: f32, strength: f32| BoxShadow {
+            color: alpha(hex(if self.dark { 0 } else { 0x003c_2d1e }), strength),
+            offset: point(px(0.), px(down)),
+            blur_radius: px(blur),
+            spread_radius: px(spread),
+            inset: false,
+        };
+        vec![shadow(1., 2., 0., near), shadow(far * 0.36, far, far * -0.32, wide)]
     }
 
     /// The theme in use.
@@ -215,10 +277,12 @@ mod tests {
                 assert!(contrast(t.fg, on) >= 7.0);
                 assert!(contrast(t.muted, on) >= 4.5, "{}", contrast(t.muted, on));
             }
-            for color in [t.ok, t.warn, t.bad, t.info, t.plus, t.minus] {
-                assert!(contrast(color, t.sidebar) >= 4.5, "{}", contrast(color, t.sidebar));
+            for color in [t.faint, t.ok, t.need, t.bad, t.info, t.check, t.review, t.plus, t.minus] {
+                for on in [t.bg, t.sidebar, t.card] {
+                    assert!(contrast(color, on) >= 4.5, "{}", contrast(color, on));
+                }
             }
-            assert!(contrast(t.faint, t.bg) >= 3.0);
+            assert!(contrast(t.on_primary, t.primary) >= 7.0);
             for color in t.series {
                 assert!(contrast(color, t.card) >= 3.0, "{}", contrast(color, t.card));
             }

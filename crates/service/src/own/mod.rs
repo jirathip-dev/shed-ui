@@ -3,8 +3,8 @@ mod browser;
 mod charts;
 mod computers;
 mod devices;
-mod flows;
 mod guides;
+mod home;
 mod issues;
 mod linked;
 mod mcp;
@@ -26,6 +26,7 @@ pub use browser::Asked;
 pub use computers::{CARD, MOVE};
 pub use mcp::{answer, lacking, serve, talk};
 pub use threads::{pick, state};
+pub use widgets::{listed as cards, made, takes as card_takes};
 
 use crate::auth::hash;
 use crate::hub::Hub;
@@ -87,6 +88,12 @@ pub const GROUPS: &[Group] = &[
         tools: guides::TOOLS,
     },
     Group {
+        id: "home",
+        name: "Home",
+        about: "Write the headline of Home, a few words under a thread, and entries for other work",
+        tools: home::TOOLS,
+    },
+    Group {
         id: "issues",
         name: "Issues",
         about: "Read the issues of its project, and change them when you ask for it",
@@ -135,15 +142,9 @@ pub const GROUPS: &[Group] = &[
         tools: &[],
     },
     Group {
-        id: "workflows",
-        name: "Workflow files",
-        about: "Write workflows as code, start them, and give them results",
-        tools: flows::TOOLS,
-    },
-    Group {
         id: "widgets",
-        name: "Widgets",
-        about: "Make a widget for your phone's Home Screen when you ask for it",
+        name: "Cards",
+        about: "Make cards for Home, which also go on your phone's Home Screen",
         tools: widgets::TOOLS,
     },
 ];
@@ -179,7 +180,7 @@ pub fn flag(params: &Value, key: &str) -> Option<bool> {
     value.as_bool().or_else(|| value.as_str()?.parse().ok())
 }
 
-const REACHING: [&str; 3] = ["computers", "tasks", "workflows"];
+const REACHING: [&str; 2] = ["computers", "tasks"];
 
 fn reaches(name: &str) -> bool {
     let far = GROUPS.iter().filter(|g| REACHING.contains(&g.id));

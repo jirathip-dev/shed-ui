@@ -1,12 +1,12 @@
 use std::sync::Arc;
 
 use crate::late::steers;
-use crate::queue::{send, working};
+use crate::queue::{has_no_agent, send, working};
 use crate::rig::{Rig, allow, kept, rig, serve, texts, until};
 use crate::turns::{idle, sent};
 use serde_json::json;
 use shed_client::proto::{ErrorCode, Method, RpcError};
-use shed_ui_core::{Event, Status, ThreadCall};
+use shed_ui_core::{Event, Reply, ShelfCall, Status, ThreadCall};
 
 fn rename(rig: &Rig, id: &str) {
     rig.call(ThreadCall::Rename {
@@ -39,10 +39,10 @@ fn an_agent_that_is_gone_ends_its_own_turn_and_none_that_began_since() {
     until("the prompt", || (sent(&rig, "Go on") == 1).then_some(()));
     rig.emit(&id, json!({"event": "turn", "prompt": "Go on", "agent": []}));
     until("the turn", || (status(&rig, &id) == Status::Working).then_some(()));
-    rig.hub.bury(&id, old);
+    rig.hub.bury(&id, old).unwrap();
     assert_eq!(status(&rig, &id), Status::Working);
     let now = turn();
-    rig.hub.bury(&id, now);
+    rig.hub.bury(&id, now).unwrap();
     assert!(!status(&rig, &id).busy());
     rig.emit(&id, json!({"event": "text", "text": "All done"}));
     until("the answer it gave after all", || {
@@ -70,7 +70,8 @@ fn a_message_that_arrived_without_a_receipt_does_not_go_out_again() {
     assert_eq!(texts(&detail()), ["Fix the login page", "All done"]);
     assert_eq!(detail().queued, [""; 0]);
     hub.send_left();
-    assert_eq!((status(&rig, &id), rig.prompts().len()), (Status::Idle, 1));
+    let status = hub.world().thread(&id).unwrap().status;
+    assert_eq!((status, rig.prompts().len()), (Status::Idle, 1));
 }
 
 #[test]
@@ -187,6 +188,10 @@ fn a_full_disk_is_told_about_the_thread_it_concerns() {
     let rig = rig();
     let id = working(&rig);
     let other = rig.start(&rig.project(false), false).id;
+    until("its prompt", || {
+        let out = rig.hub.world().live(&other).unwrap().record.out.clone();
+        out.filter(|o| o.handed).map(drop)
+    });
     let disk = rig.refuse(&format!("INSERT ON items WHEN NEW.thread = '{id}'"));
     let plan = json!({"event": "plan", "entries": [{"content": "One", "status": "pending"}]});
     rig.emit(&id, plan.clone());
@@ -232,4 +237,180 @@ fn a_message_the_agent_took_stays_sent_although_the_disk_refused_to_note_it() {
     assert_eq!((detail.queued.len(), times(&texts(&detail), "And the hall")), (0, 1));
     rig.hub.send_left();
     assert_eq!(sent(&rig, "And the hall"), 1);
+}
+
+fn unreadable(rig: &Rig, id: &str) -> rusqlite::Connection {
+    let disk = rusqlite::Connection::open(rig.dir.path().join("data/shed-ui.sqlite")).unwrap();
+    let mut world = rig.hub.world();
+    world.catch_up().unwrap();
+    disk.execute_batch("ALTER TABLE items RENAME TO away").unwrap();
+    world.live(id).unwrap().fold = None;
+    drop(world);
+    disk
+}
+
+fn readable(disk: &rusqlite::Connection) {
+    disk.execute_batch("ALTER TABLE away RENAME TO items").unwrap();
+}
+
+#[test]
+fn what_an_agent_did_while_the_timeline_could_not_be_read_is_there_once_after_all() {
+    let rig = rig();
+    let id = idle(&rig);
+    let had = texts(&rig.detail(&id));
+    let before = rig.hub.world().seq;
+    let disk = unreadable(&rig, &id);
+    rig.emit(&id, json!({"event": "turn", "prompt": "Look again", "agent": []}));
+    until("the event", || {
+        let world = rig.hub.world();
+        (world.shed.is_none() || world.seq > before).then_some(())
+    });
+    readable(&disk);
+    rig.emit(&id, json!({"event": "text", "text": "All is well"}));
+    rig.emit(&id, json!({"event": "reply", "text": "", "stop_reason": "end_turn"}));
+    let whole = [&had[..], &["Look again".into(), "All is well".into()]].concat();
+    let shown = |session: &shed_ui_client::Session| {
+        session.call(ThreadCall::Open { thread: id.clone() }).unwrap();
+        texts(&session.store().details[&id])
+    };
+    until("the end", || {
+        (shown(&rig.session).last() == whole.last() && status(&rig, &id) == Status::Idle).then_some(())
+    });
+    assert_eq!(shown(&rig.session), whole);
+    let (_hub, _url, session, _runtime) = serve(&rig.shed, &kept(&rig));
+    assert_eq!(shown(&session), whole);
+}
+
+#[test]
+fn a_turn_whose_agent_is_gone_ends_later_when_the_timeline_cannot_be_read_now() {
+    let rig = rig();
+    let id = working(&rig);
+    let turn = rig.hub.world().live(&id).unwrap().turn;
+    let disk = unreadable(&rig, &id);
+    assert!(rig.hub.bury(&id, turn).is_err());
+    assert_eq!(status(&rig, &id), Status::Working);
+    readable(&disk);
+    rig.hub.bury(&id, turn).unwrap();
+    assert!(!status(&rig, &id).busy());
+}
+
+#[test]
+fn a_stop_that_finds_no_agent_keeps_the_queue_although_the_timeline_cannot_be_read_now() {
+    let rig = rig();
+    let id = working(&rig);
+    let turn = rig.hub.world().live(&id).unwrap().turn;
+    send(&rig, &id, "second", false);
+    has_no_agent(&rig);
+    let disk = unreadable(&rig, &id);
+    assert!(rig.hub.stop(&id).is_err());
+    assert_eq!(status(&rig, &id), Status::Working);
+    readable(&disk);
+    rig.hub.bury(&id, turn).unwrap();
+    until("the end", || (!status(&rig, &id).busy()).then_some(()));
+    rig.hub.send_left();
+    assert!(!rig.hub.send_due(&id).unwrap());
+    let queued = rig.hub.world().live(&id).unwrap().record.queued();
+    assert_eq!((queued, sent(&rig, "second")), (vec!["second".into()], 0));
+}
+
+#[test]
+fn a_message_that_is_refused_as_the_timeline_cannot_be_read_now_is_not_kept_as_well() {
+    let rig = rig();
+    let id = working(&rig);
+    let turn = rig.hub.world().live(&id).unwrap().turn;
+    rig.shed
+        .fail(Method::Get, RpcError::new(ErrorCode::NoSuchTerminal, "gone"));
+    let disk = unreadable(&rig, &id);
+    let message = ThreadCall::Send {
+        thread: id.clone(),
+        text: "second".into(),
+        files: Vec::new(),
+        now: true,
+    };
+    assert!(rig.session.call(message).is_err());
+    assert_eq!(status(&rig, &id), Status::Working);
+    readable(&disk);
+    rig.hub.bury(&id, turn).unwrap();
+    until("the end", || (!status(&rig, &id).busy()).then_some(()));
+    let queued = rig.hub.world().live(&id).unwrap().record.queued();
+    assert_eq!((queued.len(), sent(&rig, "second")), (0, 0));
+}
+
+#[test]
+fn a_half_answer_is_not_doubled_when_another_thread_ends_the_connection() {
+    let rig = rig();
+    let id = working(&rig);
+    let other = rig.start(&rig.project(false), false).id;
+    rig.finish(&other, "Fix the login page", "Done");
+    let disk = unreadable(&rig, &other);
+    rig.emit(&other, json!({"event": "turn", "prompt": "Look again", "agent": []}));
+    until("the lost connection", || rig.hub.world().shed.is_none().then_some(()));
+    readable(&disk);
+    until("the connection", || rig.hub.world().shed.is_some().then_some(()));
+    rig.emit(&id, json!({"event": "text", "text": " again"}));
+    rig.emit(&id, json!({"event": "reply", "text": "", "stop_reason": "end_turn"}));
+    until("the end", || (status(&rig, &id) == Status::Idle).then_some(()));
+    let whole = ["Fix the login page", "Looking again"];
+    rig.call(ThreadCall::Open { thread: id.clone() });
+    assert_eq!(texts(&rig.detail(&id)), whole);
+    rig.call(ThreadCall::Open { thread: other.clone() });
+    assert_eq!(times(&texts(&rig.detail(&other)), "Look again"), 1);
+    let (_hub, _url, session, _runtime) = serve(&rig.shed, &kept(&rig));
+    session.call(ThreadCall::Open { thread: id.clone() }).unwrap();
+    assert_eq!(texts(&session.store().details[&id]), whole);
+}
+
+#[test]
+fn an_entry_that_makes_no_sense_costs_only_itself() {
+    for odd in ["'{}'", "CAST(x'7bff7d' AS TEXT)", "7"] {
+        let rig = rig();
+        let id = idle(&rig);
+        let disk = rusqlite::Connection::open(rig.dir.path().join("data/shed-ui.sqlite")).unwrap();
+        let mut world = rig.hub.world();
+        world.catch_up().unwrap();
+        let odd = format!("UPDATE items SET json = {odd} WHERE thread = ?1 AND json LIKE '%Done%'");
+        assert_eq!(disk.execute(&odd, [&id]).unwrap(), 1);
+        world.live(&id).unwrap().fold = None;
+        drop(world);
+        rig.turn(&id, "Look again", "All is well");
+        until("the end", || {
+            texts(&rig.detail(&id)).contains(&"All is well".into()).then_some(())
+        });
+        until("the rest", || (status(&rig, &id) == Status::Idle).then_some(()));
+        let whole = [
+            "Fix the login page",
+            "One entry could not be read",
+            "Look again",
+            "All is well",
+        ];
+        rig.call(ThreadCall::Open { thread: id.clone() });
+        assert_eq!(texts(&rig.detail(&id)), whole, "{odd}");
+        let (_hub, _url, session, _runtime) = serve(&rig.shed, &kept(&rig));
+        session.call(ThreadCall::Open { thread: id.clone() }).unwrap();
+        assert_eq!(texts(&session.store().details[&id]), whole, "{odd}");
+        let query = "Fix the login".into();
+        let Reply::Hits { hits } = rig.call(ShelfCall::Seek { query }) else {
+            panic!()
+        };
+        assert_eq!(hits.len(), 1);
+        let stray = json!({"id": 900, "at": 1, "type": "user", "text": "Nowhere"}).to_string();
+        for (at, more) in [("odd", 0), ("901", 1)] {
+            disk.execute("INSERT INTO items VALUES (?1, ?2, ?3)", [&id, at, &stray])
+                .unwrap();
+            rig.hub.world().live(&id).unwrap().fold = None;
+            rig.call(ThreadCall::Open { thread: id.clone() });
+            let shown = [&whole[..], &["One entry could not be read"; 1][..more]].concat();
+            assert_eq!(texts(&rig.detail(&id)), shown, "{odd}");
+            let query = "Nowhere".into();
+            let Reply::Hits { hits } = rig.call(ShelfCall::Seek { query }) else {
+                panic!()
+            };
+            assert!(hits.is_empty(), "{at}");
+        }
+        let query = "Look again".into();
+        let Reply::Hits { hits } = rig.call(ShelfCall::Seek { query }) else {
+            panic!()
+        };
+        assert_eq!(hits.len(), 1);
+    }
 }

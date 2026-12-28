@@ -19,8 +19,8 @@ pub(super) const ENTRY: Doors = Doors {
 const fn state(at: State) -> (&'static str, Tone) {
     match at {
         State::Up => ("Connected", Tone::Good),
-        State::Added => ("Connecting", Tone::Warn),
-        State::Draining => ("Shutting down", Tone::Warn),
+        State::Added => ("Connecting", Tone::Info),
+        State::Draining => ("Shutting down", Tone::Info),
         State::Offline => ("Offline", Tone::Bad),
         State::KeyChanged => ("Its key changed", Tone::Bad),
         State::Removed => ("Removed", Tone::Plain),
@@ -55,7 +55,7 @@ fn gauges(at: &Sample) -> Vec<Block> {
     };
     let level = match at.mem_level {
         Some(MemLevel::Critical) => Tone::Bad,
-        Some(MemLevel::Warn) => Tone::Warn,
+        Some(MemLevel::Warn) => Tone::Info,
         _ => Tone::Good,
     };
     let mb = |n: u64| fmt::size(n.saturating_mul(1_000_000));

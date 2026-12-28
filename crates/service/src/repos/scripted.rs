@@ -6,7 +6,7 @@ use shed_ui_forge::git;
 
 use super::checkout::{Checkout, beside};
 use super::find::{Kind, of_project};
-use super::layout::loose_beside;
+use super::only::Only;
 use crate::hub::Hub;
 use crate::{Error, fail};
 
@@ -16,24 +16,24 @@ fn moved(project: &Project, thread: &Thread) -> Vec<Checkout> {
     all.filter(|c| c.kind != Kind::Module).collect()
 }
 
-fn unmake(project: &Project, thread: &Thread) -> bool {
-    let (cwd, _still) = (Path::new(&thread.cwd), crate::files::still());
-    let there = moved(project, thread);
-    let known: Vec<_> = there.iter().map(|c| c.path.clone()).collect();
-    let here: Vec<&Checkout> = there.iter().filter(|c| !c.missing).collect();
-    let own = here.iter().any(|c| c.kind == Kind::Own);
-    let clean = |c: &&Checkout| git::unkept(&c.path, &known).is_ok_and(|n| n == 0);
-    if !here.iter().all(clean) || (!own && loose_beside(cwd, &there) > 0) {
-        return false;
-    }
-    let gone = |c: &&Checkout| git::remove_worktree(&c.source, &c.path).is_ok();
-    if !here.iter().all(gone) {
-        return false;
-    }
-    own || !cwd.exists() || std::fs::remove_dir_all(cwd).is_ok()
-}
-
 impl Hub {
+    fn unmake(&self, project: &Project, thread: &Thread) -> Result<(), Error> {
+        let (record, cwd) = (self.world().live(&thread.id)?.record.clone(), Path::new(&thread.cwd));
+        let only = self.only_in(&record)?;
+        only.refuse(&Only::default())?;
+        let _still = crate::files::still();
+        self.as_before(&record, &only)?;
+        let there = moved(project, thread).into_iter().filter(|c| !c.missing);
+        let (own, more): (Vec<_>, Vec<_>) = there.partition(|c| c.kind == Kind::Own);
+        for at in more.iter().chain(&own) {
+            git::remove_worktree(&at.source, &at.path)?;
+        }
+        if own.is_empty() && cwd.exists() {
+            std::fs::remove_dir_all(cwd)?;
+        }
+        Ok(())
+    }
+
     fn run_layout(
         &self,
         thread: &Thread,
@@ -103,7 +103,7 @@ impl Hub {
             ),
             Err(why) => why.0,
         };
-        if unmake(project, thread) {
+        if self.unmake(project, thread).is_ok() {
             return fail(format!("The project's worktree command failed:\n{why}"));
         }
         fail(format!(

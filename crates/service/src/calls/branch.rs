@@ -1,18 +1,21 @@
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError};
 use std::time::{Duration, Instant};
 
 use shed_client::Calls as _;
 use shed_client::proto::{AcpSession, Policy, RunParams};
 use shed_ui_core::call::StartThread;
-use shed_ui_core::{Body, Event, Item, Reply, Status, Thread, fmt};
+use shed_ui_core::crew::TOOK_OVER;
+use shed_ui_core::{Body, Event, Item, Reply, Thread, fmt};
 
-use crate::db::{Record, Tip};
-use crate::hub::{Hub, Live, Seat};
-use crate::{Error, fail, moment, now};
+use crate::db::{Carry, Record, Tip};
+use crate::hub::{Hub, Live, Seat, World};
+use crate::{Error, crew, fail, moment, now};
 
 const SIDE: &str =
     "This is a side question about that conversation. Answer it here and leave the work to the other session.";
 const CARRY_LIMIT: usize = 60_000;
+/// Why something that needs an idle thread waits.
+pub const BUSY: &str = "Stop the agent first";
 const READY_SECS: f64 = 120.0;
 const MODES: Duration = Duration::from_secs(20);
 const LOOK: Duration = Duration::from_millis(50);
@@ -65,6 +68,32 @@ fn ended(mut items: Vec<Item>, item: Option<u64>) -> Vec<Item> {
     items
 }
 
+fn forked(old: Thread, later: usize) -> Result<Thread, Error> {
+    let mut agents = old.agents;
+    agents.truncate(agents.len().saturating_sub(later));
+    let mut thread = Thread {
+        id: crate::auth::new_id()?,
+        project: old.project,
+        title: old.title,
+        agent: old.agent,
+        model: old.model,
+        effort: old.effort,
+        access: old.access,
+        cwd: old.cwd,
+        branch: old.branch,
+        linked: old.linked,
+        parent: old.parent,
+        task: old.task,
+        created: now(),
+        updated: now(),
+        rank: Some(moment()),
+        agents,
+        ..Thread::default()
+    };
+    thread.sign_on();
+    Ok(thread)
+}
+
 fn tip(thread: &str, items: &[Item]) -> Option<Tip> {
     let last = items.iter().rfind(|i| matches!(i.body, Body::TurnEnd { .. }))?;
     Some(Tip {
@@ -87,7 +116,27 @@ impl Hub {
         (agent.capabilities.fork == Some(true)).then_some(session)
     }
 
-    pub(super) fn seated(&self, record: Record, run: &RunParams) -> Result<(AcpSession, Option<String>), Error> {
+    fn recalled(&self, id: &str, carry: Carry, before: u64) -> Result<Option<String>, Error> {
+        Ok(match carry {
+            Carry::Text(text) => Some(text),
+            Carry::Talk => {
+                let mut world = self.world();
+                let items = &world.fold(id)?.items;
+                told(
+                    items
+                        .get(..items.partition_point(|i| i.id < before))
+                        .unwrap_or_default(),
+                )
+            }
+        })
+    }
+
+    pub(super) fn seated(
+        &self,
+        record: Record,
+        run: &RunParams,
+        item: u64,
+    ) -> Result<(AcpSession, Option<String>), Error> {
         let shed = self.shed();
         let name = &record.terminal;
         let moded = record.mode.is_some() || run.policy == Some(Policy::Ask);
@@ -105,7 +154,9 @@ impl Hub {
             }
         }
         shed.run(run)?;
-        Ok((self.settled(name, moded)?, record.carry))
+        let session = self.settled(name, moded)?;
+        let carry = record.carry.map(|c| self.recalled(&record.thread.id, c, item));
+        Ok((session, carry.transpose()?.flatten()))
     }
 
     pub(super) fn settled(&self, name: &str, moded: bool) -> Result<AcpSession, Error> {
@@ -136,40 +187,21 @@ impl Hub {
 
     pub(super) fn fork(&self, id: &str, item: Option<u64>) -> Result<Reply, Error> {
         let mut world = self.world();
-        let items = ended(world.fold(id)?.items.clone(), item);
+        let all = &world.fold(id)?.items;
+        let items = ended(all.clone(), item);
+        let later = crew::within(all.get(items.len()..).unwrap_or_default()).len();
         if items.is_empty() {
             return fail("There is no finished reply to go on from");
         }
-        let mut old = world.thread(id)?.clone();
-        let group = old.group.take();
-        let thread = Thread {
-            id: crate::auth::new_id()?,
-            worktree: false,
-            status: Status::Idle,
-            created: now(),
-            updated: now(),
-            working_since: None,
-            settled: false,
-            pinned: false,
-            unread: false,
-            error: None,
-            session: None,
-            used: 0,
-            window: 0,
-            pull_request: None,
-            pull_state: None,
-            snoozed: None,
-            archived: false,
-            group: None,
-            rank: Some(moment()),
-            next: None,
-            ..old
-        };
+        let old = world.thread(id)?.clone();
+        let group = old.group.clone();
+        let thread = forked(old, later)?;
         let record = Record {
             terminal: format!("ui-{}", thread.id),
-            carry: told(&items),
+            carry: Some(Carry::Talk),
             tip: tip(id, &items),
             thread: thread.clone(),
+            start: world.live(id)?.record.start.clone(),
             ..Record::default()
         };
         world.db.save(&record, &items)?;
@@ -183,7 +215,7 @@ impl Hub {
         });
         drop(world);
         if group.is_some() {
-            self.group_up(std::slice::from_ref(&thread.id), group.as_deref())?;
+            self.group_up(std::slice::from_ref(&thread.id), group.as_deref()).ok();
         }
         Ok(Reply::Thread {
             thread: Box::new(thread),
@@ -199,7 +231,10 @@ impl Hub {
         let mut world = self.world();
         let of = world.thread(parent)?.clone();
         let items = &world.fold(parent)?.items;
-        let (carry, tip) = (told(items).map(|c| format!("{SIDE}\n\n{c}")), tip(parent, items));
+        let (carry, tip) = (
+            told(items).map(|c| Carry::Text(format!("{SIDE}\n\n{c}"))),
+            tip(parent, items),
+        );
         drop(world);
         let start = StartThread {
             project: of.project,
@@ -220,8 +255,31 @@ impl Hub {
     }
 
     pub fn clear(&self, id: &str) -> Result<Reply, Error> {
-        self.rest(id)?;
+        self.clear_when(id, &|_| Ok(()))
+    }
+
+    /// The same, when `may` still allows it and no other turn began since. No turn starts the agent meanwhile.
+    pub fn clear_when(&self, id: &str, may: &dyn Fn(&World) -> Result<(), Error>) -> Result<Reply, Error> {
+        let (launching, turn) = {
+            let mut world = self.world();
+            let live = world.live(id)?;
+            if live.record.thread.status.busy() {
+                return fail(BUSY);
+            }
+            (Arc::clone(&live.launching), live.turn)
+        };
+        let _alone = launching.lock().unwrap_or_else(PoisonError::into_inner);
+        let may = |world: &World| {
+            may(world)?;
+            let live = world.threads.get(id);
+            if live.is_some_and(|l| l.turn == turn && !l.record.thread.status.busy()) {
+                return Ok(());
+            }
+            fail(BUSY)
+        };
+        self.rest_when(id, &may)?;
         let mut world = self.world();
+        may(&world)?;
         let emit = |e| self.emit(e);
         let old = world.live(id)?.record.thread.session.clone();
         world.hide(old)?;
@@ -251,14 +309,14 @@ impl Hub {
         self.rest(id)?;
         let mut world = self.world();
         let emit = |e| self.emit(e);
-        let carry = told(&world.fold(id)?.items);
         let old = world.live(id)?.record.thread.session.clone();
         world.hide(old)?;
         world.live(id)?.forget_offers();
-        let text = format!("Now with {}", fmt::agent_name(&agent));
+        let text = format!("{TOOK_OVER}{}", fmt::agent_name(&agent));
         world.say(id, &emit, Body::Note { text })?;
         let thread = world.edit(id, &emit, |r| {
-            (r.carry, r.tip, r.mode, r.thread.session) = (carry, None, None, None);
+            (r.carry, r.tip, r.mode, r.thread.session) = (Some(Carry::Talk), None, None, None);
+            r.asks_in = None;
             (r.thread.agent, r.thread.model, r.thread.effort) = (agent, model, None);
             (r.thread.used, r.thread.window) = (0, 0);
             (r.thread.limit, r.thread.error) = (None, None);
@@ -271,10 +329,16 @@ impl Hub {
     }
 
     pub fn rest(&self, id: &str) -> Result<Reply, Error> {
+        self.rest_when(id, &|_| Ok(()))
+    }
+
+    fn rest_when(&self, id: &str, may: &dyn Fn(&World) -> Result<(), Error>) -> Result<Reply, Error> {
         if self.world().thread(id)?.status.busy() {
-            return fail("Stop the agent first");
+            return fail(BUSY);
         }
-        if let Some(name) = self.running(id)? {
+        let running = self.running(id)?;
+        may(&self.world())?;
+        if let Some(name) = running {
             self.shed().close(&name)?;
         }
         Ok(Reply::Done)

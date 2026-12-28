@@ -5,12 +5,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use crate::answers::Answer::{Done, Nothing, Refused};
 use crate::computers::link_at;
 use crate::late::{end, fate, heard, is, steer_id, steers};
 use crate::leaving::{both, done};
 use crate::queue::send;
 use crate::rig::{Rig, kept, plain, rig, rows, serve, texts, until};
 use crate::spreading::asked;
+use crate::stops::asks;
 use crate::turns::sent;
 use serde_json::json;
 use shed_client::proto::Method;
@@ -345,6 +347,118 @@ fn a_waiting_move_that_was_refused_says_so_and_keeps_what_the_agent_was_to_do() 
         thread: trip.id.clone(),
     });
     until("the prompt", || (trip.here.prompts().len() == 3).then_some(()));
+}
+
+#[test]
+fn a_planned_move_waits_until_a_stop_is_settled_and_stays_when_it_was_taken() {
+    for answer in [Refused, Done, Nothing] {
+        let trip = ready();
+        let hub = &trip.here.hub;
+        trip.wait_with("Run the slow tests");
+        let record = || hub.world().live(&trip.id).unwrap().record.clone();
+        asks(&trip.here, &trip.id, false, answer, || {
+            hub.mind_moves();
+            assert!(
+                record().going.is_some() && record().thread.moved.is_none(),
+                "{answer:?}"
+            );
+        });
+        trip.here.shed.handle(Method::Kill, |w, p| {
+            w.exit(p["name"].as_str().unwrap(), 143).map(|t| json!(t))
+        });
+        hub.mind_moves();
+        let goes = answer == Refused;
+        assert_eq!(
+            (trip.arrived().len(), record().thread.moved.is_some()),
+            (usize::from(goes), goes)
+        );
+        if !goes {
+            assert_eq!(
+                (record().going, record().queued()),
+                (None, vec!["Run the slow tests".into()])
+            );
+            until("the note", || {
+                let said = texts(&trip.here.detail(&trip.id));
+                said.last()?.contains("You stopped its agent").then_some(())
+            });
+            until("its words", || {
+                (trip.here.detail(&trip.id).queued == ["Run the slow tests"]).then_some(())
+            });
+        }
+    }
+}
+
+#[test]
+fn a_message_that_comes_by_itself_takes_nothing_from_a_planned_move() {
+    for answer in [Refused, Done] {
+        let trip = ready();
+        let hub = &trip.here.hub;
+        trip.wait_with("Run the slow tests");
+        let record = || hub.world().live(&trip.id).unwrap().record.clone();
+        asks(&trip.here, &trip.id, false, answer, || {
+            hub.send_itself(&trip.id, "Look for news").unwrap();
+            assert!(record().going.is_some(), "{answer:?}");
+        });
+        trip.here.shed.handle(Method::Kill, |w, p| {
+            w.exit(p["name"].as_str().unwrap(), 143).map(|t| json!(t))
+        });
+        if answer == Done {
+            hub.mind_moves();
+            let stays = record();
+            assert_eq!((stays.going.clone(), stays.first_free()), (None, None));
+            assert_eq!(stays.queued(), ["Look for news", "Run the slow tests"]);
+            until("the note", || {
+                let said = texts(&trip.here.detail(&trip.id));
+                said.last()?.contains("You stopped its agent").then_some(())
+            });
+            continue;
+        }
+        until("the news", || (sent(&trip.here, "Look for news") == 1).then_some(()));
+        hub.mind_moves();
+        done_with(&trip.here, &trip.id, "Look for news");
+        hub.mind_moves();
+        assert_eq!(trip.arrived().len(), 1);
+        until("the prompt", || {
+            (sent(&trip.there, "Run the slow tests") == 1).then_some(())
+        });
+    }
+}
+
+#[test]
+fn a_message_of_the_person_into_the_turn_keeps_the_thread_here() {
+    let trip = ready();
+    let (rig, id) = (&trip.here, &trip.id);
+    send(rig, id, "And the hall", false);
+    until("the prompt", || (sent(rig, "And the hall") == 1).then_some(()));
+    rig.emit(id, json!({"event": "turn", "prompt": "And the hall", "agent": []}));
+    is(rig, id, Status::Working);
+    steers(rig, id);
+    trip.wait_with("Run the slow tests");
+    rig.shed.answer(Method::Send, json!({}));
+    send(rig, id, "Stay a while", true);
+    assert_eq!(rig.hub.world().live(id).unwrap().record.going, None);
+    end(rig, id);
+    fate(rig, id, &steer_id(rig, "Stay a while"), "joined");
+    is(rig, id, Status::Idle);
+    rig.hub.mind_moves();
+    assert_eq!(trip.arrived(), [""; 0]);
+}
+
+#[test]
+fn a_planned_move_waits_for_a_message_that_is_about_to_go() {
+    let trip = ready();
+    let hub = &trip.here.hub;
+    trip.wait_with("Run the slow tests");
+    let record = || hub.world().live(&trip.id).unwrap().record.clone();
+    let mut planned = false;
+    asks(&trip.here, &trip.id, false, Refused, || {
+        hub.send_itself(&trip.id, "Look for news").unwrap();
+        hub.edit(&trip.id, |r| r.asked = None).unwrap();
+        hub.mind_moves();
+        planned = record().going.is_some();
+    });
+    assert!(planned);
+    until("the news", || (sent(&trip.here, "Look for news") == 1).then_some(()));
 }
 
 #[test]

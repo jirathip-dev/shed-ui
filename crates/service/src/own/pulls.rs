@@ -3,6 +3,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use serde_json::{Value, json};
+use shed_ui_core::place::parted;
 use shed_ui_forge::{Can, Forge, Merge, Move, Words, many, number, number_in, text as said};
 
 use super::issues::{changed, words};
@@ -109,7 +110,12 @@ pub const TOOLS: &[Tool] = &[
                 if number_in(link).is_none() || !link.starts_with("https://") {
                     return fail("Give the pull request's whole link");
                 }
+                let place = hub.place_of(link).unwrap_or_default();
+                let repo = place.split('/').nth(1).and_then(|p| parted(p).1);
                 hub.edit(own, |r| {
+                    if let Some(repo) = repo {
+                        r.pulls.insert(repo, link.to_owned());
+                    }
                     if r.thread.pull_request.as_deref() != Some(link) {
                         (r.thread.pull_request, r.thread.pull_state) = (Some(link.to_owned()), None);
                     }

@@ -33,7 +33,7 @@ impl Voice {
         let field = Field::focused(window, cx).filter(|f| Some(f.entity_id()) != prompt && !f.read(cx).secret);
         match field {
             Some(field) => Some(Goal::Field(field.downgrade())),
-            None => (!self.on_page(cx)).then_some(Goal::Prompt),
+            None => self.writes(cx).then_some(Goal::Prompt),
         }
     }
 

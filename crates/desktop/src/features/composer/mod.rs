@@ -1,5 +1,8 @@
+mod agent;
 mod attach;
 mod chooser;
+mod desk;
+mod drafts;
 mod fleet;
 mod follow;
 mod menus;
@@ -13,22 +16,25 @@ mod typing;
 mod view;
 mod written;
 
-use std::collections::BTreeMap;
-
 use gpui::prelude::*;
-use gpui::{AnyElement, Context, Div, Entity, Focusable as _, Global, Subscription, Window, actions, px};
+use gpui::{
+    AnyElement, AnyWindowHandle, Context, Div, Entity, Focusable as _, Global, Subscription, Window, actions, px,
+};
 use serde::{Deserialize, Serialize};
+use shed_ui_client::Link;
 use shed_ui_core::call::Picked;
 use shed_ui_core::fmt::quoted;
-use shed_ui_core::mention::LONG_PASTE;
-use shed_ui_core::{Defaults, GitCall, Glyph, Reply, Snapshot, ThreadCall};
+use shed_ui_core::mention::{LONG_PASTE, links_to};
+use shed_ui_core::{Defaults, GitCall, Glyph, Reply, Snapshot, Thread, ThreadCall};
 use shed_ui_kit::{Field, FieldEvent};
 
 use crate::base::feature::{Feature, Key, Page};
 use crate::base::here::{Here, News, View, Wish};
 use crate::base::part::{Asks, Part, Slot, on, open};
+use crate::base::returned::Returned;
 use attach::Attached;
 use chooser::Which;
+use drafts::{Desk, Draft, new_in};
 use follow::Follow;
 use offers::Offered;
 use recall::Stashed;
@@ -37,7 +43,7 @@ use typing::Sends;
 
 const ID: &str = "composer";
 const PLACE: &str = "app/chat";
-const HINT: &str = "Ask anything. @ files and threads, # pull requests, / commands";
+const HINT: &str = "Say what you want";
 
 actions!(
     composer,
@@ -81,10 +87,9 @@ struct Own {
     plain: bool,
 }
 
-#[derive(Default)]
-struct Drafts(BTreeMap<String, (String, Vec<Attached>)>);
+type Begun = Desk<Attached>;
 
-impl Global for Drafts {}
+impl Global for Begun {}
 
 /// The prompt, everything around it, and the screen of a new thread.
 pub struct Composer {
@@ -99,13 +104,15 @@ pub struct Composer {
     more: Vec<String>,
     repos: Option<Vec<String>>,
     starting: bool,
+    held: Option<String>,
+    window: AnyWindowHandle,
     joining: Option<String>,
     home: Option<View>,
     also: Vec<Picked>,
     on: Option<String>,
     moded: Option<(String, String)>,
     secret: Secret,
-    _held: Subscription,
+    _held: [Subscription; 3],
 }
 
 impl Asks for Composer {
@@ -128,9 +135,13 @@ impl Part for Composer {
         let this = Self {
             here,
             own,
-            _held: cx.subscribe_in(&field, window, |this, _, event, window, cx| {
-                this.typed(*event, window, cx);
-            }),
+            _held: [
+                cx.subscribe_in(&field, window, |this, _, event, window, cx| {
+                    this.typed(*event, window, cx);
+                }),
+                cx.observe_global::<Begun>(Self::hear_desk),
+                cx.observe_global::<Returned>(Self::hear_returned),
+            ],
             field,
             attached: Vec::new(),
             offer: Offered::default(),
@@ -140,6 +151,8 @@ impl Part for Composer {
             more: Vec::new(),
             repos: None,
             starting: false,
+            held: None,
+            window: window.window_handle(),
             joining: None,
             home: None,
             also: Vec::new(),
@@ -148,6 +161,7 @@ impl Part for Composer {
             secret: Secret::default(),
         };
         this.wear(cx);
+        cx.defer_in(window, |this, _, cx| this.collect(cx));
         this
     }
 
@@ -162,7 +176,7 @@ impl Part for Composer {
         if matches!(slot, Slot::Page(_)) {
             return Some(self.settings(cx).into_any_element());
         }
-        let draft = matches!(self.here.read(cx).view, View::Draft(_));
+        let draft = matches!(self.here.read(cx).view(), View::Draft(_));
         draft.then(|| self.draft(window, cx).into_any_element())
     }
 
@@ -181,13 +195,15 @@ impl Part for Composer {
                 }
                 self.pick_agent(cx);
                 self.show_next(cx);
+                self.put_moved(cx);
+                self.sweep(cx);
             }
-            News::Prompt => self.focus(window, cx),
+            News::Prompt if self.writes(cx) => self.focus(window, cx),
             News::Words(text) => self.add_words(text, window, cx),
+            News::Begin(words) => self.begin(words, window, cx),
+            News::Use(threads) => self.use_threads(threads, window, cx),
             News::Join(group) => self.joining = Some(group.clone()),
             News::Quote(text) => self.add_quote(text, window, cx),
-            News::Unsaid(Some(text)) if self.field.read(cx).text().is_empty() => self.add_words(text, window, cx),
-            News::Unsaid(_) => self.notice("The conversation is back to before that message", false, cx),
             News::Heard => {
                 if let Some((before, heard)) = self.keep_heard(cx) {
                     self.tidy(before, heard, window, cx);
@@ -231,29 +247,42 @@ impl Part for Composer {
 }
 
 impl Composer {
-    fn draft_key(&self, cx: &gpui::App) -> String {
-        self.thread_id(cx).unwrap_or_else(|| "new".into())
+    fn draft_key(&self, cx: &gpui::App) -> Option<String> {
+        match self.here.read(cx).view() {
+            View::Thread(id) => Some(id.clone()),
+            View::Draft(project) => Some(new_in(project.as_deref())),
+            View::Home | View::Page(_) => None,
+        }
+    }
+
+    fn lay_down(&mut self, cx: &mut Context<Self>) -> Draft<Attached> {
+        let text = self.field.read(cx).text().to_owned();
+        self.field.update(cx, |c, cx| c.set("", cx));
+        (text, std::mem::take(&mut self.attached))
     }
 
     fn leave(&mut self, cx: &mut Context<Self>) {
         drop(self.keep_heard(cx));
         (self.recalled, self.joining) = (None, None);
-        let typed = self.field.read(cx).text().to_owned();
-        let attached = std::mem::take(&mut self.attached);
-        let key = self.draft_key(cx);
-        cx.default_global::<Drafts>().0.insert(key, (typed, attached));
+        if let Some(key) = self.held.take() {
+            let now = self.lay_down(cx);
+            cx.default_global::<Begun>().hide(&key, now);
+            self.sweep(cx);
+        }
     }
 
     fn arrive(&mut self, window: &Window, cx: &mut Context<Self>) {
+        self.leave(cx);
         self.set_offer(Offered::default(), cx);
-        let key = self.draft_key(cx);
-        let (text, attached) = cx.default_global::<Drafts>().0.remove(&key).unwrap_or_default();
+        self.held = self.draft_key(cx);
+        let held = self.held.clone();
+        let (text, attached) = held.map_or_default(|key| cx.default_global::<Begun>().show(&key));
         self.attached = attached;
         self.field.update(cx, |c, cx| c.set(text, cx));
         self.secret = Secret::default();
         self.check_secret(cx);
         self.show_next(cx);
-        if let View::Draft(project) = self.here.read(cx).view.clone() {
+        if let View::Draft(project) = self.here.read(cx).view().clone() {
             self.enter_project(project, window, cx);
         }
     }
@@ -280,6 +309,25 @@ impl Composer {
         });
     }
 
+    fn use_threads(&self, threads: &[Thread], window: &mut Window, cx: &mut Context<Self>) {
+        let here = self.here.read(cx);
+        let moved = here.open.as_ref().is_some_and(|o| o.thread.moved.is_some());
+        if moved || !here.writes() {
+            self.notice("Nothing can be written here", false, cx);
+            return;
+        }
+        let words = links_to(threads, here.thread_id());
+        if words.is_empty() {
+            self.notice("That is this thread itself", false, cx);
+            return;
+        }
+        self.field.update(cx, |field, cx| {
+            let last = field.cursor() == field.text().len();
+            field.put(&if last { words + " " } else { words }, cx);
+        });
+        self.focus(window, cx);
+    }
+
     fn add_quote(&self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.field.update(cx, |c, cx| {
             let end = c.text().len();
@@ -296,22 +344,34 @@ impl Composer {
 
     fn settle_project(&mut self, window: &Window, cx: &mut Context<Self>) {
         let here = self.here.read(cx);
-        let View::Draft(project) = here.view.clone() else {
+        let View::Draft(project) = here.view().clone() else {
             return;
         };
         let last = here.snap.newest().map(|p| p.id.clone());
+        let known = here.link == Link::Online && !here.snap.host.is_empty();
         let gone = project.as_deref().is_some_and(|id| here.project(id).is_none());
-        if gone || project.is_none() && self.home.is_none() && last.is_some() {
-            self.enter(last, window, cx);
-        } else if project.is_some() && self.home.as_ref() != Some(&here.view) {
+        if gone {
+            if known {
+                self.show(View::Draft(last), cx);
+            }
+        } else if project.is_some() && self.home.as_ref() != Some(here.view()) {
             self.enter_project(project, window, cx);
         }
     }
 
-    fn enter(&mut self, project: Option<String>, window: &Window, cx: &mut Context<Self>) {
-        let view = View::Draft(project.clone());
-        self.here.update(cx, |here, _| here.view = view);
-        self.enter_project(project, window, cx);
+    fn enter(&mut self, project: Option<String>, cx: &mut Context<Self>) {
+        let to = new_in(project.as_deref());
+        if let Some(from) = self.held.take() {
+            let now = self.lay_down(cx);
+            let desk = cx.default_global::<Begun>();
+            desk.hide(&from, <Draft<Attached>>::default());
+            desk.turn(&from, &to, now);
+        }
+        let view = View::Draft(project);
+        match self.joining.clone() {
+            Some(group) => self.wish(Wish::Into(view, News::Join(group)), cx),
+            None => self.show(view, cx),
+        }
     }
 
     fn follow_defaults(&self, before: &Snapshot, cx: &mut Context<Self>) {

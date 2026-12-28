@@ -18,7 +18,7 @@ pub(super) const ENTRY: Doors = Doors {
 fn state(account: &Account) -> (&'static str, Tone) {
     match account.flow.as_ref().map(|f| f.state) {
         Some(State::SignedIn) => ("Signed in", Tone::Good),
-        Some(State::AtLimit | State::Switched) => ("At its limit", Tone::Warn),
+        Some(State::AtLimit | State::Switched) => ("At its limit", Tone::Bad),
         Some(State::SignedOut) => ("Signed out", Tone::Bad),
         None => ("Not checked", Tone::Plain),
     }
@@ -46,7 +46,7 @@ pub fn limits(account: &Account) -> Vec<Row> {
             .side(format!("{}%", w.used_pct))
             .tone(match w.used_pct {
                 0..70 => Tone::Good,
-                70..90 => Tone::Warn,
+                70..90 => Tone::Info,
                 _ => Tone::Bad,
             });
         row.meter = Some(w.used_pct.min(100));

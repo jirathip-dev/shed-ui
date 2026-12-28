@@ -137,8 +137,7 @@ struct ReaderBar: View {
         .foregroundStyle(Tone.muted)
         .padding(.horizontal, 14)
         .padding(.vertical, 9)
-        .background(Tone.card, in: .rect(cornerRadius: 14))
-        .overlay { RoundedRectangle(cornerRadius: 14).stroke(Tone.border) }
+        .modifier(Raised())
         .onChange(of: pace) { reader.change(rate: pace) }
     }
 }

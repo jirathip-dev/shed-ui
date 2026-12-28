@@ -10,7 +10,7 @@ const MANY: usize = 10_000;
 /// Where the unfinished work of other agents goes.
 pub const MOVED: &str = "shed-ui/moved/";
 const LEFT: &str = "node_modules/\n.env\n.env.*\n*.env\n.DS_Store\n";
-const WHO: [(&str, &str); 4] = [
+pub(crate) const WHO: [(&str, &str); 4] = [
     ("GIT_AUTHOR_NAME", "shed-ui"),
     ("GIT_AUTHOR_EMAIL", "shed-ui@localhost"),
     ("GIT_COMMITTER_NAME", "shed-ui"),

@@ -3,6 +3,7 @@ use std::sync::Barrier;
 
 use crate::rig::{Rig, allow, kept, plain, rig, serve, texts, until};
 use serde_json::json;
+use shed_client::proto::{ErrorCode, Method, RpcError};
 use shed_ui_core::call::StartThread;
 use shed_ui_core::{Body, Command, FilesCall, Reply, Status, Thread, ThreadCall};
 
@@ -102,6 +103,29 @@ fn a_turn_that_was_stopped_while_its_folder_was_prepared_never_reaches_the_agent
     gate.open();
     until("the new prompt", || (sent(&rig, "Do this instead") == 1).then_some(()));
     assert_eq!(rig.prompts().len(), 1);
+}
+
+#[test]
+fn a_stop_is_no_error_when_the_agent_is_gone_a_moment_before_it() {
+    for works in [false, true] {
+        let rig = rig();
+        let id = rig.start(&rig.project(false), false).id;
+        until("the prompt", || (rig.prompts().len() == 1).then_some(()));
+        let status = || rig.hub.world().thread(&id).unwrap().status;
+        if works {
+            rig.emit(
+                &id,
+                json!({"event": "turn", "prompt": "Fix the login page", "agent": []}),
+            );
+            until("the turn", || (status() == Status::Working).then_some(()));
+        }
+        for method in [Method::Kill, Method::Send, Method::Input] {
+            rig.shed
+                .handle(method, |_, _| Err(RpcError::new(ErrorCode::NoSuchTerminal, "gone")));
+        }
+        rig.call(ThreadCall::Stop { thread: id.clone() });
+        assert!(!status().busy());
+    }
 }
 
 #[test]

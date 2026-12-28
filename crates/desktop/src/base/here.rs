@@ -21,6 +21,7 @@ use shed_ui_kit::Field;
 /// What the main area shows.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum View {
+    Home,
     Draft(Option<String>),
     Thread(String),
     Page(String),
@@ -49,6 +50,7 @@ pub struct Dialog {
 /// What a feature wants from the window.
 pub enum Wish {
     Show(View),
+    Into(View, News),
     Notice(String, bool),
     Offer(String),
     Open(Dialog),
@@ -74,13 +76,14 @@ pub enum News {
     Stale(&'static str),
     Prompt,
     Words(String),
+    Begin(String),
+    Use(Vec<Thread>),
     Join(String),
     Undo,
     Quote(String),
     Aside(String),
     Slash(&'static str, String),
     Fill(Action, Option<String>),
-    Unsaid(Option<String>),
     Heard,
     Dictate(WeakEntity<Field>),
     Kept(String, String),
@@ -99,6 +102,7 @@ pub enum News {
     Ship,
     AddProject,
     Search,
+    Palette,
     Follow(String),
     File(String, Option<u32>),
     Look(String),
@@ -122,7 +126,7 @@ pub struct Here {
     pub link: Link,
     /// The one thread this window is for.
     pub alone: Option<String>,
-    pub view: View,
+    view: View,
     /// Where leaving the settings goes.
     pub before: View,
     pub snap: Snapshot,
@@ -134,6 +138,12 @@ pub struct Here {
     pub choice: Defaults,
     pub prefs: Prefs,
     pub tab: Option<&'static str>,
+    /// How wide the main area is, as it was drawn last.
+    pub main: f32,
+    /// How wide the panel beside it is, as it was drawn last.
+    pub beside: f32,
+    /// The panel that was open last.
+    pub last_tab: Option<&'static str>,
     /// What is being dictated, while something is.
     pub heard: Option<String>,
     /// Dictation is on.
@@ -159,21 +169,24 @@ pub fn fresh() -> u64 {
 }
 
 impl Here {
-    pub fn new(alone: Option<String>, features: &'static [Feature]) -> Self {
+    pub fn new(alone: Option<String>, features: &'static [Feature], prefs: Prefs) -> Self {
         Self {
             session: None,
             link: Link::Connecting,
-            view: alone.clone().map_or(View::Draft(None), View::Thread),
+            view: alone.clone().map_or(View::Home, View::Thread),
             alone,
-            before: View::Draft(None),
+            before: View::Home,
             snap: Snapshot::default(),
             sections: Sections::default(),
             filter: None,
             open: None,
             git: None,
             choice: Defaults::default(),
-            prefs: Prefs::load(),
+            prefs,
             tab: None,
+            main: 0.,
+            beside: 0.,
+            last_tab: None,
             heard: None,
             dictates: false,
             prompt: None,
@@ -184,6 +197,24 @@ impl Here {
             menu: None,
             shut: None,
         }
+    }
+
+    /// Let go of the features and the connection, which would keep each other alive after the window.
+    pub fn end(&mut self) {
+        self.parts = Rc::from([]);
+        self.session = None;
+    }
+
+    /// What the main area shows. Only [`Self::enter`] changes it, and only the window calls that.
+    pub const fn view(&self) -> &View {
+        &self.view
+    }
+
+    /// What to show when the open thread was deleted, perhaps elsewhere.
+    pub fn gone(&self) -> Option<View> {
+        let id = self.thread_id().filter(|_| self.link == Link::Online)?;
+        let known = self.snap.threads.iter().any(|t| t.id == id);
+        (!known).then(|| View::Draft(self.open.as_ref().and_then(|o| o.thread.project.clone())))
     }
 
     fn there(&self) -> impl Fn(&View) -> bool + use<> {
@@ -233,6 +264,9 @@ impl Here {
             };
             self.tab = self.tab.filter(|id| !needs_thread(*id));
         }
+        if view == View::Home {
+            self.page = None;
+        }
         self.trail.visit(&self.view);
         self.trail.visit(&view);
         (self.view, self.open, self.git) = (view, None, None);
@@ -241,7 +275,7 @@ impl Here {
     pub(crate) fn thread_id(&self) -> Option<&str> {
         match &self.view {
             View::Thread(id) => Some(id),
-            View::Draft(_) | View::Page(_) => None,
+            View::Home | View::Draft(_) | View::Page(_) => None,
         }
     }
 
@@ -255,8 +289,22 @@ impl Here {
         match &self.view {
             View::Thread(id) => Some(id.clone()),
             View::Draft(project) => project.clone(),
-            View::Page(_) => None,
+            View::Home | View::Page(_) => None,
         }
+    }
+
+    pub(crate) fn next_project(&self) -> Option<String> {
+        let last = || self.snap.newest().map(|p| p.id.clone());
+        let known = |id: &String| self.snap.threads.iter().find(|t| t.id == *id);
+        match &self.view {
+            View::Draft(project) => project.clone(),
+            View::Thread(id) => known(id).and_then(|t| t.project.clone()),
+            View::Home | View::Page(_) => self.filter.clone().or_else(last),
+        }
+    }
+
+    pub(crate) const fn writes(&self) -> bool {
+        matches!(self.view, View::Draft(_) | View::Thread(_))
     }
 
     /// Where the files of what is shown are.

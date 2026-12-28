@@ -41,7 +41,7 @@ struct LinkDialog: ViewModifier {
 
     func body(content: Content) -> some View {
         content.alert("Link to this thread", isPresented: $shown) {
-            TextField("#12, ENG-4 or a web address", text: $item)
+            TextField("#12 or a web address", text: $item)
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
             Button("Cancel", role: .cancel) { item = "" }

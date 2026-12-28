@@ -2,121 +2,101 @@ import ShedFFI
 import SwiftUI
 
 struct ThreadsView: View {
+    var selected: Spot?
+    let open: (Spot) -> Void
+    let compose: (String??) -> Void
     @Environment(Model.self) private var model
-    @Binding var selected: Spot?
-    @Binding var composing: Bool
     @AppStorage("byProject") private var byProject = false
-    @State private var settings = false
     @State private var settledOpen = false
     @State private var snoozedOpen = false
-    @State private var renaming: Thread?
-    @State private var deleting: Thread?
-    @State private var grouping: Thread?
-    @State private var sharing: Shown?
-    @State private var napping: Thread?
+    @State private var held = Held()
+
+    private var threads: [Thread] { model.snapshot?.threads ?? [] }
 
     var body: some View {
-        @Bindable var model = model
-        List(selection: $selected) {
-            if model.link != .online {
-                LinkRow()
-            }
-            if model.query.isEmpty {
+        let kept = model.waiting.filter { letter in !threads.contains { $0.id == letter.thread } }
+        List {
+            if model.link != .online { LinkRow() }
+            if let selected {
                 Section {
-                    ForEach(stops(settings: false), id: \.place) { stop in
-                        NavigationLink(value: Spot.page(stop.place)) { Label(stop.name, systemImage: stop.glyph.symbol ?? "circle") }
-                    }
+                    place(.home, "Home", "house", on: selected)
+                    place(.page("machines"), "Machines", "desktopcomputer", on: selected)
                 }
             }
-            let kept = model.waiting.filter { letter in !(model.snapshot?.threads.contains { $0.id == letter.thread } ?? false) }
             if !kept.isEmpty {
                 Section("Waiting for your computer") { ForEach(kept, id: \.id) { LetterRow(letter: $0) } }
             }
-            Section("Threads") {
+            Section {
                 rows(byProject ? model.sections.open.filter(\.pinned) : model.sections.open)
-                if model.snapshot?.threads.isEmpty == true {
-                    Text("No threads yet").foregroundStyle(Tone.muted)
-                }
-            }
-            if !model.query.isEmpty, !model.hits.isEmpty {
-                Section("In messages") {
-                    ForEach(model.hits, id: \.thread) { hit in
-                        Button {
-                            model.goal = hit.item
-                            selected = .thread(hit.thread)
-                        } label: {
-                            HitRow(hit: hit)
-                        }
-                    }
-                }
+                if threads.isEmpty { Text("No threads yet").foregroundStyle(Tone.muted) }
+            } header: {
+                heading
             }
             if byProject {
                 ForEach(projectFolders(sections: model.sections, projects: model.snapshot?.projects ?? []), id: \.project) { folder in
-                    FolderSection(folder: folder, start: start) { rows($0, grouped: false) }
+                    FolderSection(folder: folder, start: { compose(.some($0)) }) { rows($0, grouped: false) }
                 }
             }
             if !byProject, !model.sections.working.isEmpty {
                 Section("Working") { rows(model.sections.working) }
             }
             if !model.sections.snoozed.isEmpty {
-                Section(isExpanded: $snoozedOpen) {
-                    rows(model.sections.snoozed)
-                } header: {
-                    Text("Snoozed")
-                }
+                Section("Snoozed", isExpanded: $snoozedOpen) { rows(model.sections.snoozed) }
             }
             if !model.sections.settled.isEmpty {
-                Section(isExpanded: $settledOpen) {
-                    rows(model.sections.settled)
-                } header: {
-                    Text("Settled")
-                }
+                Section("Settled", isExpanded: $settledOpen) { rows(model.sections.settled) }
             }
         }
         .listStyle(.sidebar)
-        .safeAreaInset(edge: .bottom) { StrainPill { selected = .page("diagnostics") } }
-        .task(id: model.query) { await model.seek() }
-        .searchable(text: $model.query, prompt: "Search threads")
+        .modifier(Graphite())
+        .safeAreaInset(edge: .bottom) { StrainPill { open(.page("diagnostics")) } }
         .refreshable { model.wake() }
-        .navigationTitle(model.snapshot?.host ?? model.service?.host ?? "shed-ui")
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            ToolbarItem(placement: .topBarLeading) {
-                Button("Settings", systemImage: "gearshape") { settings = true }
-            }
-            ToolbarItem(placement: .topBarTrailing) {
-                Menu("Filter", systemImage: "line.3.horizontal.decrease") {
-                    Picker("Project", selection: $model.project) {
-                        Text("All projects").tag(String?.none)
-                        ForEach(model.snapshot?.projects.filter { !$0.archived } ?? [], id: \.id) { Text($0.name).tag(String?.some($0.id)) }
-                    }
-                    Toggle("Group by project", systemImage: "folder", isOn: $byProject)
-                }
-            }
-            ToolbarSpacer(placement: .bottomBar)
-            ToolbarItem(placement: .bottomBar) {
-                Button("New thread", systemImage: "square.and.pencil") { composing = true }.keyboardShortcut("n")
-            }
-        }
-        .sheet(isPresented: $settings) {
-            SettingsView { selected = .thread($0) }.modifier(SheetTrouble())
-        }
-        .sheet(item: $sharing) { shown in
-            PullSheet(place: shown.place) { sharing = nil }.modifier(SheetTrouble())
-        }
-        .modifier(ThreadDialogs(renaming: $renaming, deleting: $deleting, grouping: $grouping, napping: $napping) { if selected == .thread($0) { selected = nil } })
+        .navigationTitle("Threads")
+        .toolbarTitleDisplayMode(.inlineLarge)
+        .modifier(HeldDialogs(held: $held))
     }
 
-    private func start(_ project: String?) {
-        model.place = .some(project)
-        composing = true
+    private var heading: some View {
+        HStack {
+            Text(model.project.flatMap { id in model.snapshot?.projects.first { $0.id == id }?.name } ?? "All projects")
+            Spacer()
+            Menu("Arrange", systemImage: "line.3.horizontal.decrease") {
+                Picker("Project", selection: Binding { model.project } set: { model.project = $0 }) {
+                    Text("All projects").tag(String?.none)
+                    ForEach(model.snapshot?.projects.filter { !$0.archived } ?? [], id: \.id) { Text($0.name).tag(String?.some($0.id)) }
+                }
+                Toggle("Group by project", systemImage: "folder", isOn: $byProject)
+            }
+            .labelStyle(Reachable())
+        }
+    }
+
+    @ViewBuilder private func ground(on: Bool) -> some View {
+        if selected == nil {
+            Tone.card
+        } else {
+            RoundedRectangle(cornerRadius: 14).fill(on ? Tone.message : Color.clear)
+        }
+    }
+
+    private func place(_ spot: Spot, _ name: String, _ symbol: String, on selected: Spot) -> some View {
+        Button { open(spot) } label: {
+            Label(name, systemImage: symbol).frame(maxWidth: .infinity, alignment: .leading).contentShape(.rect)
+        }
+        .foregroundStyle(Tone.fg)
+        .listRowBackground(ground(on: selected == spot))
+        .accessibilityAddTraits(selected == spot ? .isSelected : [])
     }
 
     private func rows(_ threads: [Thread], grouped: Bool = true) -> some View {
         GroupedRows(threads: threads, grouped: grouped) { thread in
-            NavigationLink(value: Spot.thread(thread.id)) { ThreadRow(thread: thread, project: model.project(of: thread)) }
+            let on = selected == .thread(thread.id)
+            Button { open(.thread(thread.id)) } label: { ThreadRow(thread: thread, project: model.project(of: thread)) }
+                .listRowBackground(ground(on: on))
+                .listRowInsets(EdgeInsets(top: 9, leading: 14, bottom: 9, trailing: 14))
+                .accessibilityAddTraits(on ? .isSelected : [])
                 .swipeActions(edge: .trailing) {
-                    Button("Delete", systemImage: "trash", role: .destructive) { deleting = thread }
+                    Button("Delete", systemImage: "trash", role: .destructive) { held.deleting = thread }
                     Button(thread.settled ? "Reopen" : "Settle", systemImage: "checkmark") {
                         model.later(.thread(.settle(thread: thread.id, settled: !thread.settled)))
                     }
@@ -126,12 +106,50 @@ struct ThreadsView: View {
                     Button(thread.pinned ? "Unpin" : "Pin", systemImage: thread.pinned ? "pin.slash" : "pin") {
                         model.tell(.thread(.pin(thread: thread.id, pinned: !thread.pinned)))
                     }
-                    .tint(Tone.primary)
+                    .tint(Tone.info)
                 }
-                .contextMenu {
-                    ThreadMenu(thread: thread, rename: { renaming = thread }, delete: { deleting = thread }, group: { grouping = thread }, nap: { napping = thread }, open: { sharing = Shown(place: $0) })
-                }
+                .modifier(Holding(thread: thread, held: $held))
         }
+    }
+}
+
+struct Held {
+    var renaming: Thread?
+    var deleting: Thread?
+    var grouping: Thread?
+    var napping: Thread?
+    var using: Thread?
+    var sharing: Shown?
+}
+
+struct Holding: ViewModifier {
+    let thread: Thread
+    @Binding var held: Held
+    @Environment(Model.self) private var model
+
+    func body(content: Content) -> some View {
+        content.contextMenu {
+            ThreadMenu(
+                thread: thread, rename: { held.renaming = thread }, delete: { held.deleting = thread }, group: { held.grouping = thread },
+                nap: { held.napping = thread }, use: { held.using = thread }, open: { held.sharing = Shown(place: $0) }
+            )
+        } preview: {
+            ThreadDetails(thread: thread, project: model.project(of: thread), machine: model.snapshot?.host ?? "")
+        }
+    }
+}
+
+struct HeldDialogs: ViewModifier {
+    @Binding var held: Held
+
+    func body(content: Content) -> some View {
+        content
+            .sheet(item: $held.sharing) { shown in
+                PullSheet(place: shown.place) { held.sharing = nil }.modifier(SheetTrouble())
+            }
+            .modifier(ThreadDialogs(
+                renaming: $held.renaming, deleting: $held.deleting, grouping: $held.grouping, napping: $held.napping, using: $held.using
+            ))
     }
 }
 
@@ -140,7 +158,7 @@ struct ThreadDialogs: ViewModifier {
     @Binding var deleting: Thread?
     @Binding var grouping: Thread?
     @Binding var napping: Thread?
-    var gone: (String) -> Void = { _ in }
+    @Binding var using: Thread?
     @Environment(Model.self) private var model
     @State private var title = ""
     @State private var group = ""
@@ -186,10 +204,12 @@ struct ThreadDialogs: ViewModifier {
             } message: { thread in
                 Text(thread.worktree ? "Deleting the worktree loses work that is not committed." : thread.title)
             }
+            .sheet(isPresented: Binding { using != nil } set: { if !$0 { using = nil } }) {
+                if let using { UseView(thread: using).modifier(SheetTrouble()) }
+            }
     }
 
     private func delete(_ thread: Thread, tree: Bool) {
-        gone(thread.id)
         model.tell(.thread(.delete(thread: thread.id, removeWorktree: tree)))
     }
 }
@@ -205,10 +225,16 @@ struct ThreadMenu: View {
     let delete: () -> Void
     let group: () -> Void
     let nap: () -> Void
+    let use: () -> Void
     let open: (String) -> Void
     @Environment(Model.self) private var model
+    @Environment(\.openURL) private var openURL
 
     var body: some View {
+        ControlGroup {
+            Button("Fork", systemImage: "arrow.triangle.branch") { Task { await model.fork(thread.id, at: nil) } }
+            Button("Copy link", systemImage: "link") { UIPasteboard.general.string = threadLink(thread: thread) }
+        }
         Button(thread.pinned ? "Unpin" : "Pin", systemImage: thread.pinned ? "pin.slash" : "pin") {
             model.tell(.thread(.pin(thread: thread.id, pinned: !thread.pinned)))
         }
@@ -229,11 +255,20 @@ struct ThreadMenu: View {
         if !thread.unread, !thread.settled, model.conversation?.thread.id != thread.id {
             Button("Mark as unread", systemImage: "envelope.badge") { model.tell(.thread(.unread(thread: thread.id))) }
         }
+        Button("Use in…", systemImage: "text.append", action: use)
         GroupMenu(thread: thread, create: group)
         HomeMenu(thread: thread)
+        let pulls = threadPulls(thread: thread)
+        if !pulls.isEmpty {
+            Menu("Pull requests", systemImage: "arrow.triangle.pull") {
+                ForEach(pulls, id: \.link) { pull in
+                    Button([pull.name, pull.title, pull.state ?? ""].filter { !$0.isEmpty }.joined(separator: " · ")) {
+                        if let place = pull.place { open(place) } else if let link = safeLink(pull.link) { openURL(link) }
+                    }
+                }
+            }
+        }
         Button("Archive", systemImage: "archivebox") { model.tell(.thread(.archive(thread: thread.id, archived: true))) }
-        Button("Copy link", systemImage: "link") { UIPasteboard.general.string = threadLink(thread: thread) }
-        Button("Share with a guest", systemImage: "person.badge.plus") { open("guest/\(thread.id)") }
         Button("Continue on another computer", systemImage: "desktopcomputer.and.arrow.down") { open("move/\(thread.id)") }
         Button("Rename", systemImage: "pencil", action: rename)
         Button("Write a new title", systemImage: "sparkles") { model.tell(.thread(.retitle(thread: thread.id))) }
@@ -272,7 +307,7 @@ struct HomeMenu: View {
 func pullColor(_ state: String?) -> Color {
     switch state?.lowercased() {
     case "open": Tone.ok
-    case "merged": Tone.keyword
+    case "merged": Tone.review
     case "closed": Tone.bad
     default: Tone.faint
     }
@@ -301,92 +336,13 @@ struct LinkRow: View {
         case .online: EmptyView()
         case .connecting: Label("Connecting…", systemImage: "wifi").foregroundStyle(Tone.muted)
         case .offline:
-            Button { model.wake() } label: { Label("Your Mac cannot be reached. Try again", systemImage: "wifi.slash") }
-                .foregroundStyle(Tone.warn)
+            Button { model.wake() } label: { Label("Your computer cannot be reached. Try again", systemImage: "wifi.slash") }
+                .foregroundStyle(Tone.bad)
         case .unpaired:
             Button { model.disconnect() } label: { Label("This device is no longer paired. Pair again", systemImage: "lock") }
                 .foregroundStyle(Tone.bad)
         }
     }
-}
-
-struct ThreadRow: View {
-    let thread: Thread
-    let project: String
-    @Environment(Model.self) private var model
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 6) {
-                Badge(name: project)
-                Text(project).inRow(Tone.muted).lineLimit(1)
-                if thread.pinned {
-                    Image(systemName: "pin.fill").imageScale(.small).inRow(Tone.faint)
-                }
-                Spacer()
-                StatusLabel(thread: thread)
-            }
-            .font(.caption)
-            Text(thread.title).font(.subheadline.weight(.medium)).lineLimit(1)
-            HStack(spacing: 5) {
-                if let branch = thread.branch {
-                    Image(systemName: "arrow.triangle.branch").imageScale(.small)
-                    Text(branch).lineLimit(1).truncationMode(.middle)
-                }
-                Spacer()
-                if let state = thread.pullState {
-                    Image(systemName: "arrow.triangle.pull").inRow(pullColor(state)).accessibilityLabel("Pull request \(state)")
-                }
-                Text(worker(thread: thread, agents: model.snapshot?.agents ?? []))
-            }
-            .font(.caption)
-            .inRow(Tone.faint)
-        }
-        .padding(.vertical, 2)
-        .accessibilityElement(children: .combine)
-    }
-}
-
-struct StatusLabel: View {
-    let thread: Thread
-
-    var body: some View {
-        switch thread.status {
-        case .approval: Text("Approval").inRow(Tone.warn)
-        case _ where thread.guest ?? 0 > 0: Text("Request").inRow(Tone.warn)
-        case .starting: Text("Starting").inRow(Tone.info)
-        case .working:
-            TimelineView(.periodic(from: .now, by: 1)) { _ in
-                Text("Working \(Elapsed.since(thread.workingSince))").inRow(Tone.info).monospacedDigit()
-            }
-        case .failed: Text("Failed").inRow(Tone.bad)
-        case .idle:
-            if thread.limit != nil {
-                Text("Limited").inRow(Tone.warn)
-            } else if thread.unread {
-                Label("Done", systemImage: "checkmark").inRow(Tone.ok)
-            } else if thread.watched {
-                Label("Watching", systemImage: "eye").inRow(Tone.info)
-            } else if thread.guest != nil {
-                Label("Shared", systemImage: "person").inRow(Tone.info)
-            } else {
-                Text(ago(now: now(), then: thread.updated)).inRow(Tone.faint)
-            }
-        }
-    }
-}
-
-struct InRow: ViewModifier {
-    let color: Color
-    @Environment(\.backgroundProminence) private var prominence
-
-    func body(content: Content) -> some View {
-        content.foregroundStyle(prominence == .increased ? Color.white : color)
-    }
-}
-
-extension View {
-    func inRow(_ color: Color) -> some View { modifier(InRow(color: color)) }
 }
 
 enum Elapsed {

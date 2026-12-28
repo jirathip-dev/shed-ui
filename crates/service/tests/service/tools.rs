@@ -24,6 +24,9 @@ fn an_agent_starts_with_the_servers_that_can_load_and_hears_of_the_others() {
     });
     let saved = |act: &str, args: &[(&str, &str)]| rig.act(act, args).is_ok();
     assert!(saved("tool.own", &[("group", "views")]));
+    let off = rig.hub.withheld();
+    assert!(!saved("tool.own", &[("group", "workflows")]));
+    assert_eq!(rig.hub.withheld(), off);
     assert!(saved("tool.paste", &[("json", DOCS)]));
     assert!(!saved("tool.paste", &[("json", DOCS)]));
     assert!(saved(

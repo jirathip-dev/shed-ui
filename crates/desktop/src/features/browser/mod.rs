@@ -34,6 +34,7 @@ pub(crate) const FEATURE: Feature = Feature {
         rank: 4,
         needs_thread: true,
         needs_git: false,
+        tab: true,
     }),
     ..Feature::new(open::<Browser>)
 };

@@ -126,7 +126,7 @@ impl Settings {
                 cx.notify();
             }));
         let tree = self.here.read(cx).choice.worktree;
-        let tree_switch = switch("worktrees", "New worktree by default", tree, cx).on_click(cx.listener(
+        let tree_switch = switch("worktrees", "Its own copy by default", tree, cx).on_click(cx.listener(
             move |this, _, window, cx| {
                 let defaults = this.here.update(cx, |here, cx| {
                     here.choice.worktree = !tree;
@@ -147,8 +147,8 @@ impl Settings {
             .child(line("Appearance", "Follow the system, or always use one.", looks, cx))
             .children(self.change_lines(cx))
             .child(line(
-                "New worktree by default",
-                "Give each new thread its own checkout and branch.",
+                "Its own copy by default",
+                "Give each new thread its own copy of the project, on its own branch.",
                 tree_switch,
                 cx,
             ))

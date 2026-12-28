@@ -165,7 +165,7 @@ impl Review {
             .px(px(12.))
             .pb(px(6.))
             .text_size(px(12.));
-        let line = line.text_color(Theme::of(cx).warn).cursor_pointer().on_click(to_first);
+        let line = line.text_color(Theme::of(cx).info).cursor_pointer().on_click(to_first);
         (left > 0).then(|| line.child(format!("{}. Click one to load it", diff::unshown(left))))
     }
 

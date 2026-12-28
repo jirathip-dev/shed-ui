@@ -28,10 +28,13 @@ nonisolated final class WorkspaceTests: XCTestCase {
     @MainActor
     private func converse() {
         tap(app.buttons["New thread"].firstMatch)
-        let prompt = app.descendants(matching: .any)["What should we do?"].firstMatch
+        let prompt = app.descendants(matching: .any)["Say what you want"].firstMatch
         type("Change the greeting", into: prompt)
-        let tree = app.switches["New worktree"].switches.firstMatch
-        if tree.waitForExistence(timeout: 5), tree.value as? String == "0" { tree.tap() }
+        let folder = app.buttons["The project's folder"].firstMatch
+        if folder.waitForExistence(timeout: 5) {
+            folder.tap()
+            tap(app.buttons["Its own copy"].firstMatch)
+        }
         shoot("2-new")
         app.buttons["Start"].tap()
 
@@ -174,8 +177,16 @@ nonisolated final class WorkspaceTests: XCTestCase {
 
     @MainActor
     private func pages() {
-        shoot("9-threads")
-        open("Pull requests")
+        shoot("9-home")
+        tap(app.buttons["Threads"].firstMatch)
+        shoot("9b-threads")
+        app.buttons.containing(contains("Change the greeting")).firstMatch.press(forDuration: 1)
+        XCTAssertTrue(app.buttons["Copy link"].waitForExistence(timeout: 5))
+        shoot("9c-held")
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.05)).tap()
+        tap(app.buttons["Machines"].firstMatch)
+        shoot("9d-machines")
+        visit("Pull requests")
         tap(app.buttons.containing(contains("Greet by name")).firstMatch)
         XCTAssertTrue(app.staticTexts["Looks good"].waitForExistence(timeout: 10))
         shoot("10-pull")
@@ -184,15 +195,15 @@ nonisolated final class WorkspaceTests: XCTestCase {
         shoot("10b-files")
         back()
         back()
-        open("Issues")
+        visit("Issues")
         XCTAssertTrue(app.staticTexts.containing(contains("Say goodbye too")).firstMatch.waitForExistence(timeout: 10)
             || app.buttons.containing(contains("Say goodbye too")).firstMatch.exists)
         tap(app.buttons["New issue"].firstMatch)
         shoot("11-form")
         tap(app.buttons["Cancel"].firstMatch)
         back()
-        for name in ["Workflows", "Scheduled tasks", "Usage"] {
-            open(name)
+        for name in ["Scheduled tasks", "Usage"] {
+            visit(name)
             sleep(1)
             shoot("12-\(name)")
             back()
@@ -227,6 +238,12 @@ nonisolated final class WorkspaceTests: XCTestCase {
 
     private nonisolated func contains(_ text: String) -> NSPredicate {
         NSPredicate(format: "label CONTAINS %@", text)
+    }
+
+    @MainActor
+    private func visit(_ name: String) {
+        tap(app.buttons["Search"].firstMatch)
+        tap(app.buttons[name].firstMatch)
     }
 
     @MainActor

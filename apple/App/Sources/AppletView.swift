@@ -135,8 +135,7 @@ struct AppletView: View {
             }
         }
         .padding(12)
-        .background(Tone.card, in: .rect(cornerRadius: 12))
-        .overlay(RoundedRectangle(cornerRadius: 12).stroke(Tone.border))
+        .modifier(Raised())
         .task(id: scheme) { await shown.show(model, dark: scheme == .dark) }
         .sheet(isPresented: $shown.whole) { large }
     }
@@ -173,7 +172,7 @@ struct AppletView: View {
             HStack {
                 Spacer()
                 Button("Don't allow", role: .cancel) { decide(false) }.buttonStyle(.bordered)
-                Button(yes) { decide(true) }.buttonStyle(.borderedProminent)
+                Button(yes) { decide(true) }.buttonStyle(Solid())
             }
         }
     }

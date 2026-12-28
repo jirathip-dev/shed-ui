@@ -1,13 +1,13 @@
 use std::path::{Path, PathBuf};
 
 use shed_ui_core::call::StartThread;
-use shed_ui_core::{GitCall, Project, ProjectCall, Reply, Status, Thread, ThreadCall};
+use shed_ui_core::{GitCall, Project, ProjectCall, Reply, Row, Status, Thread, ThreadCall};
 use shed_ui_service::now;
 
 use crate::late::is;
 use crate::leaving::sh;
 use crate::queue::send;
-use crate::rig::{Rig, rig, until};
+use crate::rig::{Rig, rig, rows, until};
 use crate::turns::sent;
 
 const DAY: u64 = 86_400;
@@ -114,6 +114,114 @@ fn a_thread_that_was_only_looked_at_still_gets_its_worktree_back() {
     goes_on(&rig, &id);
     assert_eq!(Some(on(tree)), thread.branch);
     assert_eq!(std::fs::read_to_string(tree.join("a.txt")).unwrap(), "two\n");
+}
+
+fn look(rig: &Rig, id: &str) -> Option<String> {
+    rig.call(ThreadCall::Open { thread: id.into() });
+    let seen = rig.hub.world().thread(id).unwrap().branch.clone();
+    rig.call(GitCall::Status { thread: id.into() });
+    assert_eq!(rig.hub.world().thread(id).unwrap().branch, seen);
+    seen
+}
+
+fn aside(rig: &Rig, thread: &Thread) -> String {
+    let start = StartThread {
+        text: "Which label?".into(),
+        beside: Some(thread.id.clone()),
+        ..StartThread::default()
+    };
+    let Reply::Thread { thread: aside } = rig.call(ThreadCall::Start(start)) else {
+        panic!()
+    };
+    until("its prompt", || (sent(rig, "Which label?") == 1).then_some(()));
+    rig.finish(&aside.id, "Which label?", "Done");
+    aside.id
+}
+
+#[test]
+fn a_look_at_a_worktree_that_git_still_makes_leaves_its_branch_alone() {
+    let rig = rig();
+    let project = rig.project(true);
+    let thread = worked(&rig, &project);
+    let (id, tree) = (thread.id.clone(), Path::new(&thread.cwd));
+    let beside = aside(&rig, &thread);
+    put_away(&rig, &thread);
+    let dir = rig.dir.path().canonicalize().unwrap();
+    let hook = Path::new(&project.path).join(".git/hooks/post-checkout");
+    sh(&dir, "mkfifo gate");
+    std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    let waits = format!("#!/bin/sh\ntouch '{0}/begun'\nread x < '{0}/gate'\n", dir.display());
+    std::fs::write(&hook, waits).unwrap();
+    sh(&dir, &format!("chmod +x '{}'", hook.display()));
+    send(&rig, &id, "One more thing", false);
+    until("the checkout", || dir.join("begun").exists().then_some(()));
+    let head = PathBuf::from(sh(tree, "git rev-parse --git-path HEAD").trim());
+    let (named, commit) = (std::fs::read(&head).unwrap(), sh(tree, "git rev-parse HEAD"));
+    std::fs::write(&head, &commit).unwrap();
+    let seen = [look(&rig, &id), look(&rig, &beside)];
+    std::fs::write(&head, named).unwrap();
+    std::fs::remove_file(&hook).unwrap();
+    std::fs::write(dir.join("gate"), "go\n").unwrap();
+    assert_eq!(seen, [thread.branch.clone(), thread.branch.clone()]);
+    until("the next prompt", || (sent(&rig, "One more thing") == 1).then_some(()));
+    std::fs::write(&head, &commit).unwrap();
+    let short = Some(sh(tree, "git rev-parse --short HEAD").trim().to_owned());
+    assert_eq!([look(&rig, &id), look(&rig, &beside)], [short.clone(), short]);
+}
+
+fn cannot_go(rig: &Rig, thread: &Thread) {
+    let page = rig.page("worktrees");
+    let given = |row: &Row, key: &str| {
+        let mut all = row.actions[0].args.iter();
+        all.find(|a| a.key == key).unwrap().value.clone()
+    };
+    let row = rows(&page)
+        .into_iter()
+        .find(|r| given(r, "path") == thread.cwd)
+        .unwrap();
+    let args = [("path", thread.cwd.as_str()), ("told", &given(row, "told"))];
+    assert!(rig.act("threads.tree", &args).is_err());
+}
+
+#[test]
+fn a_worktree_that_could_not_be_removed_still_tells_its_branch() {
+    for only_here in [false, true] {
+        let rig = rig();
+        let thread = worked(&rig, &rig.project(true));
+        let (id, tree) = (thread.id.clone(), Path::new(&thread.cwd));
+        let beside = aside(&rig, &thread);
+        if only_here {
+            std::fs::write(tree.join("b.txt"), "mine\n").unwrap();
+        }
+        sh(tree, "git worktree lock .");
+        cannot_go(&rig, &thread);
+        assert!(tree.join("a.txt").exists() && tree.join("b.txt").exists() == only_here);
+        sh(tree, "git worktree unlock . && git checkout -q -b other");
+        let other = Some("other".to_owned());
+        assert_eq!([look(&rig, &beside), look(&rig, &id)], [other.clone(), other]);
+        send(&rig, &id, "One more thing", false);
+        until("its prompt", || (sent(&rig, "One more thing") == 1).then_some(()));
+        assert_eq!(on(tree), "other");
+    }
+}
+
+#[test]
+fn a_worktree_that_was_removed_by_half_is_made_whole_again() {
+    for only_here in [false, true] {
+        let rig = rig();
+        let (project, _) = folders(&rig, false);
+        let thread = worked(&rig, &project);
+        let (tree, branch) = (Path::new(&thread.cwd), thread.branch.clone().unwrap());
+        let (api, web) = (tree.join("api"), tree.join("apps/web"));
+        if only_here {
+            std::fs::write(web.join("b.txt"), "mine\n").unwrap();
+        }
+        sh(&web, "git worktree lock .");
+        cannot_go(&rig, &thread);
+        assert!(web.join("a.txt").exists() && api.exists() != only_here);
+        goes_on(&rig, &thread.id);
+        assert_eq!((on(&api), web.join("b.txt").exists()), (branch, only_here));
+    }
 }
 
 #[test]

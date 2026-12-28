@@ -185,7 +185,6 @@ impl Hub {
             fact("Branch", git::branch(dir).as_deref().unwrap_or("not a git repository")),
         ];
         blocks.extend(repositories(&project));
-        blocks.extend(self.follow_rows(&project));
         blocks.extend([
             section("New threads", "What they start with here"),
             fact("Agent", agent.as_deref().unwrap_or("the same as everywhere")),

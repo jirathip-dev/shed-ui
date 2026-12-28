@@ -14,11 +14,11 @@ struct StrainPill: View {
                 Button(action: open) {
                     Label {
                         VStack(alignment: .leading, spacing: 1) {
-                            Text(strain.text).foregroundStyle(Tone.warn)
+                            Text(strain.text).foregroundStyle(Tone.bad)
                             Text(strain.about).font(.caption).foregroundStyle(Tone.muted)
                         }
                     } icon: {
-                        Image(systemName: "exclamationmark.triangle").foregroundStyle(Tone.warn)
+                        Image(systemName: "exclamationmark.triangle").foregroundStyle(Tone.bad)
                     }
                     .font(.footnote)
                     .frame(maxWidth: .infinity, alignment: .leading)

@@ -32,7 +32,12 @@ struct SettingsView: View {
                         Text("Green and red").tag(false)
                         Text("Blue and orange").tag(true)
                     }
-                    Toggle("Hide changes of white space", isOn: $calm)
+                    Toggle("Hide changes of white space", isOn: $calm).tint(Tone.ok)
+                }
+                Section("Pages") {
+                    ForEach(stops(settings: false), id: \.place) { stop in
+                        NavigationLink(value: stop.place) { Label(stop.name, systemImage: stop.glyph.symbol ?? "circle") }
+                    }
                 }
                 let all = stops(settings: true)
                 ForEach(all.map(\.group).reduce(into: [String]()) { if !$0.contains($1) { $0.append($1) } }, id: \.self) { group in
@@ -43,18 +48,18 @@ struct SettingsView: View {
                     }
                 }
                 Section {
-                    Toggle("When a thread finishes", isOn: $tellDone)
-                    Toggle("When a thread needs an answer", isOn: $tellAsks)
-                    Toggle("Progress on the Lock Screen", isOn: $progress)
+                    Toggle("When a thread finishes", isOn: $tellDone).tint(Tone.ok)
+                    Toggle("When a thread needs an answer", isOn: $tellAsks).tint(Tone.ok)
+                    Toggle("Progress on the Lock Screen", isOn: $progress).tint(Tone.ok)
                     if !refused.isEmpty, tellDone || tellAsks {
-                        Text("iOS did not turn on notifications from your Mac: \(refused)").font(.footnote).foregroundStyle(Tone.bad)
+                        Text("iOS did not turn on notifications from your computer: \(refused)").font(.footnote).foregroundStyle(Tone.bad)
                     }
                 } header: {
                     Text("Notifications")
                 } footer: {
-                    Text(pushed ? "Your Mac tells this phone at once, also while the app is closed."
+                    Text(pushed ? "Your computer tells this phone at once, also while the app is closed."
                         : "While the app is closed, iOS decides how often it may look, so these can come late. Set up Phone notifications "
-                        + "above and your Mac tells this phone at once.")
+                        + "above and your computer tells this phone at once.")
                 }
                 Section {
                     Picker("Messages while the agent works", selection: $follow) {
@@ -83,9 +88,10 @@ struct SettingsView: View {
                 } header: {
                     Text("Connection")
                 } footer: {
-                    Text("To stop this device from ever connecting again, remove it under Devices on your Mac.")
+                    Text("To stop this device from ever connecting again, remove it under Devices on your computer.")
                 }
             }
+            .modifier(Graphite())
             .navigationTitle("Settings")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Close", role: .close) { dismiss() } } }
@@ -97,7 +103,7 @@ struct SettingsView: View {
         .onChange(of: progress) { Progressing.shared.follow(Glance.load()) }
         .onChange(of: tellDone) { heed(tellDone) }
         .onChange(of: tellAsks) { heed(tellAsks) }
-        .confirmationDialog("Disconnect from your Mac?", isPresented: $leaving, titleVisibility: .visible) {
+        .confirmationDialog("Disconnect from your computer?", isPresented: $leaving, titleVisibility: .visible) {
             Button("Disconnect", role: .destructive) {
                 dismiss()
                 model.disconnect()

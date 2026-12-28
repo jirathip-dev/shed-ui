@@ -1,7 +1,7 @@
 use std::path::Path;
 
+use shed_ui_core::linked::same_item;
 use shed_ui_core::{Linked, Reply, Thread, Tie};
-use shed_ui_forge::track::is_key;
 use shed_ui_forge::{number_in, text};
 
 use crate::hub::Hub;
@@ -9,21 +9,16 @@ use crate::{Error, fail, now};
 
 const RECENT: u64 = 14 * 86_400;
 
-fn same(one: &str, other: &str) -> bool {
-    one.trim_end_matches('/')
-        .eq_ignore_ascii_case(other.trim_end_matches('/'))
-}
-
 /// Whether a thread's work has to do with what is at `link`.
 pub fn concerns(thread: &Thread, link: &str) -> bool {
-    let own = thread.pull_request.as_deref().is_some_and(|l| same(l, link));
-    !link.is_empty() && (own || thread.linked.iter().any(|l| same(&l.link, link)))
+    let own = thread.pull_request.as_deref().is_some_and(|l| same_item(l, link));
+    !link.is_empty() && (own || thread.linked.iter().any(|l| l.is_at(link)))
 }
 
 fn site(link: &str) -> Result<Linked, Error> {
     let rest = link.strip_prefix("https://").or_else(|| link.strip_prefix("http://"));
     let Some(rest) = rest.filter(|r| !r.is_empty() && !r.contains(char::is_whitespace)) else {
-        return fail("Give a number, a key or a web address");
+        return fail("Give a number or a web address");
     };
     let short = rest.split(['?', '#']).next().unwrap_or(rest);
     Ok(Linked {
@@ -43,7 +38,8 @@ impl Hub {
             let forge = self.forge_at(Path::new(&self.project_at(project)?.path))?;
             (Tie::Pull, forge.pull(number)?)
         } else {
-            (Tie::Issue, self.issue_of(project, key)?.read()?)
+            let (forge, number) = self.issue_of(project, key)?;
+            (Tie::Issue, forge.issue(number)?)
         };
         let link = Some(text(&found, "/url")).filter(|l| !l.is_empty());
         Ok(Linked {
@@ -55,13 +51,14 @@ impl Hub {
             kind,
             title: text(&found, "/title"),
             state: Some(text(&found, "/state").to_lowercase()).filter(|s| !s.is_empty()),
+            merged: None,
         })
     }
 
     fn read_said(&self, project: &str, said: &str) -> Result<Linked, Error> {
         let key = said.trim_start_matches(['#', '!']);
-        if !is_key(said) && number_in(key).is_none() {
-            return fail("Give a number, a key or a web address");
+        if number_in(key).is_none() {
+            return Err(crate::gone::no_issue(said, "Give a number or a web address"));
         }
         let pull = format!("pull/{project}/{key}");
         if said.starts_with('!') {
@@ -72,12 +69,11 @@ impl Hub {
                 Some(place) if place.starts_with("pull/") => self.read_place(&place, &found.link),
                 _ => Ok(found),
             },
-            Err(_) if !is_key(said) => self.read_place(&pull, said),
-            Err(why) => Err(why),
+            Err(_) => self.read_place(&pull, said),
         }
     }
 
-    /// Link a thread to what a number, a key or an address names. Returns what it is.
+    /// Link a thread to what a number or an address names. Returns what it is.
     pub fn tie(&self, id: &str, said: &str) -> Result<Linked, Error> {
         let said = said.trim();
         let thread = self.world().thread(id)?.clone();
@@ -97,7 +93,7 @@ impl Hub {
     }
 
     pub fn untie(&self, id: &str, link: &str) -> Result<Reply, Error> {
-        self.edit(id, |r| r.thread.linked.retain(|l| !same(&l.link, link)))
+        self.edit(id, |r| r.thread.linked.retain(|l| !l.is_at(link)))
     }
 
     /// Learn how the pull requests and issues stand that recent threads are linked to.

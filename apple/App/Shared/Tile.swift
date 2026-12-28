@@ -156,7 +156,7 @@ private extension Tile.Mood {
         switch self {
         case .plain: Tone.fg
         case .good: Tone.ok
-        case .warn: Tone.warn
+        case .warn: Tone.need
         case .bad: Tone.bad
         case .info: Tone.info
         }

@@ -1,21 +1,22 @@
-use std::sync::{Arc, MutexGuard, PoisonError};
-use std::time::Instant;
+use std::sync::{Arc, PoisonError};
 
-use shed_client::Calls as _;
 use shed_ui_core::{Body, Event, Status};
 
 use crate::db::{Held, Out, Record};
+use crate::early::Start;
 use crate::fold::Change;
 use crate::health::Level;
-use crate::hub::{Hub, World};
+use crate::hub::{Hub, Live, World};
 use crate::{Error, fail, now};
 
 pub(super) const GONE: &str = "That message is no longer waiting";
 pub(super) const JITTER: u64 = 2;
-const STOPPED: &str = "The agent was stopped before it said whether it got your message. Work it still had in the \
-    background ended with it";
-const SILENT: &str = "The agent did not say for 2 minutes whether it got your message, so it was stopped. Work it \
-    still had in the background ended with it";
+/// Who sends a prompt: the person, or the service, a program or another agent without a tap of the person.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum By {
+    Person,
+    Itself,
+}
 
 #[derive(Clone, Copy)]
 pub(super) struct Begun {
@@ -23,10 +24,13 @@ pub(super) struct Begun {
     pub item: u64,
 }
 
-fn awaken(record: &mut Record) {
-    (record.resumed, record.quiet, record.halted, record.going) = (0, false, false, None);
-    (record.due, record.unstopped, record.farewell) = (false, false, None);
-    (record.end, record.resets, record.parked) = (None, None, false);
+fn awaken(record: &mut Record, by: By) {
+    (record.resumed, record.quiet, record.due) = (0, false, false);
+    (record.end, record.resets) = (None, None);
+    if by == By::Person {
+        record.go_on();
+        (record.asked, record.going) = (None, None);
+    }
     let thread = &mut record.thread;
     thread.status = Status::Starting;
     (thread.updated, thread.working_since) = (now(), Some(now()));
@@ -34,28 +38,53 @@ fn awaken(record: &mut Record) {
     (thread.snoozed, thread.archived, thread.next, thread.limit) = (None, false, None, None);
 }
 
+impl Live {
+    /// Whether nothing may start by itself: a stop is not settled, or a message still looks for its place.
+    pub const fn held_back(&self) -> bool {
+        self.held_back_by(0)
+    }
+
+    const fn held_back_by(&self, own: usize) -> bool {
+        self.entering > own || self.record.asked.is_some()
+    }
+
+    /// Whether its agent did not get the prompt of its turn yet.
+    pub fn coming(&self) -> bool {
+        let record = &self.record;
+        let waits = record.out.as_ref().is_some_and(|o| !o.handed);
+        record.thread.status == Status::Starting && (waits || record.unready || record.landing.is_some())
+    }
+
+    /// Whether its agent ended before its turn began, and nobody has looked at that yet.
+    pub fn lost_early(&self) -> bool {
+        self.missed.is_some() && self.record.thread.status == Status::Starting && !self.coming()
+    }
+}
+
 impl World {
     pub(super) fn begin(
         &mut self,
         id: &str,
         prompt: &Held,
-        from: Option<usize>,
+        (by, from): (By, Option<usize>),
         emit: &dyn Fn(Event),
     ) -> Result<Begun, Error> {
         if let Some(moved) = &self.thread(id)?.moved {
             return fail(format!("This thread goes on on {}", moved.name));
         }
-        let mut record = self.live(id)?.record.clone();
-        if let Some(at) = from {
-            record.held.remove(at);
-        }
         let said = Body::User {
             text: prompt.text.clone(),
             files: prompt.files.clone(),
         };
+        self.live(id)?.look_again();
         let Change::Item(item) = self.fold(id)?.add(now(), said) else {
             return fail("no item");
         };
+        let mut record = self.live(id)?.record.clone();
+        record.start.iter_mut().for_each(Start::goes_on);
+        if let Some(at) = from {
+            record.held.remove(at);
+        }
         record.take(prompt);
         record.out = Some(Out {
             prompt: prompt.clone(),
@@ -63,11 +92,8 @@ impl World {
             from,
             ..Out::default()
         });
-        record.doubt.take_if(|o| o.prompt == *prompt);
-        if prompt.once.is_some() || record.thread.limit.is_none() {
-            (record.on, record.from) = (prompt.once.clone(), item.id);
-        }
-        awaken(&mut record);
+        record.doubt.take_if(|o| o.prompt.is(prompt));
+        awaken(&mut record, by);
         if let Err(e) = self.store(id, record, std::slice::from_ref(&item)) {
             self.fold(id)?.take_off(item.id);
             return Err(e);
@@ -91,10 +117,14 @@ impl World {
         emit(Event::Thread {
             thread: Box::new(live.record.thread.clone()),
         });
+        if live.found.take().is_some() {
+            emit(Event::Resync);
+        }
         Ok(begun)
     }
 
     pub(super) fn retract(&mut self, id: &str, item: u64, emit: &dyn Fn(Event)) -> Result<Option<bool>, Error> {
+        self.fold(id)?;
         let mut record = self.live(id)?.record.clone();
         let Some(at) = record.joining.iter().position(|j| j.item == item) else {
             return Ok(None);
@@ -129,7 +159,8 @@ impl World {
         self.note(id, |r| *r = record)
     }
 
-    fn give_up(&mut self, id: &str, why: &str, back: bool, emit: &dyn Fn(Event)) -> Result<(), Error> {
+    pub(super) fn give_up(&mut self, id: &str, why: &str, back: bool, emit: &dyn Fn(Event)) -> Result<(), Error> {
+        self.fold(id)?;
         let mut record = self.live(id)?.record.clone();
         let out = record.out.take().filter(|_| back);
         let out = out.and_then(|o| Some((o.from?, o)));
@@ -137,16 +168,14 @@ impl World {
             record.held.insert(at.min(record.held.len()), out.prompt);
             out.item
         });
-        (record.due, record.halted) = (false, !record.held.is_empty());
+        record.due = false;
+        record.hold_all();
         let thread = &mut record.thread;
         (thread.status, thread.error) = (Status::Failed, Some(why.to_owned()));
         (thread.working_since, thread.updated) = (None, now());
         let fold = self.fold(id)?;
         fold.drop_turn();
         record.turns = Some(0);
-        if gone.is_none() {
-            record.close_turn(fold.next.saturating_sub(1), Some(why));
-        }
         self.settle(id, record, gone)?;
         let live = self.live(id)?;
         emit(live.waits(id));
@@ -159,14 +188,36 @@ impl World {
         Ok(())
     }
 
-    fn hold(&mut self, id: &str, prompt: Held, emit: &dyn Fn(Event)) -> Result<(), Error> {
+    pub(super) fn waits_first(
+        &mut self,
+        id: &str,
+        prompt: Held,
+        from: Option<usize>,
+        emit: &dyn Fn(Event),
+    ) -> Result<(), Error> {
+        self.keep(id, |r| {
+            match from {
+                Some(at) => drop(r.held.remove(at)),
+                None => r.take(&prompt),
+            }
+            let rests = r.asked.is_none();
+            r.held.insert(0, Held { rests, ..prompt });
+            r.due |= !rests && !r.thread.status.busy();
+        })?;
+        emit(self.live(id)?.waits(id));
+        Ok(())
+    }
+
+    fn hold(&mut self, id: &str, prompt: Held, by: By, emit: &dyn Fn(Event)) -> Result<(), Error> {
         self.keep(id, |r| {
             r.take(&prompt);
-            r.held.push(prompt);
-            r.going = None;
-            if !r.thread.status.busy() {
-                (r.due, r.halted) = (true, false);
+            let stopped = r.held.iter().position(|h| h.rests).filter(|_| by == By::Person);
+            r.held.insert(stopped.unwrap_or(r.held.len()), prompt);
+            if by == By::Person {
+                r.go_on();
+                r.going = None;
             }
+            r.due |= !r.thread.status.busy();
         })?;
         emit(self.live(id)?.waits(id));
         Ok(())
@@ -179,26 +230,46 @@ impl Hub {
         self.accept(id, Held::new(text.to_owned(), files))
     }
 
-    pub(crate) fn accept(self: &Arc<Self>, id: &str, prompt: Held) -> Result<(), Error> {
-        self.accept_when(id, prompt, |_| Ok(()))
+    /// The same for a message that no person sends now: it waits while the thread is held back.
+    pub fn send_itself(self: &Arc<Self>, id: &str, text: &str) -> Result<(), Error> {
+        self.accept_itself(id, Held::new(text.to_owned(), Vec::new()), |_| Ok(()))
     }
 
-    pub(crate) fn accept_when(
+    pub(crate) fn accept(self: &Arc<Self>, id: &str, prompt: Held) -> Result<(), Error> {
+        self.take_up(id, prompt, (By::Person, None), |_| Ok(()))
+    }
+
+    pub(crate) fn accept_itself(
         self: &Arc<Self>,
         id: &str,
         prompt: Held,
-        may: impl FnOnce(&World) -> Result<(), Error>,
+        may: impl FnOnce(&mut World) -> Result<(), Error>,
+    ) -> Result<(), Error> {
+        self.take_up(id, prompt, (By::Itself, None), may)
+    }
+
+    pub(super) fn take_up(
+        self: &Arc<Self>,
+        id: &str,
+        prompt: Held,
+        (by, way): (By, Option<u64>),
+        may: impl FnOnce(&mut World) -> Result<(), Error>,
     ) -> Result<(), Error> {
         if prompt.text.trim().is_empty() && prompt.files.is_empty() {
             return fail("Write a message first");
         }
         let mut world = self.world();
-        may(&world)?;
+        may(&mut world)?;
         let emit = |e| self.emit(e);
-        if world.thread(id)?.status.busy() {
-            return world.hold(id, prompt, &emit);
+        let live = world.live(id)?;
+        if way.is_some_and(|presses| live.stands > presses) {
+            return world.waits_first(id, prompt, None, &emit);
         }
-        let begun = world.begin(id, &prompt, None, &emit)?;
+        let held_back = by == By::Itself && live.held_back_by(usize::from(way.is_some()));
+        if live.record.thread.status.busy() || held_back {
+            return world.hold(id, prompt, by, &emit);
+        }
+        let begun = world.begin(id, &prompt, (by, None), &emit)?;
         drop(world);
         self.set_off(id, begun, prompt, |_| Ok(()));
         Ok(())
@@ -211,9 +282,9 @@ impl Hub {
             return Ok(false);
         }
         let prompt = world.live(id)?.record.held.get(at).cloned();
-        let prompt = prompt.filter(|p| which.is_none_or(|w| w == p));
+        let prompt = prompt.filter(|p| which.is_none_or(|w| w.is(p)));
         let prompt = prompt.ok_or_else(|| Error(GONE.into()))?;
-        let begun = world.begin(id, &prompt, Some(at), &|e| self.emit(e))?;
+        let begun = world.begin(id, &prompt, (By::Person, Some(at)), &|e| self.emit(e))?;
         drop(world);
         self.set_off(id, begun, prompt, |_| Ok(()));
         Ok(true)
@@ -222,6 +293,9 @@ impl Hub {
     /// Go on with the first prompt that waits, when the last turn ended in a way that allows it.
     pub fn send_due(self: &Arc<Self>, id: &str) -> Result<bool, Error> {
         let mut world = self.world();
+        if world.live(id)?.held_back() {
+            return Ok(false);
+        }
         let record = &world.live(id)?.record;
         let next = record.goes_on().and_then(|at| Some((at, record.held.get(at)?.clone())));
         let Some((at, prompt)) = next else {
@@ -230,7 +304,7 @@ impl Hub {
         if record.thread.status.busy() {
             return Ok(false);
         }
-        let begun = world.begin(id, &prompt, Some(at), &|e| self.emit(e))?;
+        let begun = world.begin(id, &prompt, (By::Itself, Some(at)), &|e| self.emit(e))?;
         drop(world);
         self.set_off(id, begun, prompt, |_| Ok(()));
         Ok(true)
@@ -291,92 +365,6 @@ impl Hub {
         })
     }
 
-    /// Stop the running turn. What waits stays until the user goes on.
-    pub fn stop(self: &Arc<Self>, id: &str) -> Result<(), Error> {
-        self.stop_when(id, &|_| true)
-    }
-
-    pub(crate) fn stop_when(self: &Arc<Self>, id: &str, ours: &dyn Fn(&Record) -> bool) -> Result<(), Error> {
-        if !ours(&self.world().live(id)?.record) {
-            return Ok(());
-        }
-        for task in self.tasks(id).iter().filter(|t| t.status.busy()) {
-            self.stop(&task.id)?;
-        }
-        let stopping = Arc::clone(&self.world().live(id)?.stopping);
-        let _one = stopping.lock().unwrap_or_else(PoisonError::into_inner);
-        let early = "Stopped before the agent started";
-        let mut world = self.world();
-        if !ours(&world.live(id)?.record) {
-            return Ok(());
-        }
-        world.keep(id, |r| {
-            (r.thread.watched, r.due, r.halted) = (false, false, !r.held.is_empty());
-        })?;
-        let starting = world.thread(id)?.status == Status::Starting;
-        if !world.live(id)?.record.joining.is_empty() {
-            return self.cut(world, id);
-        }
-        if starting {
-            world.live(id)?.turn += 1;
-            world.live(id)?.record.unstopped = true;
-            world.give_up(id, early, false, &|e| self.emit(e))?;
-        }
-        let (turn, late) = (world.live(id)?.turn, starting || world.live(id)?.record.unstopped);
-        drop(world);
-        let ceased = self.cease(id, late);
-        if late && self.current(id, turn).is_ok() {
-            self.world().note(id, |r| r.unstopped = ceased.is_err())?;
-        }
-        if !ceased? && !starting {
-            let mut world = self.world();
-            if world.live(id)?.turn == turn && world.thread(id)?.status.busy() {
-                world.give_up(id, early, false, &|e| self.emit(e))?;
-            }
-        }
-        Ok(())
-    }
-
-    fn cut(self: &Arc<Self>, mut world: MutexGuard<'_, World>, id: &str) -> Result<(), Error> {
-        let turn = world.live(id)?.turn;
-        world.keep(id, |r| (r.farewell, r.parked) = (Some(STOPPED.to_owned()), true))?;
-        drop(world);
-        let ceased = self.cease(id, true);
-        self.parted(id, turn, ceased)
-    }
-
-    fn parted(self: &Arc<Self>, id: &str, turn: u64, gone: Result<bool, Error>) -> Result<(), Error> {
-        match gone {
-            Ok(true) => {}
-            Ok(false) => self.bury(id, turn),
-            Err(e) => {
-                self.world().note(id, |r| (r.farewell, r.parked) = (None, false))?;
-                return Err(e);
-            }
-        }
-        Ok(())
-    }
-
-    pub(super) fn give_up_on(self: &Arc<Self>, id: &str, signs: u64) -> Result<(), Error> {
-        let stopping = Arc::clone(&self.world().live(id)?.stopping);
-        let Ok(_one) = stopping.try_lock() else {
-            return Ok(());
-        };
-        let (asked, wall) = (Instant::now(), now());
-        let name = self.running(id)?;
-        let slept = now().saturating_sub(wall) > asked.elapsed().as_secs() + JITTER;
-        let mut world = self.world();
-        let (hears, live) = (world.hears, world.live(id)?);
-        if slept || !hears || live.signs != signs || live.record.end.is_none() {
-            return Ok(());
-        }
-        let turn = live.turn;
-        world.keep(id, |r| r.farewell = Some(SILENT.to_owned()))?;
-        drop(world);
-        let gone = name.map_or(Ok(false), |name| Ok(self.shed().kill(&name).map(|_| true)?));
-        self.parted(id, turn, gone)
-    }
-
     /// End the turn of an agent that went away before shed confirmed its prompt.
     pub fn catch_exit(self: &Arc<Self>, id: &str) {
         let mut world = self.world();
@@ -386,7 +374,7 @@ impl Hub {
         };
         drop(world);
         match self.running(id) {
-            Ok(None) => self.bury_as(id, turn, &kind),
+            Ok(None) => drop(self.bury_as(id, turn, &kind)),
             Ok(Some(_)) => {
                 let mut world = self.world();
                 if let Some(live) = world.live(id).ok().filter(|l| l.turn == turn) {
@@ -395,33 +383,6 @@ impl Hub {
             }
             Err(_) => {}
         }
-    }
-
-    pub(super) fn interrupt(&self, id: &str, turn: u64) -> Result<(), Error> {
-        let stopping = Arc::clone(&self.world().live(id)?.stopping);
-        let _one = stopping.lock().unwrap_or_else(PoisonError::into_inner);
-        if self.world().at_work(id, turn) {
-            self.cease(id, false)?;
-        }
-        Ok(())
-    }
-
-    fn cease(&self, id: &str, kill: bool) -> Result<bool, Error> {
-        let Some(name) = self.running(id)? else {
-            return Ok(false);
-        };
-        if kill {
-            self.shed().kill(&name)?;
-        } else {
-            self.shed().cancel(&name)?;
-        }
-        Ok(true)
-    }
-
-    pub(super) fn may_begin(&self, id: &str, turn: u64) -> Result<(), Error> {
-        let stopping = Arc::clone(&self.world().live(id)?.stopping);
-        drop(stopping.lock().unwrap_or_else(PoisonError::into_inner));
-        self.current(id, turn)
     }
 
     /// A turn failed before the agent had its prompt. Nothing changes when another turn began or this one runs.

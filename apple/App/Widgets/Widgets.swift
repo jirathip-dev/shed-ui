@@ -66,17 +66,19 @@ struct LimitsWidget: Widget {
 struct LineRow: View {
     let line: Glance.Line
     var stale = false
+    var live = false
 
     var body: some View {
+        let line = live && !stale ? line : line.steady
         HStack(spacing: 8) {
-            Image(systemName: line.state.symbol).foregroundStyle(stale ? Tone.faint : line.state.tone).accessibilityLabel(line.state.name)
+            Image(systemName: line.symbol).foregroundStyle(stale ? Tone.faint : line.tone).accessibilityLabel(line.name)
             VStack(alignment: .leading, spacing: 1) {
                 Text(line.title).font(.footnote.weight(.medium)).lineLimit(1).privacySensitive()
-                Text(line.project).font(.caption2).foregroundStyle(.secondary).lineLimit(1).privacySensitive()
+                Text(line.doing == nil ? line.project : "\(line.name) · \(line.project)").font(.caption2).foregroundStyle(.secondary).lineLimit(1).privacySensitive()
             }
             Spacer(minLength: 4)
             if line.state.busy, !stale {
-                Text(line.since, style: .timer).font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
+                Text(line.from, style: .timer).font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
                     .multilineTextAlignment(.trailing).frame(maxWidth: 52, alignment: .trailing)
             }
         }
@@ -179,7 +181,7 @@ struct LimitsFace: View {
                     }
                     .font(.caption.weight(.medium))
                     ProgressView(value: Double(min(100, meter.percent)), total: 100)
-                        .tint(meter.percent < 70 ? Tone.ok : meter.percent < 90 ? Tone.warn : Tone.bad)
+                        .tint(meter.percent < 70 ? Tone.ok : meter.percent < 90 ? Tone.info : Tone.bad)
                     if family == .systemMedium { Text(meter.about).font(.caption2).foregroundStyle(.secondary).lineLimit(1) }
                 }
             }
@@ -191,6 +193,35 @@ struct LimitsFace: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .containerBackground(for: .widget) { Tone.card }
     }
+}
+
+extension Glance.Deed {
+    var name: String { rawValue.capitalized }
+
+    var symbol: String {
+        switch self {
+        case .working: "circle.dotted"
+        case .reading: "book"
+        case .writing: "chevron.left.forwardslash.chevron.right"
+        case .testing: "checklist"
+        case .reviewing: "eye"
+        }
+    }
+
+    var tone: Color {
+        switch self {
+        case .working, .reading, .writing: Tone.info
+        case .testing: Tone.check
+        case .reviewing: Tone.review
+        }
+    }
+}
+
+extension Glance.Line {
+    var name: String { doing?.deed.name ?? state.name }
+    var symbol: String { doing?.deed.symbol ?? state.symbol }
+    var tone: Color { doing?.deed.tone ?? state.tone }
+    var from: Date { doing?.since ?? since }
 }
 
 extension Glance.State {
@@ -217,7 +248,7 @@ extension Glance.State {
     var tone: Color {
         switch self {
         case .working: Tone.info
-        case .asking: Tone.warn
+        case .asking: Tone.need
         case .failed: Tone.bad
         case .done: Tone.ok
         case .quiet: Tone.faint

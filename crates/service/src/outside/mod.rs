@@ -1,10 +1,9 @@
 mod cli;
 mod door;
-mod flows;
+mod home;
 mod link;
 mod machine;
 mod tools;
-mod words;
 
 use std::sync::Arc;
 
@@ -17,7 +16,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 pub use cli::{Door, run as cli};
-pub use door::{Gate, about, base, enter, given, register, resource, ticket};
+pub use door::{Gate, about, enter, given, register, resource, ticket};
 pub use link::{Ask, Back, Me, join, part};
 
 use crate::auth::{LOCAL, hash};
@@ -180,7 +179,7 @@ impl Hub {
 
 fn offered(who: &Outsider) -> impl Iterator<Item = &'static tools::Tool> + use<> {
     let level = who.level;
-    let all = tools::TOOLS.iter().chain(flows::TOOLS);
+    let all = tools::TOOLS.iter().chain(home::TOOLS);
     all.filter(move |t| t.level <= level)
 }
 

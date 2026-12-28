@@ -37,8 +37,11 @@ struct PageView: View {
     @State private var busy = false
     @State private var turn = 0
 
-    init(place: String) {
+    private let root: String?
+
+    init(place: String, root: String? = nil) {
         _place = State(initialValue: place)
+        self.root = root
     }
 
     var body: some View {
@@ -57,14 +60,16 @@ struct PageView: View {
                             .textCase(nil)
                         }
                     }
+                    .listRowBackground(Tone.card)
                 }
             }
         }
         .listStyle(.insetGrouped)
+        .modifier(Graphite())
         .overlay { if page == nil { waiting } }
         .overlay(alignment: .top) { if busy { ProgressView().padding(8).background(.bar, in: .capsule) } }
-        .navigationTitle(page?.title ?? "")
-        .navigationBarTitleDisplayMode(.inline)
+        .navigationTitle(page?.title ?? root ?? "")
+        .toolbarTitleDisplayMode(root == nil ? .inline : .inlineLarge)
         .refreshable { await load() }
         .task(id: Reading(place: place, turn: turn, online: model.link == .online)) { await follow() }
         .sheet(item: $asking) { asked in
@@ -117,6 +122,7 @@ struct PageView: View {
                         }
                     }
                     .scrollIndicators(.hidden)
+                    .contentMargins(.horizontal, 16, for: .scrollContent)
                 }
                 if !page.actions.isEmpty {
                     ScrollView(.horizontal) {
@@ -124,11 +130,12 @@ struct PageView: View {
                             ForEach(Array(page.actions.enumerated()), id: \.offset) { _, action in
                                 Button(action.name) { start(action) }
                                     .modifier(Prominent(on: action.tone == .good || action.tone == .info))
-                                    .tint(action.tone == .bad ? Tone.bad : Tone.primary)
+                                    .tint(action.tone == .bad ? Tone.bad : Tone.fg)
                             }
                         }
                     }
                     .scrollIndicators(.hidden)
+                    .contentMargins(.horizontal, 16, for: .scrollContent)
                 }
             }
             .font(.subheadline.weight(.medium))
@@ -353,7 +360,7 @@ extension ShedFFI.Tone {
         switch self {
         case .plain: nil
         case .good: Tone.ok
-        case .warn: Tone.warn
+        case .warn: Tone.need
         case .bad: Tone.bad
         case .info: Tone.info
         }

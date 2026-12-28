@@ -1,27 +1,27 @@
 use std::fmt::Write as _;
+use std::path::Path;
 use std::sync::Arc;
 
 use serde_json::{Value, json};
-use shed_ui_forge::{Words, many, number, text as said};
+use shed_ui_forge::{Forge, Step, Words, many, number, text as said};
 
-use super::{Tool, flag, text};
+use super::{Tool, text};
 use crate::hub::Hub;
-use crate::trackers::Issue;
 use crate::{Error, fail};
 
-const WHICH: &str = "Its number, its key such as ENG-12, or its link";
+const WHICH: &str = "Its number or its link";
 
 pub const TOOLS: &[Tool] = &[
     Tool {
         name: "issues",
-        about: "List the issues of this thread's project, from its site and from the trackers it follows.",
+        about: "List the issues of this thread's project.",
         takes: || json!({"kind": {"type": "string", "enum": ["open", "assigned", "mine", "closed"]}}),
         needs: &[],
         run: list,
     },
     Tool {
         name: "issue_read",
-        about: "Read an issue with its comments, and the states it can go to.",
+        about: "Read an issue with its comments.",
         takes: || json!({"issue": {"type": "string", "description": WHICH}}),
         needs: &["issue"],
         run: read,
@@ -33,8 +33,6 @@ pub const TOOLS: &[Tool] = &[
             json!({
                 "title": {"type": "string"},
                 "body": {"type": "string", "description": "Markdown"},
-                "group": {"type": "string", "description": "The key of a followed team or project. Without it the \
-                    first one the project follows is used, or else the project's site. \"site\" means the site"},
             })
         },
         needs: &["title"],
@@ -47,15 +45,13 @@ pub const TOOLS: &[Tool] = &[
             json!({
                 "issue": {"type": "string", "description": WHICH},
                 "text": {"type": "string", "description": "Markdown"},
-                "customer": {"type": "boolean", "description": "On a service desk: the customer sees it. Off unless \
-                    the person asked for a reply to the customer"},
             })
         },
         needs: &["issue", "text"],
         run: |hub, own, given| {
-            let issue = hub.issue_for(own, given)?;
-            issue.say(words(given, "text")?, flag(given, "customer") == Some(true))?;
-            Ok(format!("Commented on {}", issue.called()))
+            let (forge, number) = hub.issue_for(own, given)?;
+            forge.tend(number, Step::Comment(words(given, "text")?))?;
+            Ok(format!("Commented on #{number}"))
         },
     },
     Tool {
@@ -70,30 +66,32 @@ pub const TOOLS: &[Tool] = &[
         },
         needs: &["issue"],
         run: |hub, own, given| {
-            let issue = hub.issue_for(own, given)?;
-            let (title, body) = changed(given, || issue.read())?;
-            issue.edit(Words {
-                title: &title,
-                body: body.as_deref(),
-            })?;
-            Ok(format!("Changed {}", issue.called()))
+            let (forge, number) = hub.issue_for(own, given)?;
+            let (title, body) = changed(given, || Ok(forge.issue(number)?))?;
+            let body = body.as_deref();
+            forge.tend(number, Step::Edit(Words { title: &title, body }))?;
+            Ok(format!("Changed #{number}"))
         },
     },
     Tool {
         name: "issue_move",
-        about: "Close an issue, open it again, or move it to another state. Only when the person asks for it.",
+        about: "Close an issue or open it again. Only when the person asks for it.",
         takes: || {
             json!({
                 "issue": {"type": "string", "description": WHICH},
-                "state": {"type": "string", "description": "close or reopen, or in a tracker the name of a state \
-                    that issue_read gave"},
+                "state": {"type": "string", "enum": ["close", "reopen"]},
             })
         },
         needs: &["issue", "state"],
         run: |hub, own, given| {
-            let issue = hub.issue_for(own, given)?;
-            issue.go(words(given, "state")?)?;
-            Ok(format!("{}: {}", issue.called(), text(given, "state")))
+            let (forge, number) = hub.issue_for(own, given)?;
+            let (step, done) = match words(given, "state")? {
+                "close" => (Step::Close, "Closed"),
+                "reopen" => (Step::Reopen, "Opened again:"),
+                _ => return fail("An issue is only closed or opened again: say close or reopen"),
+            };
+            forge.tend(number, step)?;
+            Ok(format!("{done} #{number}"))
         },
     },
 ];
@@ -116,13 +114,6 @@ pub fn words<'a>(given: &'a Value, key: &str) -> Result<&'a str, Error> {
     }
 }
 
-fn called(issue: &Value) -> String {
-    match said(issue, "/key") {
-        key if key.is_empty() => format!("#{}", number(issue, "/number")),
-        key => key,
-    }
-}
-
 fn labels(issue: &Value) -> String {
     let names: Vec<String> = many(issue, "/labels").iter().map(|l| said(l, "/name")).collect();
     names.join(", ")
@@ -131,26 +122,11 @@ fn labels(issue: &Value) -> String {
 fn list(hub: &Arc<Hub>, own: &str, given: &Value) -> Result<String, Error> {
     let project = hub.project_id_of(own)?;
     let kind = Some(text(given, "kind")).filter(|k| !k.is_empty()).unwrap_or("open");
-    let (mut found, mut asked, mut out) = (Vec::new(), false, String::new());
-    if let Some(forge) = hub.forge_of(std::path::Path::new(&hub.project_at(&project)?.path)) {
-        asked = true;
-        match forge.issues(kind) {
-            Ok(issues) => found.extend(issues),
-            Err(e) => writeln!(out, "{}: {e}", forge.name())?,
-        }
-    }
-    for (track, group) in hub.tracked(&project) {
-        asked = true;
-        match track.issues(&group, kind) {
-            Ok(issues) => found.extend(issues),
-            Err(e) => writeln!(out, "{} {group}: {e}", track.name())?,
-        }
-    }
-    if !asked {
-        return fail("This project has no site with issues, and follows no tracker");
-    }
-    for issue in &found {
-        writeln!(out, "- {} {} [{}]", called(issue), said(issue, "/title"), labels(issue))?;
+    let forge = hub.forge_at(Path::new(&hub.project_at(&project)?.path))?;
+    let mut out = String::new();
+    for issue in forge.issues(kind)? {
+        let (number, title) = (number(&issue, "/number"), said(&issue, "/title"));
+        writeln!(out, "- #{number} {title} [{}]", labels(&issue))?;
     }
     if out.is_empty() {
         out.push_str("There are none");
@@ -159,10 +135,10 @@ fn list(hub: &Arc<Hub>, own: &str, given: &Value) -> Result<String, Error> {
 }
 
 fn read(hub: &Arc<Hub>, own: &str, given: &Value) -> Result<String, Error> {
-    let issue = hub.issue_for(own, given)?.read()?;
+    let (forge, number) = hub.issue_for(own, given)?;
+    let issue = forge.issue(number)?;
     let mut out = format!(
-        "{} {}\n{}\nBy {}, {} [{}]\n\n{}\n",
-        called(&issue),
+        "#{number} {}\n{}\nBy {}, {} [{}]\n\n{}\n",
         said(&issue, "/title"),
         said(&issue, "/url"),
         said(&issue, "/author/login"),
@@ -174,24 +150,14 @@ fn read(hub: &Arc<Hub>, own: &str, given: &Value) -> Result<String, Error> {
         let (who, body) = (said(note, "/author/login"), said(note, "/body"));
         write!(out, "\n--- {who}, {}\n{body}\n", said(note, "/createdAt"))?;
     }
-    let moves: Vec<String> = many(&issue, "/moves").iter().map(|m| said(m, "/name")).collect();
-    if !moves.is_empty() {
-        write!(out, "\nIt can go to: {}\n", moves.join(", "))?;
-    }
     Ok(out)
 }
 
 fn open(hub: &Arc<Hub>, own: &str, given: &Value) -> Result<String, Error> {
     let project = hub.project_id_of(own)?;
-    let first = hub.tracked(&project).into_iter().next().map(|(_, group)| group);
-    let group = match text(given, "group") {
-        "" => first.unwrap_or_default(),
-        "site" => String::new(),
-        group => group.to_owned(),
-    };
-    let made = hub.new_issue(&project, &group, words(given, "title")?, text(given, "body"))?;
-    let link = hub.issue_of(&project, &made)?.read()?;
-    Ok(format!("Opened {}: {}", called(&link), said(&link, "/url")))
+    let forge = hub.forge_at(Path::new(&hub.project_at(&project)?.path))?;
+    let number = forge.report(words(given, "title")?, text(given, "body"))?;
+    Ok(format!("Opened #{number}: {}", said(&forge.issue(number)?, "/url")))
 }
 
 impl Hub {
@@ -200,7 +166,7 @@ impl Hub {
         project.ok_or_else(|| Error("This thread belongs to no project".into()))
     }
 
-    fn issue_for(&self, thread: &str, given: &Value) -> Result<Issue, Error> {
+    fn issue_for(&self, thread: &str, given: &Value) -> Result<(Box<dyn Forge>, u64), Error> {
         let project = self.world().thread(thread)?.project.clone();
         self.issue_of(&project.unwrap_or_default(), words(given, "issue")?)
     }

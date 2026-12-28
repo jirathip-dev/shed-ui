@@ -47,11 +47,6 @@ impl Sent {
         Self(json!({"headers": headers, "query": call.query, "body": body}))
     }
 
-    /// All of it.
-    pub fn whole(self) -> Value {
-        self.0
-    }
-
     fn at(&self, path: &str) -> String {
         if path == "request" {
             return self.0.to_string();

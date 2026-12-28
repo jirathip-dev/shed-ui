@@ -36,13 +36,13 @@ fn row(name: &str, known: &Known, hidden: &Hidden, projects: &[(String, String)]
     }
     let off = hidden.every.contains(name);
     row = if off {
-        row.tag("Hidden", Tone::Warn).act(act("Show", "show"))
+        row.tag("Hidden", Tone::Plain).act(act("Show", "show"))
     } else {
         row.act(act("Hide", "hide"))
     };
     for (id, project) in projects {
         match hidden.projects.get(id).and_then(|own| own.get(name)) {
-            Some(true) => row = row.tag(format!("Hidden in {project}"), Tone::Warn),
+            Some(true) => row = row.tag(format!("Hidden in {project}"), Tone::Plain),
             Some(false) => row = row.tag(format!("Shown in {project}"), Tone::Good),
             None => {}
         }

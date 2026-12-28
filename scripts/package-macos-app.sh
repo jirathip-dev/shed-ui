@@ -26,10 +26,14 @@ done
 icons="$(mktemp -d)/shed-ui.iconset"
 mkdir -p "$icons"
 trap 'rm -rf "$(dirname "${icons:?}")"' EXIT
-art="$root/apple/macos-icon.png"
+draw() {
+    art="$root/apple/macos-icon.png"
+    [ "$1" -ge 48 ] || art="$root/apple/macos-icon-small.png"
+    sips -z "$1" "$1" "$art" --out "$icons/icon_$2.png" >/dev/null
+}
 for size in 16 32 128 256 512; do
-    sips -z "$size" "$size" "$art" --out "$icons/icon_${size}x${size}.png" >/dev/null
-    sips -z "$((size * 2))" "$((size * 2))" "$art" --out "$icons/icon_${size}x${size}@2x.png" >/dev/null
+    draw "$size" "${size}x${size}"
+    draw "$((size * 2))" "${size}x${size}@2x"
 done
 iconutil -c icns "$icons" -o "$app/Contents/Resources/shed-ui.icns"
 

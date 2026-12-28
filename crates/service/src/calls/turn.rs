@@ -8,7 +8,7 @@ use shed_ui_core::place::parted;
 use shed_ui_core::shared::FILE;
 use shed_ui_core::{Access, Body, Project, Reply, Status, Thread, fmt};
 
-use super::launch::Begun;
+use super::launch::{Begun, By};
 use crate::bridge::THREAD;
 use crate::db::{Held, Record};
 use crate::hub::{Hub, Live, SOURCE, Seat, World};
@@ -62,6 +62,13 @@ fn fresh(thread: Thread, repo: Option<String>, mode: Option<String>) -> Record {
         thread,
         ..Record::default()
     }
+}
+
+fn seated(record: &mut Record, seat: &Seat, start: &StartThread) {
+    let Seat::Pull { link, .. } = seat else { return };
+    let repo = start.project.as_deref().and_then(|p| parted(p).1);
+    record.pulls.insert(repo.unwrap_or_default(), link.clone());
+    record.review = true;
 }
 
 impl Hub {
@@ -185,7 +192,7 @@ impl Hub {
         seat: Seat,
         change: impl FnOnce(&mut Record),
     ) -> Result<Reply, Error> {
-        self.launch_when(start, seat, false, change, |_| Ok(()))
+        self.launch_when(start, seat, change, |_| Ok(()))
     }
 
     /// The same, when `may` still allows it at the moment the thread is there.
@@ -193,7 +200,6 @@ impl Hub {
         self: &Arc<Self>,
         start: StartThread,
         seat: Seat,
-        alone: bool,
         change: impl FnOnce(&mut Record),
         may: impl FnOnce(&World) -> Result<(), Error>,
     ) -> Result<Reply, Error> {
@@ -204,8 +210,9 @@ impl Hub {
         let project = self.project_for(&start, &seat)?;
         let mut thread = begun(&start)?;
         let repo = self.seat(&mut thread, project.as_ref(), &seat)?;
-        let id = thread.id.clone();
+        let (id, at) = (thread.id.clone(), thread.cwd.clone());
         let mut record = fresh(thread, repo.clone(), start.mode.clone());
+        seated(&mut record, &seat, &start);
         change(&mut record);
         let mut world = self.world();
         may(&world)?;
@@ -222,13 +229,15 @@ impl Hub {
             text: start.text.clone(),
             files: start.files.clone(),
             once: world.live(&id)?.record.took.first().cloned(),
-            alone,
             ..Held::default()
         };
-        let begun = match world.begin(&id, &first, None, &|e| self.emit(e)) {
+        let begun = match world.begin(&id, &first, (By::Person, None), &|e| self.emit(e)) {
             Ok(begun) => begun,
             Err(e) => {
                 world.threads.remove(&id);
+                if project.is_none() && !matches!(seat, Seat::Beside(_)) {
+                    std::fs::remove_dir(&at).ok();
+                }
                 return Err(e);
             }
         };
@@ -243,7 +252,7 @@ impl Hub {
             repo.map_or(Ok(()), |repo| hub.prepare(&made, &repo, &seat, &start))
         });
         if group.is_some() {
-            self.group_up(std::slice::from_ref(&id), group.as_deref())?;
+            self.group_up(std::slice::from_ref(&id), group.as_deref()).ok();
         }
         Ok(Reply::Thread {
             thread: Box::new(thread),
@@ -298,7 +307,7 @@ impl Hub {
     }
 
     pub(super) fn deliver(self: &Arc<Self>, id: &str, begun: Begun, prompt: &Held) -> Result<(), Error> {
-        let (turn, item) = (begun.turn, begun.item);
+        let turn = begun.turn;
         self.may_begin(id, turn)?;
         self.stands(id)?;
         self.ready(id)?;
@@ -310,8 +319,7 @@ impl Hub {
             if let Some(session) = shed.get(&name)?.session {
                 self.keep_mode(id, &name, &session)?;
             }
-            self.current(id, turn)?;
-            return self.give(id, &name, (prompt, item), None);
+            return self.give(id, &name, (prompt, begun), None);
         }
         let record = self.world().live(id)?.record.clone();
         let (thread, name) = (record.thread.clone(), record.terminal.clone());
@@ -341,17 +349,17 @@ impl Hub {
         self.without_skills(&mut run, record.thread.project.as_deref())?;
         let beside = record.thread.session.is_none().then(|| self.told_beside(id)).flatten();
         self.current(id, turn)?;
-        let (session, carry) = self.seated(record, &run)?;
+        let (session, carry) = self.seated(record, &run, begun.item)?;
         let carry = [carry, beside]
             .into_iter()
             .flatten()
             .reduce(|a, b| format!("{b}\n\n{a}"));
         self.keep_mode(id, &name, &session)?;
-        if let Err(stopped) = self.current(id, turn) {
+        if let Err(stopped) = self.may_begin(id, turn) {
             shed.close(&name).ok();
             return Err(stopped);
         }
-        self.give(id, &name, (prompt, item), carry)?;
+        self.give(id, &name, (prompt, begun), carry)?;
         self.edit(id, |r| (r.carry, r.tip) = (None, None)).map(drop)
     }
 
@@ -359,7 +367,7 @@ impl Hub {
         self: &Arc<Self>,
         id: &str,
         name: &str,
-        (prompt, item): (&Held, u64),
+        (prompt, begun): (&Held, Begun),
         carry: Option<String>,
     ) -> Result<(), Error> {
         let mut whole = self.brief(prompt)?;
@@ -370,25 +378,35 @@ impl Hub {
             let mut world = self.world();
             world.fold(id)?.sent = Some(whole.text.clone());
             world.keep(id, |r| {
-                if let Some(out) = r.out.as_mut().filter(|o| o.item == item) {
+                if let Some(out) = r.out.as_mut().filter(|o| o.item == begun.item) {
                     out.text = Some(whole.text.clone());
                 }
             })?;
         }
-        self.hand_over(name, &whole)?;
-        self.arrived(id, item)?;
+        self.hand_over(name, &whole, || self.may_begin(id, begun.turn))?;
+        self.arrived(id, begun.item)?;
         self.catch_exit(id);
         Ok(())
     }
 
     pub(super) fn keep_mode(&self, id: &str, name: &str, session: &AcpSession) -> Result<(), Error> {
-        let record = self.world().live(id)?.record.clone();
-        if let Some(mode) = asking(record.thread.access, record.mode.as_ref(), &session.modes)
+        let record = {
+            let mut world = self.world();
+            let live = world.live(id)?;
+            live.hear_mode(session.mode.as_deref());
+            live.record.clone()
+        };
+        let mode = asking(record.thread.access, record.mode.as_ref(), &session.modes);
+        let chosen = mode.filter(|_| record.mode.is_none()).map(str::to_owned);
+        if record.asks_in != chosen {
+            self.world().keep(id, |r| r.asks_in = chosen)?;
+        }
+        if let Some(mode) = mode
             && session.mode.as_deref() != Some(mode)
         {
             self.shed().mode(name, mode)?;
             self.confirmed(name, session.clone(), |s| s.mode.as_deref() == Some(mode))?;
-            self.world().live(id)?.mode = Some(mode.to_owned());
+            self.world().live(id)?.hear_mode(Some(mode));
         }
         Ok(())
     }

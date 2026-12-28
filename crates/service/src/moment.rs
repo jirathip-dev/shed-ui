@@ -1,5 +1,6 @@
 use jiff::civil::{Date, Time, Weekday};
-use jiff::{Span, ToSpan as _, Zoned};
+use jiff::tz::TimeZone;
+use jiff::{Span, Timestamp, ToSpan as _, Zoned};
 use shed_ui_core::FOREVER;
 
 use crate::Error;
@@ -88,6 +89,14 @@ pub fn read(said: &str, now: &Zoned) -> Result<u64, Error> {
     ahead
         .and_then(|at| u64::try_from(at).ok())
         .ok_or_else(|| Error("Write a time ahead, such as 3 hours, tomorrow 9:00 or friday".into()))
+}
+
+/// When the day of `now` began here.
+pub fn today(now: u64) -> u64 {
+    let at = i64::try_from(now).ok().and_then(|n| Timestamp::from_second(n).ok());
+    let day = at.and_then(|at| at.to_zoned(TimeZone::system()).start_of_day().ok());
+    day.and_then(|d| u64::try_from(d.timestamp().as_second()).ok())
+        .unwrap_or(now)
 }
 
 #[cfg(test)]

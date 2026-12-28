@@ -1,5 +1,5 @@
-use serde_json::json;
-use shed_client::fake::Server;
+use serde_json::{Value, json};
+use shed_client::fake::{Server, World};
 use shed_client::proto::{ErrorCode, EventKind, Input, Method, RpcError, RunParams, unframe};
 use shed_ui_client::{Link, Session};
 use shed_ui_core::call::StartThread;
@@ -56,6 +56,32 @@ pub fn until<T>(what: &str, mut check: impl FnMut() -> Option<T>) -> T {
     })
 }
 
+pub fn run(w: &mut World, p: Value) -> Result<Value, RpcError> {
+    let session = json!({"id": "s1", "models": [["m1", "Model"]], "mode": "auto", "effort": "default",
+        "modes": [["default", "Manual", ""], ["auto", "Auto", ""]], "commands": []});
+    let mut params: RunParams = serde_json::from_value(p).unwrap();
+    if params.fork.is_some() {
+        assert!(!params.replace && params.resume.is_none());
+        params.labels.insert("lineage.kind".into(), "fork".into());
+    }
+    if params.effort.as_deref() == Some("default") {
+        return Err(RpcError::new(
+            ErrorCode::InvalidParams,
+            "claude-acp takes no effort default",
+        ));
+    }
+    let name = w.run(params)?.name;
+    w.write(&name, "ACP session ready\n");
+    let info = w.terminal(&name)?;
+    info.session = Some(serde_json::from_value(session.clone()).unwrap());
+    let info = info.clone();
+    w.emit(
+        &name,
+        serde_json::from_value(merge(json!({"event": "session"}), &session)).unwrap(),
+    );
+    Ok(json!(info))
+}
+
 pub fn fake() -> Server {
     let shed = Server::start().unwrap();
     shed.answer(
@@ -79,30 +105,7 @@ pub fn fake() -> Server {
         ring();
         Ok(json!({}))
     });
-    let session = json!({"id": "s1", "models": [["m1", "Model"]], "mode": "auto", "effort": "default", "modes": [["default", "Manual", ""], ["auto", "Auto", ""]], "commands": []});
-    shed.handle(Method::Run, move |w, p| {
-        let mut params: RunParams = serde_json::from_value(p).unwrap();
-        if params.fork.is_some() {
-            assert!(!params.replace && params.resume.is_none());
-            params.labels.insert("lineage.kind".into(), "fork".into());
-        }
-        if params.effort.as_deref() == Some("default") {
-            return Err(RpcError::new(
-                ErrorCode::InvalidParams,
-                "claude-acp takes no effort default",
-            ));
-        }
-        let name = w.run(params)?.name;
-        w.write(&name, "ACP session ready\n");
-        let info = w.terminal(&name)?;
-        info.session = Some(serde_json::from_value(session.clone()).unwrap());
-        let info = info.clone();
-        w.emit(
-            &name,
-            serde_json::from_value(merge(json!({"event": "session"}), &session)).unwrap(),
-        );
-        Ok(json!(info))
-    });
+    shed.handle(Method::Run, run);
     shed
 }
 
@@ -112,23 +115,35 @@ pub fn merge(mut a: serde_json::Value, b: &serde_json::Value) -> serde_json::Val
     a
 }
 
-pub fn serve(shed: &Server, data: &Path) -> (Arc<Hub>, String, Session, tokio::runtime::Runtime) {
-    let runtime = tokio::runtime::Runtime::new().unwrap();
-    let listener = runtime.block_on(tokio::net::TcpListener::bind("127.0.0.1:0")).unwrap();
-    let address = listener.local_addr().unwrap();
-    let hub = Hub::open(Config {
+fn way(shed: &Server, data: &Path) -> std::path::PathBuf {
+    let folder = shed.socket().parent().unwrap().file_name().unwrap();
+    let way = data.with_file_name(folder);
+    if way.symlink_metadata().is_err() {
+        std::fs::hard_link(shed.socket(), &way).unwrap();
+    }
+    way
+}
+
+pub fn opened(shed: &Server, data: &Path, port: u16) -> Result<Arc<Hub>, shed_ui_service::Error> {
+    Hub::open(Config {
         home: data.with_file_name("home"),
         data: data.to_owned(),
-        shed: shed.socket().to_owned(),
+        shed: way(shed, data),
         gh: data.with_file_name("gh"),
         op: data.with_file_name("op"),
         ssh: data.with_file_name("ssh"),
         browser: Some(data.with_file_name("chrome")),
         bench: data.parent().map(Path::to_owned),
-        port: Some(address.port()),
+        port: Some(port),
         relay: Some(env!("CARGO_BIN_EXE_shed-ui-service").into()),
     })
-    .unwrap();
+}
+
+pub fn serve(shed: &Server, data: &Path) -> (Arc<Hub>, String, Session, tokio::runtime::Runtime) {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let listener = runtime.block_on(tokio::net::TcpListener::bind("127.0.0.1:0")).unwrap();
+    let address = listener.local_addr().unwrap();
+    let hub = opened(shed, data, address.port()).unwrap();
     Arc::clone(&hub).follow();
     let url = format!("http://{address}");
     let app = router(Arc::clone(&hub));
@@ -159,7 +174,11 @@ pub fn kept(rig: &Rig) -> std::path::PathBuf {
 }
 
 pub fn rig() -> Rig {
-    let (shed, dir) = (fake(), tempfile::tempdir().unwrap());
+    rig_with(fake())
+}
+
+pub fn rig_with(shed: Server) -> Rig {
+    let dir = tempfile::tempdir().unwrap();
     let (hub, url, session, runtime) = serve(&shed, &dir.path().join("data"));
     Rig {
         shed,

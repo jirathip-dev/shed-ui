@@ -8,7 +8,7 @@ use shed_ui_service::{Hub, now};
 
 use crate::late::{deaf, end, fate, heard, holds, is, kills, late_message, once_each, steer_id, steers};
 use crate::queue::{cancelled, send, working};
-use crate::rig::{Rig, kept, rig, rows, serve, texts, until};
+use crate::rig::{Rig, kept, rig, serve, texts, until};
 use crate::turns::sent;
 
 pub const B: &str = "Use the new form";
@@ -65,7 +65,7 @@ pub fn open(rig: &Rig) -> (String, String) {
     (id, steer)
 }
 
-fn waits_for_the_person(rig: &Rig, id: &str) {
+pub fn waits_for_the_person(rig: &Rig, id: &str) {
     until("the message", || (queued(rig, id).first()? == B).then_some(()));
     assert_eq!(
         says(rig, id, "The agent may not have got \u{201c}Use the new form\u{201d}"),
@@ -169,7 +169,8 @@ fn a_stop_that_shed_refuses_changes_nothing() {
     fate(&rig, &id, &steer, "joined");
     deaf.store(false, Ordering::SeqCst);
     exits(&rig, &id, 0);
-    is(&rig, &id, Status::Idle);
+    until("the second", || (sent(&rig, "second") == 1).then_some(()));
+    assert_eq!(queued(&rig, &id), ["third"]);
     assert_eq!(says(&rig, &id, "in the background"), 0);
 }
 
@@ -197,8 +198,9 @@ fn a_silent_agent_that_shed_could_not_stop_is_stopped_two_minutes_later() {
     assert_eq!(rig.hub.mind_open(at, at), 1);
     until("the first try", || (kills(&rig) == 1).then_some(()));
     until("the refusal", || {
-        let said = rig.hub.world().live(&id).unwrap().record.farewell.clone();
-        said.is_none().then_some(())
+        let mut world = rig.hub.world();
+        let live = world.live(&id).unwrap();
+        (live.awaits.is_none() && live.record.asked.is_none()).then_some(())
     });
     deaf.store(false, Ordering::SeqCst);
     let at = passes(&rig.hub, at + 5, NEARLY);
@@ -447,6 +449,26 @@ fn an_open_message_is_still_open_after_a_restart_of_the_service() {
 }
 
 #[test]
+fn a_waiting_message_that_is_hurried_joins_the_running_turn() {
+    let rig = rig();
+    let id = working(&rig);
+    steers(&rig, &id);
+    rig.shed.answer(Method::Send, json!({}));
+    send(&rig, &id, "second", false);
+    send(&rig, &id, B, false);
+    rig.call(ThreadCall::Hurry {
+        thread: id.clone(),
+        index: 1,
+    });
+    let steer = steer_id(&rig, B);
+    assert_eq!((queued(&rig, &id), cancelled(&rig)), (vec!["second".into()], false));
+    fate(&rig, &id, &steer, "joined");
+    end(&rig, &id);
+    until("the second", || (sent(&rig, "second") == 1).then_some(()));
+    assert_eq!(sent(&rig, B), 1);
+}
+
+#[test]
 fn a_waiting_message_that_is_hurried_while_one_is_open_goes_first_and_stops_nothing() {
     let rig = rig();
     let (id, steer) = late_message(&rig);
@@ -498,74 +520,4 @@ fn a_limit_shows_when_the_turn_is_over_and_the_agent_is_told_once_to_go_on() {
     once_each(&rig, &id);
     assert_eq!(sent(&rig, GO_ON), 1);
     assert!(rig.session.call(LimitCall::Resume { thread: id }).is_err());
-}
-
-pub fn steps(rig: &Rig) -> (String, String) {
-    let project = rig.project(false);
-    let form = [
-        ("name", "Ship"),
-        ("project", project.id.as_str()),
-        ("steps", "Plan it\n---\nsecond"),
-    ];
-    let made = rig.act("workflow.save", &form).unwrap();
-    let flow = made.place.unwrap().replace("workflow/", "");
-    let run = rig.act("workflow.run", &[("id", &flow)]).unwrap().place.unwrap();
-    until("the first prompt", || (rig.prompts().len() == 1).then_some(()));
-    let id = until("the thread", || {
-        rig.session.store().snapshot.threads.first().map(|t| t.id.clone())
-    });
-    rig.call(ThreadCall::Open { thread: id.clone() });
-    begins(rig, &id, "Plan it");
-    steers(rig, &id);
-    rig.shed.answer(Method::Send, json!({}));
-    (run, id)
-}
-
-pub fn stands(rig: &Rig, run: &str) -> String {
-    rig.hub.step_runs();
-    rows(&rig.page(run))[0].tags[0].text.clone()
-}
-
-#[test]
-fn a_written_step_goes_out_when_the_turn_before_it_is_over_and_counts_when_it_ran() {
-    let rig = rig();
-    let (run, id) = steps(&rig);
-    send(&rig, &id, B, true);
-    let steer = steer_id(&rig, B);
-    let running = stands(&rig, &run);
-    tell(
-        &rig,
-        &id,
-        json!({"event": "reply", "text": "The plan", "stop_reason": "end_turn"}),
-    );
-    assert_eq!(
-        (stands(&rig, &run), stands(&rig, &run)),
-        (running.clone(), running.clone())
-    );
-    assert_eq!(sent(&rig, "second"), 0);
-    fate(&rig, &id, &steer, "joined");
-    until("the second step", || (sent(&rig, "second") == 1).then_some(()));
-    assert_eq!(stands(&rig, &run), running);
-    rig.finish(&id, "second", "Done");
-    until("the end", || (stands(&rig, &run) == "Done").then_some(()));
-    assert_eq!(sent(&rig, "second"), 1);
-}
-
-#[test]
-fn a_written_step_that_still_waits_in_the_queue_does_not_count() {
-    let rig = rig();
-    let (run, id) = steps(&rig);
-    let name = rig.hub.world().live(&id).unwrap().record.on.clone();
-    assert!(name.is_some());
-    let waiting = json!([{"text": "Plan it", "files": [], "by_hand": true, "once": name}]);
-    let waiting = serde_json::from_value(waiting).unwrap();
-    rig.hub.edit(&id, |r| r.held = waiting).unwrap();
-    let running = stands(&rig, &run);
-    end(&rig, &id);
-    is(&rig, &id, Status::Idle);
-    assert_eq!((stands(&rig, &run), sent(&rig, "second")), (running, 0));
-    rig.call(ThreadCall::Resume { thread: id.clone() });
-    until("the step", || (sent(&rig, "Plan it") == 2).then_some(()));
-    rig.turn(&id, "Plan it", "The plan");
-    until("the second step", || (sent(&rig, "second") == 1).then_some(()));
 }

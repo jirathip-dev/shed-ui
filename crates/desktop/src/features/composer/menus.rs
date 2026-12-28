@@ -2,9 +2,10 @@ use gpui::prelude::*;
 use gpui::{AnyElement, ClickEvent, Context, Div, Window, div, px};
 use shed_ui_core::call::Picked;
 use shed_ui_core::{Access, Command, Defaults, Named, ThreadCall, fmt};
-use shed_ui_kit::{Icon, Theme, icon, item, menu, menu_label, rule};
+use shed_ui_kit::{Icon, Theme, icon, item, menu, menu_label, rule, tip};
 
 use super::Composer;
+use super::agent::access_name;
 use super::chooser::{Choice, Which};
 use crate::base::here::News;
 use crate::base::part::Asks;
@@ -114,10 +115,13 @@ impl Composer {
         let hint = open.is_none() && !self.branches.is_empty();
         let search = item("search-models", Some(Icon::Search), "Search models…", false, cx)
             .on_click(cx.listener(|this, _, window, cx| this.open_chooser(Which::Model, window, cx)));
-        menu(300., cx).child(search).child(list).when(hint, |s| {
-            s.child(div().py(px(4.)).child(rule(cx)))
-                .child(menu_label("⇧-click to ask several, each in its own worktree", cx))
-        })
+        Self::deeper(300., "Model", cx)
+            .child(search)
+            .child(list)
+            .when(hint, |s| {
+                s.child(div().py(px(4.)).child(rule(cx)))
+                    .child(menu_label("⇧-click to ask several, each in its own worktree", cx))
+            })
     }
 
     pub(super) fn effort_menu(efforts: &[String], now: Option<&String>, cx: &Context<Self>) -> Div {
@@ -129,23 +133,21 @@ impl Composer {
                 },
             ))
         });
-        menu(180., cx).child(menu_label("Effort", cx)).children(rows)
+        Self::deeper(200., "Effort", cx).children(rows)
     }
 
     pub(super) fn access_menu(now: Access, cx: &Context<Self>) -> Div {
-        let row = |id: &'static str, glyph, label: &'static str, access: Access| {
-            item(id, Some(glyph), label, now == access, cx).on_click(cx.listener(move |this, _, window, cx| {
-                this.take(Choice::Access(access), window, cx);
-            }))
+        let t = Theme::of(cx);
+        let row = |id: &'static str, glyph, about: &'static str, access: Access| {
+            item(id, Some(glyph), access_name(access), now == access, cx)
+                .child(div().flex_none().text_size(px(12.)).text_color(t.muted).child(about))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.take(Choice::Access(access), window, cx);
+                }))
         };
-        menu(300., cx)
-            .child(row(
-                "access-ask",
-                Icon::Lock,
-                "Ask before commands and edits",
-                Access::Ask,
-            ))
-            .child(row("access-full", Icon::Unlock, "Full access: never ask", Access::Full))
+        Self::deeper(300., "Access", cx)
+            .child(row("access-ask", Icon::Lock, "before commands and edits", Access::Ask))
+            .child(row("access-full", Icon::Unlock, "it never asks", Access::Full))
     }
 
     pub(super) fn mode_menu(&self, cx: &Context<Self>) -> Div {
@@ -160,7 +162,7 @@ impl Composer {
                 this.take_mode(mode.clone(), window, cx);
             }))
         });
-        menu(240., cx).child(menu_label("Mode", cx)).children(rows)
+        Self::deeper(240., "Mode", cx).children(rows)
     }
 
     fn take_mode(&mut self, mode: Option<String>, window: &Window, cx: &mut Context<Self>) {
@@ -176,44 +178,44 @@ impl Composer {
     }
 
     pub(super) fn where_menu(&self, cx: &Context<Self>) -> Div {
-        let pick = |worktree: bool, base: Option<String>| {
-            cx.listener(move |this: &mut Self, _: &gpui::ClickEvent, window, cx| {
-                this.take(Choice::Branch(worktree, base.clone()), window, cx);
+        let (on, forced) = (self.copies(cx), !self.also.is_empty());
+        let pick = |worktree: bool| {
+            cx.listener(move |this: &mut Self, _: &ClickEvent, window, cx| {
+                let base = this.base.clone().filter(|_| worktree);
+                this.take(Choice::Branch(worktree, base), window, cx);
             })
         };
-        let on = self.here.read(cx).choice.worktree;
-        let from = self.branches.iter().map(|b| {
-            item(
-                format!("base-{b}"),
-                None,
-                format!("From {b}"),
-                on && self.base.as_ref() == Some(b),
-                cx,
-            )
-            .on_click(pick(true, Some(b.clone())))
-        });
-        let branches = div()
+        let folder = item("where-here", Some(Icon::Folder), "The project's folder", !on, cx);
+        menu(240., cx)
+            .child(menu_label("Where it works", cx))
+            .child(item("where-tree", Some(Icon::Copy), "Its own copy", on, cx).on_click(pick(true)))
+            .child(if forced {
+                folder
+                    .opacity(0.5)
+                    .tooltip(tip("Several models each need a copy of their own"))
+            } else {
+                folder.on_click(pick(false))
+            })
+    }
+
+    pub(super) fn base_menu(&self, cx: &Context<Self>) -> Div {
+        let row = |key: String, name: String, base: Option<String>| {
+            let on = self.base == base;
+            item(key, None, name, on, cx).on_click(cx.listener(move |this, _, window, cx| {
+                this.take(Choice::Branch(true, base.clone()), window, cx);
+            }))
+        };
+        let from = self.branches.iter();
+        let from = from.map(|b| row(format!("base-{b}"), b.clone(), Some(b.clone())));
+        let list = div()
             .id("bases")
             .flex()
             .flex_col()
-            .max_h(px(240.))
+            .max_h(px(280.))
             .overflow_y_scroll()
+            .child(row("base".into(), "Current commit".into(), None))
             .children(from);
-        menu(300., cx)
-            .child(item("where-here", Some(Icon::Branch), "Current checkout", !on, cx).on_click(pick(false, None)))
-            .child(
-                item(
-                    "where-tree",
-                    Some(Icon::Tree),
-                    "New worktree",
-                    on && self.base.is_none(),
-                    cx,
-                )
-                .on_click(pick(true, None)),
-            )
-            .child(div().py(px(4.)).child(rule(cx)))
-            .child(menu_label("Start the worktree from", cx))
-            .child(branches)
+        menu(300., cx).child(menu_label("From", cx)).child(list)
     }
 
     pub(super) fn project_menu(&self, cx: &Context<Self>) -> Div {
@@ -227,11 +229,9 @@ impl Composer {
                 now.as_ref() == Some(&p.id),
                 cx,
             )
-            .on_click(cx.listener(move |this, _, window, cx| {
+            .on_click(cx.listener(move |this, _, _, cx| {
                 this.no_menu(cx);
-                this.enter(Some(id.clone()), window, cx);
-                this.focus(window, cx);
-                cx.notify();
+                this.enter(Some(id.clone()), cx);
             }))
         });
         menu(260., cx)
@@ -240,11 +240,9 @@ impl Composer {
             .child(div().py(px(4.)).child(rule(cx)))
             .child(
                 item("project-none", Some(Icon::Chat), "No project", now.is_none(), cx).on_click(cx.listener(
-                    |this, _, window, cx| {
+                    |this, _, _, cx| {
                         this.no_menu(cx);
-                        this.enter(None, window, cx);
-                        this.focus(window, cx);
-                        cx.notify();
+                        this.enter(None, cx);
                     },
                 )),
             )

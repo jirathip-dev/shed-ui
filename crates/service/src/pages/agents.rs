@@ -38,7 +38,7 @@ fn listed(agent: &AgentInfo, installing: bool, first: Option<&String>) -> Row {
         None => row.about("Not installed"),
     };
     if installing {
-        row = row.tag("Installing", Tone::Warn);
+        row = row.tag("Installing", Tone::Info);
     }
     if first == Some(&agent.id) {
         row = row.tag("Default", Tone::Info);

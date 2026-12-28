@@ -4,10 +4,11 @@ use shed_ui_core::{Action, Block, FOREVER, Glyph, Outcome, Page, Row, Thread, To
 
 use super::{Args, Doors, done, empty, line, section, sure, switch, tabs, unknown};
 use crate::hub::Hub;
-use crate::repos::Wish;
+use crate::repos::{Only, Wish};
 use crate::rules::{Limits, Rules};
 use crate::{Error, fail, now};
 use shed_ui_forge::git;
+use shed_ui_forge::ignored::ROOM;
 
 pub(super) const ENTRY: Doors = Doors {
     shows: &[
@@ -142,13 +143,41 @@ struct Tree {
     repo: Option<String>,
 }
 
-fn question(changed: usize) -> String {
-    if changed == 0 {
-        return "Remove this worktree? Its branch stays.".to_owned();
+fn about(tree: &Tree, only: Option<&Only>) -> String {
+    let branch = git::branch(&tree.path).unwrap_or_default();
+    match only.filter(|o| !o.ignored.only.is_empty()) {
+        Some(only) => format!("{branch}\nIgnored by git and only here: {}", only.named()),
+        None => branch,
     }
-    format!(
-        "Remove this worktree? Only here, and gone with it: {changed} changed files, unpushed submodules or commits on no branch."
-    )
+}
+
+fn question(only: &Only) -> String {
+    let changed = match only.changed.len() {
+        0 => "Its branch stays.".to_owned(),
+        n => format!("Only here, and gone with it: {n} changed files, unpushed submodules or commits on no branch."),
+    };
+    let ignored = match only.ignored.only.len() {
+        0 => String::new(),
+        _ => format!(
+            " Also gone, as git ignores them and only this folder has them: {}.",
+            only.named()
+        ),
+    };
+    format!("Remove this worktree? {changed}{ignored}")
+}
+
+fn removal(path: &Path, only: &Only) -> Action {
+    sure("Remove", "threads.tree", question(only))
+        .arg("path", path.display().to_string())
+        .arg("told", only.digest())
+}
+
+fn asked_again(path: &Path, only: &Only, why: &str) -> Outcome {
+    Outcome {
+        text: Some(why.to_owned()),
+        ask: Some(removal(path, only)),
+        ..Outcome::default()
+    }
 }
 
 impl Hub {
@@ -225,10 +254,7 @@ impl Hub {
                 .edit(args.need("id")?, |r| r.thread.snoozed = None)
                 .map(|_| done("It is back in the sidebar")),
             "delete" => self.delete_thread(args.need("id")?, false).map(|_| done("Deleted")),
-            "tree" => {
-                self.delete_tree(args.need("path")?, args.on("force"))?;
-                Ok(done("Removed"))
-            }
+            "tree" => self.delete_tree(args.need("path")?, args.get("told")),
             _ => unknown(),
         }
     }
@@ -273,44 +299,43 @@ impl Hub {
         Action::new("Change the folder", "threads.home").input(path.value(now))
     }
 
+    fn only(&self, tree: &Tree) -> Result<Only, Error> {
+        if let Some(thread) = &tree.thread {
+            let record = self.world().live(&thread.id)?.record.clone();
+            return self.only_in(&record);
+        }
+        let mut room = ROOM;
+        Only::of(&tree.path, tree.repo.as_deref().map(Path::new), &mut room)
+    }
+
     pub(super) fn worktrees_page(&self) -> Page {
         let mut blocks: Vec<Block> = Vec::new();
         let trees = self.trees();
-        let weights: Vec<(u64, Option<usize>)> = std::thread::scope(|scope| {
+        let weights: Vec<(u64, Option<Only>)> = std::thread::scope(|scope| {
             let work: Vec<_> = trees
                 .iter()
-                .map(|t| {
-                    scope.spawn(|| {
-                        let unsaved = match &t.thread {
-                            Some(thread) => self.unsaved(&thread.id),
-                            None => git::unkept(&t.path, &[]).map_err(Error::from),
-                        };
-                        (weigh(&t.path), unsaved.ok())
-                    })
-                })
+                .map(|t| scope.spawn(|| (weigh(&t.path), self.only(t).ok())))
                 .collect();
             work.into_iter().map(|w| w.join().unwrap_or_default()).collect()
         });
-        for (tree, (bytes, changed)) in trees.iter().zip(weights) {
+        for (tree, (bytes, only)) in trees.iter().zip(weights) {
             let name = tree
                 .path
                 .file_name()
                 .map_or_default(|n| n.to_string_lossy().into_owned());
             let title = tree.thread.as_ref().map_or(name, |t| t.title.clone());
             let mut row = Row::new(Glyph::Tree, title)
-                .about(git::branch(&tree.path).unwrap_or_default())
+                .about(about(tree, only.as_ref()))
                 .side(fmt::size(bytes));
             row.thread = tree.thread.as_ref().map(|t| t.id.clone());
-            row = match (changed, &tree.thread) {
-                (None, _) => row.tag("Cannot be read", Tone::Warn),
-                (Some(0), None) => row.tag("No thread", Tone::Warn),
+            row = match (only.as_ref().map(Only::count), &tree.thread) {
+                (None, _) => row.tag("Cannot be read", Tone::Bad),
+                (Some(0), None) => row.tag("No thread", Tone::Plain),
                 (Some(0), Some(_)) => row.tag("Clean", Tone::Good),
-                (Some(n), _) => row.tag(format!("{n} only here"), Tone::Warn),
+                (Some(n), _) => row.tag(format!("{n} only here"), Tone::Info),
             };
-            let changed = changed.unwrap_or(0);
-            let remove = sure("Remove", "threads.tree", question(changed))
-                .arg("path", tree.path.display().to_string())
-                .arg("force", (changed > 0).to_string());
+            let only = only.unwrap_or_default();
+            let remove = removal(&tree.path, &only);
             let busy = tree.thread.as_ref().is_some_and(|t| t.status.busy());
             blocks.push(if busy { row } else { row.act(remove) }.into());
         }
@@ -329,7 +354,7 @@ impl Hub {
         }
     }
 
-    fn delete_tree(&self, path: &str, force: bool) -> Result<(), Error> {
+    fn delete_tree(&self, path: &str, told: &str) -> Result<Outcome, Error> {
         let trees = self.trees();
         let Some(tree) = trees.iter().find(|t| t.path == Path::new(path)) else {
             return fail("That worktree is gone");
@@ -337,18 +362,40 @@ impl Hub {
         if tree.thread.as_ref().is_some_and(|t| t.status.busy()) {
             return fail("Its thread is still working");
         }
-        if let Some(thread) = &tree.thread {
-            let record = self.world().live(&thread.id)?.record.clone();
-            if !record.unmade {
-                return self.take_down(&record, if force { Wish::Anyway } else { Wish::Person });
-            }
+        let Some(repo) = &tree.repo else {
+            return fail("The repository this worktree belongs to is gone. Remove the folder by hand.");
+        };
+        let only = self.only(tree)?;
+        if only.digest() != told {
+            return Ok(asked_again(
+                &tree.path,
+                &only,
+                "What only this worktree has is different now",
+            ));
         }
-        match &tree.repo {
-            Some(repo) if force => git::drop_worktree(Path::new(repo), &tree.path)?,
-            Some(repo) => git::remove_worktree(Path::new(repo), &tree.path)?,
-            None => return fail("The repository this worktree belongs to is gone. Remove the folder by hand."),
+        let record = tree
+            .thread
+            .as_ref()
+            .map(|t| self.world().live(&t.id).map(|l| l.record.clone()));
+        let record = record.transpose()?;
+        if let Some(record) = record.as_ref().filter(|r| !r.unmade) {
+            let Err(why) = self.take_down(record, Wish::Person(told)) else {
+                return Ok(done("Removed"));
+            };
+            let now = self.only(tree).ok().filter(|now| now.digest() != told);
+            return now.map_or_else(|| Err(why.clone()), |now| Ok(asked_again(&tree.path, &now, &why.0)));
         }
-        Ok(())
+        let _still = crate::files::still();
+        match &record {
+            Some(record) => self.as_before(record, &only)?,
+            None => Only::of(&tree.path, Some(Path::new(repo)), &mut 0)?.still(&only)?,
+        }
+        if only.count() > 0 {
+            git::drop_worktree(Path::new(repo), &tree.path)?;
+        } else {
+            git::remove_worktree(Path::new(repo), &tree.path)?;
+        }
+        Ok(done("Removed"))
     }
 
     pub(super) fn storage_page(&self) -> Result<Page, Error> {

@@ -41,8 +41,8 @@ impl Glasses {
             .pr(px(6.))
             .py(px(5.))
             .rounded(px(10.))
-            .bg(alpha(t.primary, 0.09))
-            .child(icon(Icon::Eye, 15., t.primary))
+            .bg(alpha(t.info, 0.09))
+            .child(icon(Icon::Eye, 15., t.info))
             .child(div().child("Live"))
             .child(div().flex_1().truncate().text_color(t.muted).child(name))
             .child(show);

@@ -170,7 +170,7 @@ impl Terminal {
     }
 
     pub(super) fn pane(&mut self, window: &Window, cx: &Context<Self>) -> impl IntoElement + use<> {
-        self.fit(self.here.read(cx).prefs.panel, window);
+        self.fit(self.here.read(cx).beside, window);
         let bar = self.shell_tabs(cx);
         let mut views = Vec::new();
         for (at, shell) in self.shells.iter().enumerate() {

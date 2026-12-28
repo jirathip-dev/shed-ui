@@ -1,5 +1,7 @@
 use shed_ui_client::Letter;
 
+use crate::{Connection, Trouble};
+
 /// A file to send with a message.
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct Packed {
@@ -36,5 +38,23 @@ impl From<&Letter> for Waiting {
             files: letter.files.clone(),
             refused: letter.refused.clone(),
         }
+    }
+}
+
+#[uniffi::export]
+impl Connection {
+    /// What waits for the service, the oldest first.
+    pub fn waiting(&self) -> Vec<Waiting> {
+        self.session.letters().iter().map(Into::into).collect()
+    }
+
+    /// What to tell the person about waiting messages that could not be read from this device, once.
+    pub fn lost(&self) -> Option<String> {
+        self.session.lost()
+    }
+
+    /// Take back something that waits. It stays when this device cannot write that down.
+    pub fn take_back(&self, id: &str) -> Result<(), Trouble> {
+        Ok(self.session.take_back(id).map(drop)?)
     }
 }

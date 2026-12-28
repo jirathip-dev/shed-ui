@@ -80,6 +80,7 @@ fn listed(task: &Schedule, project: Option<&String>) -> Row {
     let next = match task.next.filter(|_| task.on) {
         Some(at) if at > now() => format!("in {}", fmt::duration(at - now())),
         Some(_) => "now".to_owned(),
+        None if task.waiting.is_some() => "now".to_owned(),
         None => String::new(),
     };
     let row = Row::new(Glyph::Clock, &task.name)
@@ -110,7 +111,6 @@ fn runs(task: &Schedule) -> Vec<Block> {
             None => row.about("Started").tone(Tone::Good),
         };
         row.thread.clone_from(&ran.thread);
-        row.place = ran.run.as_ref().map(|r| format!("run/{r}"));
         row.into()
     }));
     if task.ran.is_empty() {
@@ -181,16 +181,10 @@ impl Hub {
             );
         let mut inputs = self.prompt_inputs(task);
         inputs.splice(1..1, hooks::inputs(task));
-        for input in self.workflow_input(task).into_iter().chain(inputs) {
+        for input in inputs {
             form = form.input(input);
         }
         form
-    }
-
-    fn workflow_input(&self, task: Option<&Schedule>) -> Option<Input> {
-        let known: Vec<_> = self.workflows().into_iter().map(|w| (w.id, w.name)).collect();
-        let now = task.and_then(|t| t.workflow.as_deref());
-        (!known.is_empty()).then(|| pick("workflow", "Runs", Some("A prompt"), known, now))
     }
 
     fn prompt_inputs(&self, task: Option<&Schedule>) -> Vec<Input> {
@@ -209,7 +203,7 @@ impl Hub {
             access(task.map_or(Access::Ask, |t| t.access)),
             switch("worktree", "In its own worktree", task.is_some_and(|t| t.worktree)),
         ]);
-        inputs.into_iter().map(|i| i.only("workflow", &[""])).collect()
+        inputs
     }
 
     fn project_name(&self, task: &Schedule) -> Option<String> {
@@ -250,17 +244,12 @@ impl Hub {
         };
         let mut row = listed(&task, self.project_name(&task).as_ref());
         row.place = None;
-        let mut blocks: Vec<Block> = vec![row.into()];
-        match &task.workflow {
-            Some(workflow) => blocks.push(
-                Row::new(Glyph::Flow, "Runs a workflow")
-                    .to(format!("workflow/{workflow}"))
-                    .into(),
-            ),
-            None => blocks.push(Block::Markdown {
+        let mut blocks: Vec<Block> = vec![
+            row.into(),
+            Block::Markdown {
                 text: task.prompt.clone(),
-            }),
-        }
+            },
+        ];
         blocks.extend(self.hook_blocks(&task));
         if let Some(id) = &task.thread {
             let title = self.world().thread(id).map(|t| t.title.clone())?;
@@ -302,10 +291,9 @@ impl Hub {
 
     /// Save a task as its form gives it.
     pub fn save_task(&self, args: &Args) -> Result<Outcome, Error> {
-        let workflow = args.some("workflow");
         let old = args.some("id");
         let aim = aimed(args);
-        let thread = args.some("thread").filter(|_| aim != Aim::New && workflow.is_none());
+        let thread = args.some("thread").filter(|_| aim != Aim::New);
         if let Some(thread) = &thread {
             self.world().thread(thread)?;
         }
@@ -320,19 +308,14 @@ impl Hub {
             id: old.clone().map_or_else(crate::auth::new_id, Ok)?,
             name: args.need("name")?.to_owned(),
             project: args.some("project"),
-            prompt: if workflow.is_some() {
-                args.get("prompt")
-            } else {
-                args.need("prompt")?
-            }
-            .to_owned(),
-            workflow,
+            prompt: args.need("prompt")?.to_owned(),
             agent: args.some("agent"),
             access: access_of(args),
             worktree: args.on("worktree"),
             when,
             on: true,
             next: None,
+            waiting: None,
             ran: Vec::new(),
         };
         task.plan(now())?;
@@ -344,6 +327,7 @@ impl Hub {
             match all.iter_mut().find(|t| t.id == task.id) {
                 Some(have) => {
                     task.ran = std::mem::take(&mut have.ran);
+                    task.waiting = have.waiting.take().filter(|_| have.when == task.when);
                     *have = task;
                 }
                 None => all.push(task),
@@ -362,7 +346,6 @@ impl Hub {
                     Some(why) => fail(why),
                     None => Ok(Outcome {
                         thread: ran.thread,
-                        place: ran.run.map(|r| format!("run/{r}")),
                         ..Outcome::default()
                     }),
                 }
@@ -372,11 +355,16 @@ impl Hub {
                     let Some(task) = all.iter_mut().find(|t| t.id == args.get("id")) else {
                         return fail("That task is gone");
                     };
-                    task.on = !task.on;
                     if task.on {
-                        task.plan(now())?;
+                        (task.on, task.waiting) = (false, None);
+                        return Ok(());
                     }
-                    if task.on || task.next.is_some() || task.when == When::Called {
+                    if task.prompt.trim().is_empty() {
+                        return fail("Edit it and give it a prompt first");
+                    }
+                    task.on = true;
+                    task.plan(now())?;
+                    if task.on {
                         Ok(())
                     } else {
                         fail("Its moment has passed. Edit it to run again.")

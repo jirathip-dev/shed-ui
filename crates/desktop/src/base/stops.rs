@@ -5,7 +5,6 @@ use shed_ui_kit::Icon;
 
 fn head(place: &str) -> &str {
     match place.split('/').next().unwrap_or(place) {
-        "flow" | "flowrun" | "run" => "workflow",
         "speech" => "app/voice",
         "computer" | "far" => "machines",
         "tasks" | "log" => "diagnostics",
@@ -19,9 +18,13 @@ pub(crate) fn covers(stop: &Stop, place: &str) -> bool {
     stop.place == place || stop.place == head || stop.place.strip_suffix('s') == Some(head)
 }
 
-/// Whether a page belongs to the settings.
+pub(crate) fn of_machines(place: &str) -> bool {
+    matches!(head(place), "machines" | "machine")
+}
+
+/// Whether a page belongs to the settings. The machines are listed there too, but have a place of their own.
 pub fn inside(place: &str) -> bool {
-    matches!(head(place), "app" | "app/voice") || SETTINGS.iter().any(|s| covers(s, place))
+    !of_machines(place) && (matches!(head(place), "app" | "app/voice") || SETTINGS.iter().any(|s| covers(s, place)))
 }
 
 pub(crate) const fn glyph_icon(glyph: Glyph) -> Option<Icon> {
@@ -61,8 +64,6 @@ mod tests {
             all.filter(|s| covers(s, place)).map(|s| s.place).collect::<Vec<_>>()
         };
         assert_eq!(owner("pull/shop/4/files"), ["pulls"]);
-        assert_eq!(owner("run/9"), ["workflows"]);
-        assert_eq!(owner("flowrun/9"), ["workflows"]);
         assert_eq!(owner("account/claude"), ["accounts"]);
         assert_eq!(owner("usage/week"), ["usage"]);
         assert_eq!(owner("source"), ["source"]);
@@ -81,8 +82,16 @@ mod tests {
         ] {
             assert!(inside(place), "{place}");
         }
-        for place in ["pulls", "pull/shop/4", "usage", "run/2"] {
+        for place in ["pulls", "pull/shop/4", "usage", "schedule/2"] {
             assert!(!inside(place), "{place}");
         }
+    }
+
+    #[test]
+    fn the_machines_and_the_pages_below_them_keep_the_threads_beside_them() {
+        for place in ["machines", "machine/m1", "computer/c1", "far/c1/t1"] {
+            assert!(of_machines(place) && !inside(place), "{place}");
+        }
+        assert!(!of_machines("account/claude"));
     }
 }

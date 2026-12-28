@@ -38,6 +38,9 @@ use crate::model::{Detail, Device, Entry, Git, Port, Project, Thread};
 use crate::page::{Outcome, Page};
 use crate::said::Hit;
 
+/// The header that tells the apps of one device apart.
+pub const APP: &str = "x-app";
+
 /// Everything a client can ask the service to do, sent as one JSON body.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "area", rename_all = "snake_case")]

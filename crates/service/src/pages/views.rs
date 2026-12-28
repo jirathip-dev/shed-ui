@@ -77,7 +77,6 @@ impl Filter {
             text(item, "/headRefName"),
             text(item, "/author/login"),
             format!("#{}", number(item, "/number")),
-            text(item, "/key"),
             project.name.clone(),
         ];
         let known = known.join(" ").to_lowercase();

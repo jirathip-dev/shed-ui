@@ -78,7 +78,7 @@ impl Key {
     }
 }
 
-/// An action in the command palette.
+/// An action that Search finds.
 pub struct Offer {
     pub name: &'static str,
     pub icon: Icon,
@@ -139,6 +139,8 @@ pub struct Panel {
     pub rank: u8,
     pub needs_thread: bool,
     pub needs_git: bool,
+    /// One of the tabs that are always there; the others are in the menu of the thread.
+    pub tab: bool,
 }
 
 fn ranked<T, K: Ord>(all: impl Iterator<Item = &'static T>, rank: fn(&T) -> K) -> Vec<&'static T> {

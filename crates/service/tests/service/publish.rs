@@ -22,6 +22,11 @@ fn bare(rig: &Rig, name: &str) -> PathBuf {
     at
 }
 
+fn arrived(from: &Path, far: &Path) {
+    let branch = git(from, &["symbolic-ref", "HEAD"]);
+    assert_eq!(git(from, &["rev-parse", "HEAD"]), git(far, &["rev-parse", &branch]));
+}
+
 fn form(rig: &Rig, project: &Project) -> Option<Action> {
     let page = rig.page(&format!("project/{}", project.id));
     page.actions.into_iter().find(|a| a.act == "project.publish")
@@ -46,7 +51,7 @@ fn a_new_project_has_a_first_commit_and_can_start_on_github() {
     );
     let at = Path::new(&project.path);
     assert_eq!(std::fs::read_to_string(at.join("README.md")).unwrap(), "# New app\n");
-    assert_eq!(git(at, &["rev-parse", "HEAD"]), git(&far, &["rev-parse", "HEAD"]));
+    arrived(at, &far);
     assert!(form(&rig, &project).is_none());
     for bad in ["New app", "../up", ".git", ""] {
         assert!(make(bad, false).is_err(), "{bad}");
@@ -91,7 +96,7 @@ fn a_project_that_is_nowhere_yet_is_published_to_a_site() {
     assert!(rig.act("project.publish", &args("--public")).is_err());
     rig.act("project.publish", &args("team/app")).unwrap();
     let dir = Path::new(&project.path);
-    assert_eq!(git(dir, &["rev-parse", "HEAD"]), git(&far, &["rev-parse", "HEAD"]));
+    arrived(dir, &far);
     assert_eq!(git(dir, &["remote", "get-url", "origin"]), far.display().to_string());
     let said = asked.lock().unwrap().join("\n");
     assert!(

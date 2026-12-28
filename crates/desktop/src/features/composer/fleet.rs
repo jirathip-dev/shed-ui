@@ -1,7 +1,7 @@
 use gpui::prelude::*;
 use gpui::{AnyElement, Context, Div, div, px};
 use shed_ui_core::fleet::{ANY, HERE};
-use shed_ui_kit::{Icon, item, menu, menu_label, rule};
+use shed_ui_kit::{Icon, Side, item, menu, menu_label, rule};
 
 use super::Composer;
 use crate::base::part::Asks;
@@ -14,19 +14,20 @@ impl Composer {
         goal.filter(|g| g != ANY || self.place(cx).is_some() && self.joining.is_none())
     }
 
-    pub(super) fn places(&self, cx: &Context<Self>) -> impl Iterator<Item = AnyElement> + use<> {
-        let all = [self.fleet_picker(cx), self.where_picker(cx), self.repo_picker(cx)];
-        all.into_iter().flatten()
-    }
-
-    fn fleet_picker(&self, cx: &Context<Self>) -> Option<AnyElement> {
+    pub(super) fn fleet_picker(&self, cx: &Context<Self>) -> Option<AnyElement> {
         let here = self.here.read(cx);
         if here.open.is_some() || here.snap.fleet.computers.is_empty() {
             return None;
         }
-        let label = here.snap.fleet.called(self.goal(cx).as_deref());
+        let fleet = &here.snap.fleet;
+        let label = match self.goal(cx).as_deref() {
+            None => format!("on {}", here.snap.host),
+            Some(ANY) => "where there is room".to_owned(),
+            goal => format!("on {}", fleet.called(goal)),
+        };
         let menu = |cx: &Context<Self>| self.fleet_menu(cx);
-        Some(self.picker("pick-computer", Some(Icon::Machine), label, "computer", menu, cx))
+        let at = ("computer", Side::BelowLeft);
+        Some(self.picker("pick-computer", Icon::Machine, label, at, menu, cx))
     }
 
     fn fleet_menu(&self, cx: &Context<Self>) -> Div {
@@ -51,9 +52,9 @@ impl Composer {
         });
         let others = fleet.computers.iter();
         menu(260., cx)
-            .child(menu_label("Start on", cx))
+            .child(menu_label("Where it runs", cx))
             .children(any)
-            .child(row(HERE, fleet.called(None), now.is_none()))
+            .child(row(HERE, self.here.read(cx).snap.host.clone(), now.is_none()))
             .children(others.map(|c| row(&c.id, c.name.clone(), now.as_ref() == Some(&c.id))))
     }
 }

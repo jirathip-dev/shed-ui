@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use shed_client::Shed;
-use shed_client::proto::{AcpSession, EventKind, SteerOutcome};
+use shed_client::proto::{EventKind, SteerOutcome};
 use shed_ui_core::{
     Agent, Body, Defaults, Device, Event, Item, Limit, Named, Project, Screen, Snapshot, Status, Thread, folders,
 };
@@ -13,6 +13,7 @@ use crate::config::{Config, host};
 use crate::db::{DATABASE, Db, End, Held, Joining, Record};
 use crate::fold::{self, Change, Fold};
 use crate::own::{Ask, Asked};
+use crate::terminals::App;
 use crate::{Error, moment, now};
 
 pub const SOURCE: &str = "shed-ui";
@@ -29,11 +30,15 @@ pub enum Seat {
 pub struct Live {
     pub record: Record,
     pub fold: Option<Fold>,
+    /// The note that the start of its conversation is away, once that start came in after all.
+    pub found: Option<u64>,
     pub asks: Vec<Ask>,
     /// The websites its agent may use.
     pub sites: BTreeSet<String>,
     pub modes: Vec<Named>,
     pub mode: Option<String>,
+    /// shed named the mode its agent runs in, since that agent started.
+    pub moded: bool,
     pub commands: Vec<Named>,
     /// The skills its agent does without.
     pub hidden: BTreeSet<String>,
@@ -58,8 +63,21 @@ pub struct Live {
     pub missed: Option<EventKind>,
     /// Counts what its agent's side did that can bring word about an open message.
     pub signs: u64,
+    /// The turn that shed was asked to stop and has not answered yet.
+    pub awaits: Option<u64>,
+    /// How many messages of a person look for a place, in its turn or in front of its queue.
+    pub entering: usize,
+    /// How many stops the person asked for.
+    pub presses: u64,
+    /// The number of the last one that shed did not refuse.
+    pub stands: u64,
+    /// What the thread says when messages get lost with its agent.
+    pub why: Option<&'static str>,
     /// How long it was silent since, while a message is open after the turn.
     pub silence: Option<crate::calls::Silence>,
+    pub trail: crate::deeds::Trail,
+    /// The helpers that read its work right now.
+    pub reviewers: BTreeSet<String>,
 }
 
 pub struct World {
@@ -72,10 +90,14 @@ pub struct World {
     /// Whether shed's events come in right now.
     pub hears: bool,
     pub screens: BTreeMap<String, Screen>,
-    /// The devices that watch each terminal.
+    /// Who watches each terminal that the service follows. Nobody does when the set is empty.
     pub watchers: BTreeMap<String, BTreeSet<String>>,
+    /// The apps that listen right now.
+    pub apps: BTreeMap<String, App>,
     /// The last shed event taken.
     pub seq: u64,
+    /// How often an event had a thread looked at for what it does.
+    pub looks: u64,
 }
 
 /// The service's state and its stream to every client.
@@ -87,7 +109,7 @@ pub struct Hub {
     events: broadcast::Sender<(u64, Event)>,
     told: Mutex<u64>,
     pub(crate) local: String,
-    pub(crate) runs: crate::flows::Desk,
+    pub(crate) tries: crate::schedule::Tries,
     asked: Mutex<BTreeMap<String, Asked>>,
     pub(crate) guides: crate::guide::Runs,
     pub(crate) lines: crate::relay::Lines,
@@ -102,6 +124,8 @@ pub struct Hub {
     pub(crate) films: crate::device::Films,
     pub(crate) pushes: crate::push::Desk,
     pub(crate) doing: crate::calls::Doing,
+    pub(crate) home: crate::home::Desk,
+    pub(crate) moving: crate::repos::Moving,
 }
 
 impl Hub {
@@ -110,17 +134,9 @@ impl Hub {
         std::fs::create_dir_all(&config.data)?;
         std::fs::set_permissions(&config.data, std::fs::Permissions::from_mode(0o700))?;
         let mut db = Db::open(&config.data.join(DATABASE))?;
+        crate::gone::clear(&db)?;
         let local = hash(&local_token(&config.data.join("token"))?);
-        let mut threads = BTreeMap::new();
-        for mut record in db.records()? {
-            if let Some(out) = record.recovered() {
-                db.cut(&record, out.item, out.item)?;
-            }
-            if record.cut_short() {
-                db.save(&record, &[])?;
-            }
-            threads.insert(record.thread.id.clone(), Live::again(record));
-        }
+        let threads = Live::all(&mut db)?;
         let mut projects = db.projects()?;
         folders::line_up(&mut projects);
         let mut world = World {
@@ -134,6 +150,8 @@ impl Hub {
             hears: false,
             screens: BTreeMap::new(),
             watchers: BTreeMap::new(),
+            apps: BTreeMap::new(),
+            looks: 0,
         };
         world.hide_skills();
         let (events, _) = broadcast::channel(4_096);
@@ -147,7 +165,7 @@ impl Hub {
             events,
             told: Mutex::default(),
             local,
-            runs: crate::flows::Desk::default(),
+            tries: crate::schedule::Tries::default(),
             asked: Mutex::default(),
             guides: Mutex::default(),
             lines: Mutex::default(),
@@ -160,6 +178,8 @@ impl Hub {
             films: crate::device::Films::default(),
             pushes: crate::push::Desk::default(),
             doing: crate::calls::Doing::default(),
+            home: crate::home::Desk::default(),
+            moving: crate::repos::Moving::default(),
         }))
     }
 
@@ -215,8 +235,8 @@ impl Hub {
                 .is_ok_and(|all| all.iter().any(|d| d.id == id))
     }
 
-    pub fn watches(&self, device: &str, terminal: &str) -> bool {
-        self.world().watchers.get(terminal).is_some_and(|w| w.contains(device))
+    pub fn watches(&self, by: &str, terminal: &str) -> bool {
+        self.world().watchers.get(terminal).is_some_and(|w| w.contains(by))
     }
 
     pub fn pair(&self, code: &str, name: &str) -> Result<String, Error> {
@@ -239,15 +259,16 @@ impl Hub {
             defaults: world.defaults.clone(),
             strains: self.health.strains(),
             fleet: crate::far::fleet(&world),
+            home: world.home(now()),
         }
     }
 
-    /// Take one shed event for a thread.
-    pub fn take(self: &Arc<Self>, id: &str, seq: u64, kind: &EventKind, replay: bool) {
+    /// Take one shed event for a thread. When that fails it was not taken, and has to come again.
+    pub fn take(self: &Arc<Self>, id: &str, seq: u64, kind: &EventKind, replay: bool) -> Result<(), Error> {
         let mut world = self.world();
         let busy = |w: &World| w.thread(id).is_ok_and(|t| t.status.busy());
         let ran = busy(&world);
-        let next = world.take(id, seq, kind, replay, &mut |e| self.emit(e));
+        let next = world.take(id, seq, kind, replay, &mut |e| self.emit(e))?;
         let over = ran && !busy(&world);
         drop(world);
         let ended = matches!(
@@ -257,24 +278,25 @@ impl Hub {
         if next || ended || over {
             self.go_further(id, next);
         }
+        Ok(())
     }
 
     /// End a turn whose agent is gone.
-    pub fn bury(self: &Arc<Self>, id: &str, turn: u64) {
-        self.bury_as(id, turn, &EventKind::Killed);
+    pub fn bury(self: &Arc<Self>, id: &str, turn: u64) -> Result<(), Error> {
+        self.bury_as(id, turn, &EventKind::Killed)
     }
 
     /// End a turn whose agent is gone in the way that `kind` tells.
-    pub fn bury_as(self: &Arc<Self>, id: &str, turn: u64, kind: &EventKind) {
-        let next = self.world().bury(id, turn, kind, &mut |e| self.emit(e));
+    pub fn bury_as(self: &Arc<Self>, id: &str, turn: u64, kind: &EventKind) -> Result<(), Error> {
+        let next = self.world().bury(id, turn, kind, &mut |e| self.emit(e))?;
         self.go_further(id, next);
+        Ok(())
     }
 
     pub(crate) fn go_further(self: &Arc<Self>, id: &str, next: bool) {
         let (hub, id) = (Arc::clone(self), id.to_owned());
         std::thread::spawn(move || {
             let went = next && hub.send_due(&id).unwrap_or(false);
-            hub.step_runs();
             if !went {
                 hub.learn_limit(&id);
                 hub.suggest(&id);
@@ -284,11 +306,13 @@ impl Hub {
 }
 
 impl Live {
-    fn again(mut record: Record) -> Self {
+    pub fn again(mut record: Record) -> Self {
         let thread = &mut record.thread;
         if thread.status == Status::Approval && record.approval.is_none() {
             thread.status = Status::Working;
         }
+        let thread = record.thread.clone();
+        record.line_up(&thread, now());
         Self {
             record,
             ..Self::default()
@@ -306,19 +330,8 @@ impl Live {
     /// Whether the end of a turn that shed tells of can only be that of an earlier one.
     pub fn outlived(&mut self, kind: &EventKind) -> bool {
         self.buried &= !matches!(kind, EventKind::Session(_) | EventKind::Turn { .. });
-        self.coming() || (self.buried && self.record.thread.status == Status::Starting)
-    }
-
-    /// Whether its agent did not get the prompt of its turn yet.
-    pub fn coming(&self) -> bool {
-        let record = &self.record;
-        let waits = record.out.as_ref().is_some_and(|o| !o.handed);
-        record.thread.status == Status::Starting && (waits || record.unready || record.landing.is_some())
-    }
-
-    /// Whether its agent ended before its turn began, and nobody has looked at that yet.
-    pub fn lost_early(&self) -> bool {
-        self.missed.is_some() && self.record.thread.status == Status::Starting && !self.coming()
+        let status = self.record.thread.status;
+        self.coming() || (self.buried && (status == Status::Starting || !status.busy()))
     }
 
     /// Show a prompt as sent after all, when the agent speaks of one that nobody knew to have arrived.
@@ -331,17 +344,15 @@ impl Live {
         let Some(out) = record.doubt.take_if(|o| same(o.text.as_ref())) else {
             return;
         };
-        let Some(at) = record.held.iter().position(|h| *h == out.prompt) else {
+        let Some(at) = record.held.iter().position(|h| h.is(&out.prompt)) else {
             return;
         };
-        let Held { text, files, once, .. } = record.held.remove(at);
+        let Held { text, files, .. } = record.held.remove(at);
         items.extend(fold.pause());
         let Change::Item(item) = fold.add(now(), Body::User { text, files }) else {
             return;
         };
         fold.sent = Some(prompt.to_owned());
-        record.halted &= !record.held.is_empty();
-        (record.on, record.from) = (once, item.id);
         record.thread.status = Status::Starting;
         items.push(item.clone());
         emit(Event::Item {
@@ -359,7 +370,8 @@ impl Live {
             let short = fold::short(&j.prompt.text);
             format!("The agent may not have got \u{201c}{short}\u{201d}. It waits here until you send it again")
         });
-        let notes: Vec<String> = self.record.farewell.take().into_iter().chain(unsure).collect();
+        let why = self.why.take().filter(|_| !lost.is_empty()).map(str::to_owned);
+        let notes: Vec<String> = why.into_iter().chain(unsure).collect();
         let Some(fold) = self.fold.as_mut().filter(|_| !notes.is_empty()) else {
             return;
         };
@@ -430,7 +442,7 @@ impl Live {
                 emit(self.offers(id));
             }
             Change::Mode(mode) => {
-                self.mode = Some(mode);
+                self.hear_mode(Some(&mode));
                 emit(self.offers(id));
             }
             Change::Question(q) => self.put_question(id, &q, emit),
@@ -443,10 +455,9 @@ impl Live {
     }
 
     fn works(&mut self) {
-        let next = self.fold.as_ref().map_or(0, |f| f.next);
         let late = self.record.joining.iter().position(|j| j.next);
         late.map(|at| self.record.joining.remove(at));
-        self.record.begins(next);
+        self.record.begins();
         let thread = &mut self.record.thread;
         (thread.status, thread.working_since) = (Status::Working, Some(now()));
         (thread.updated, thread.settled, thread.error) = (now(), false, None);
@@ -477,10 +488,9 @@ impl Live {
     }
 
     fn ends(&mut self, id: &str, end: End, emit: &mut dyn FnMut(Event)) -> bool {
-        let last = self.fold.as_ref().map_or(0, |f| f.next.saturating_sub(1));
         let busy = self.record.thread.status.busy();
-        if busy && self.record.end.is_none() && !end.limited {
-            self.record.close_turn(last, end.failed.then_some("its agent failed"));
+        if end.failed && self.record.end.is_none() {
+            self.record.why = self.fold.as_ref().and_then(Fold::last_note);
         }
         let end = *self.record.end.get_or_insert(end);
         if busy && !self.record.joining.is_empty() {
@@ -499,7 +509,7 @@ impl Live {
         if thread.status.busy() {
             (thread.unread, thread.updated, thread.snoozed) = (true, now(), None);
             thread.rise(moment());
-            next = !std::mem::take(&mut self.record.halted) && !end.limited && free;
+            next = !end.limited && free;
             (self.record.due, self.record.out) = (next, None);
             thread.limit = end.limited.then(|| Limit {
                 since: now(),
@@ -509,9 +519,23 @@ impl Live {
             if !end.limited {
                 self.record.resumed = 0;
             }
+            let whole = !end.failed && !end.limited && self.fold.as_ref().is_some_and(Fold::finished);
+            thread.finished = whole.then(now);
         }
-        thread.status = if end.failed { Status::Failed } else { Status::Idle };
+        let why = self.record.why.take().filter(|_| end.failed);
+        thread.error = thread.error.take().or(why);
+        thread.status = match thread.status {
+            _ if end.failed => Status::Failed,
+            Status::Failed => Status::Failed,
+            _ => Status::Idle,
+        };
         thread.working_since = None;
+        if let Some(asked) = self.record.asked.take_if(|_| self.awaits.is_none())
+            && !asked.silence
+        {
+            self.record.rest();
+            next = false;
+        }
         self.calm(id, emit);
         next
     }
@@ -548,38 +572,5 @@ impl Live {
             thread: id.to_owned(),
             queued: self.record.queued(),
         }
-    }
-
-    /// Forget what the agent offered, before another one takes its place.
-    pub fn forget_offers(&mut self) {
-        (self.modes, self.mode, self.commands) = (Vec::new(), None, Vec::new());
-    }
-
-    pub fn offers(&self, id: &str) -> Event {
-        Event::Offers {
-            thread: id.to_owned(),
-            modes: self.modes.clone(),
-            mode: self.mode.clone(),
-            commands: self.offered(),
-        }
-    }
-
-    pub fn offered(&self) -> Vec<Named> {
-        let hidden = |c: &Named| c.id.strip_prefix('$').is_some_and(|n| self.hidden.contains(n));
-        self.commands.iter().filter(|c| !hidden(c)).cloned().collect()
-    }
-
-    fn adopt(&mut self, s: &AcpSession) {
-        let thread = &mut self.record.thread;
-        thread.session = Some(s.id.clone()).filter(|i| !i.is_empty()).or(thread.session.take());
-        thread.model = s.model.clone().or(thread.model.take());
-        thread.effort = s.effort.clone().or(thread.effort.take());
-        let named = |[id, name, ..]: &[String; 3]| Named {
-            id: id.clone(),
-            name: name.clone(),
-        };
-        self.modes = s.modes.iter().map(named).collect();
-        self.commands = s.commands.iter().map(named).collect();
-        self.mode = s.mode.clone().or(self.mode.take());
     }
 }

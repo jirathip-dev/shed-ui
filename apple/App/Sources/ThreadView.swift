@@ -10,12 +10,14 @@ struct ThreadView: View {
     @State private var deleting: Thread?
     @State private var grouping: Thread?
     @State private var napping: Thread?
-    @State private var attachments = Attachments()
+    @State private var using: Thread?
     @State private var browser = Browser()
     @State private var reader = Reader()
     @State private var side: Side?
     @State private var linking = false
     @State private var asked: Asked?
+
+    private var attachments: Attachments { model.attachments(of: id) }
 
     enum Panel: Hashable, Identifiable {
         case changes, files, terminal, browser, glass
@@ -36,7 +38,9 @@ struct ThreadView: View {
                 }
             }
             .task(id: model.link == .online) {
-                await model.open(id)
+                let opened = await model.open(id)
+                let gone = model.snapshot.map { shown in !shown.threads.contains { $0.id == id } } ?? false
+                if gone, !opened, model.link == .online, !Task.isCancelled { self.gone() }
             }
             .onChange(of: conversation?.thread.unread) {
                 if conversation?.thread.unread == true { model.tell(.thread(.seen(thread: id))) }
@@ -52,7 +56,7 @@ struct ThreadView: View {
             }
             .environment(reader)
             .onDisappear { if panel == nil { reader.stop() } }
-            .modifier(ThreadDialogs(renaming: $renaming, deleting: $deleting, grouping: $grouping, napping: $napping))
+            .modifier(ThreadDialogs(renaming: $renaming, deleting: $deleting, grouping: $grouping, napping: $napping, using: $using))
             .modifier(LinkDialog(thread: id, shown: $linking))
             .sheet(item: $asked) { AskView(asked: $0) { _ in Task { await model.refreshGit() } } }
             .sheet(item: $side) { SideForm(side: $0) }
@@ -90,7 +94,6 @@ struct ThreadView: View {
             Button("Simulators and phones", systemImage: "iphone") { panel = .pull("phones/\(id)") }
             Button("New side chat", systemImage: "bubble.left") { side = Side(thread: id) }
             Menu("Session", systemImage: "arrow.triangle.branch") {
-                Button("Fork this thread") { Task { await model.fork(id, at: nil) } }
                 Button("Start a new session") { model.tell(.thread(.clear(thread: id))) }
                 Button("Restart the agent") { model.tell(.thread(.restart(thread: id))) }
             }
@@ -106,7 +109,7 @@ struct ThreadView: View {
                     Button("Publish repository", systemImage: "arrow.up.circle") { publish(project) }
                 }
                 Divider()
-                ThreadMenu(thread: thread, rename: { renaming = thread }, delete: { deleting = thread }, group: { grouping = thread }, nap: { napping = thread }, open: { panel = .pull($0) })
+                ThreadMenu(thread: thread, rename: { renaming = thread }, delete: { deleting = thread }, group: { grouping = thread }, nap: { napping = thread }, use: { using = thread }, open: { panel = .pull($0) })
             }
         }
     }
@@ -334,8 +337,7 @@ struct ApprovalCard: View {
             .disabled(sent)
         }
         .padding(14)
-        .background(Tone.card, in: .rect(cornerRadius: 16))
-        .overlay { RoundedRectangle(cornerRadius: 16).stroke(Tone.warn.opacity(0.45)) }
+        .modifier(Raised(edge: Tone.need.opacity(0.45)))
         .onChange(of: approval.id) { (sent, asking) = (false, nil) }
         .sheet(item: $asking) { form in
             AskView(asked: form) { outcome in
@@ -368,6 +370,6 @@ struct Prominent: ViewModifier {
     let on: Bool
 
     func body(content: Content) -> some View {
-        if on { content.buttonStyle(.borderedProminent) } else { content.buttonStyle(.bordered) }
+        if on { content.buttonStyle(Solid()) } else { content.buttonStyle(.bordered) }
     }
 }

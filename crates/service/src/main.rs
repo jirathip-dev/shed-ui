@@ -17,11 +17,6 @@ shed-ui-service thread list [WORDS]
 shed-ui-service thread start PROJECT PROMPT [--agent A] [--model M] [--title T]
                 [--worktree] [--base BRANCH] [--full] [--wait]
 shed-ui-service thread send|show|wait|stop|settle|unsettle ID [TEXT]
-shed-ui-service workflow start NAME [--input JSON] [--key KEY]
-shed-ui-service workflow list [--status S] [--tag T] [--subject LINK] | questions | hooks
-shed-ui-service workflow show|resume|cancel RUN [--reason WHY]
-shed-ui-service workflow answer RUN STEP ANSWER [--reason WHY] | withdraw RUN STEP
-shed-ui-service workflow signal NAME CHANNEL [JSON] | store [KEY JSON]
 shed-ui-service computer code | list | forget NAME
 shed-ui-service computer link ADDRESS CODE [--access read|ask|full] [--back ADDRESS]
 shed-ui-service computer ssh HOST [--access read|ask|full] [--build FILE]
@@ -115,7 +110,7 @@ fn main() -> ExitCode {
     let words = || std::env::args().skip(1);
     if words()
         .next()
-        .is_some_and(|w| matches!(w.as_str(), "thread" | "workflow" | "computer" | "mcp"))
+        .is_some_and(|w| matches!(w.as_str(), "thread" | "computer" | "mcp"))
     {
         let home = std::env::var("HOME").map_or_default(PathBuf::from);
         return match shed_ui_service::cli(words(), &home) {

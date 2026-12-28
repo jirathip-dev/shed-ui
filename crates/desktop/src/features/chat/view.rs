@@ -5,10 +5,11 @@ use gpui::{
 use shed_ui_core::diff::{self, Kind as Change};
 use shed_ui_core::timeline::{Row, ended};
 use shed_ui_core::{Status, Step, Tool, fmt};
-use shed_ui_kit::{Icon, MONO, Passage, Theme, dots, icon, icon_button, spinner};
+use shed_ui_kit::{Icon, MONO, Passage, ROUND, Relief, Theme, dots, icon, icon_button, spinner};
 
 use super::Chat;
 use super::rewind::Rewind;
+use crate::base::carried::takes;
 use crate::base::charts::chart_card;
 use crate::base::diffs::shade;
 use crate::base::here::{News, Wish};
@@ -58,7 +59,7 @@ impl Chat {
             .when(away, |s| s.child(Self::newest(cx)));
         let loading = self.here.read(cx).open.is_none();
         let prompt = fill(&self.here, &Slot::Prompt, window, cx);
-        div()
+        takes(div(), &self.here)
             .flex()
             .flex_col()
             .size_full()
@@ -92,10 +93,8 @@ impl Chat {
             .child(
                 icon_button("to-end", Icon::Down, "Newest", cx)
                     .rounded_full()
-                    .border_1()
-                    .border_color(t.border)
-                    .bg(t.popover)
-                    .shadow_md()
+                    .raised(cx)
+                    .shadow(t.drop(40.))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.list.scroll_to_end();
                         cx.notify();
@@ -172,9 +171,10 @@ impl Chat {
             Row::Sketch { id, sketch } => self.drawn(id, Drawn::Sketch(sketch), window, cx),
             Row::Applet { id, applet } => self.drawn(id, Drawn::Applet(applet), window, cx),
             Row::Chart { id, chart } => chart_card(&id.to_string(), &chart, cx),
-            Row::Board { id, board } => div()
-                .children(fill(&self.here, &Slot::Board(id.to_string(), board), window, cx))
-                .into_any_element(),
+            Row::Board { id, board } => {
+                let slot = Slot::Board(id.to_string(), board, String::new());
+                div().children(fill(&self.here, &slot, window, cx)).into_any_element()
+            }
             Row::Note { text, .. } => {
                 let t = Theme::of(cx);
                 div()
@@ -484,10 +484,8 @@ impl Chat {
             .flex_col()
             .gap(px(6.))
             .p(px(12.))
-            .rounded(px(10.))
-            .border_1()
-            .border_color(t.border)
-            .bg(t.card)
+            .rounded(px(ROUND))
+            .raised(cx)
             .child(
                 div()
                     .flex()

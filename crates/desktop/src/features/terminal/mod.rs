@@ -48,6 +48,7 @@ pub(crate) const FEATURE: Feature = Feature {
         rank: 3,
         needs_thread: true,
         needs_git: false,
+        tab: true,
     }),
     ..Feature::new(open::<Terminal>)
 };
@@ -83,7 +84,6 @@ pub struct Terminal {
     typing: Option<mpsc::Sender<TerminalCall>>,
     shells: Vec<Shell>,
     at: usize,
-    watching: BTreeSet<String>,
     opening: bool,
 }
 
@@ -102,7 +102,6 @@ impl Part for Terminal {
             typing: None,
             shells: vec![Shell::new(cx)],
             at: 0,
-            watching: BTreeSet::new(),
             opening: false,
         }
     }
@@ -114,8 +113,8 @@ impl Part for Terminal {
     fn hear(&mut self, news: &News, window: &mut Window, cx: &mut Context<Self>) {
         match news {
             News::Leaving => {
+                self.look_at(BTreeSet::new(), cx);
                 (self.shells, self.at, self.opening) = (vec![Shell::new(cx)], 0, false);
-                self.watching.clear();
             }
             News::Shown(ID) => self.enter(window, cx),
             News::Run(name) => self.run(name, window, cx),
@@ -123,13 +122,13 @@ impl Part for Terminal {
                 let session = self.here.read(cx).session.clone();
                 if synced.relinked {
                     self.typing = session.clone().map(typist);
-                    self.watching.clear();
                 }
                 if let Some(session) = session {
                     self.take(&session);
                 }
-                self.watch(window, cx);
+                self.watch(cx);
             }
+            News::Shown(_) | News::Prompt => self.watch(cx),
             _ => {}
         }
     }
@@ -153,8 +152,13 @@ impl Terminal {
     }
 
     fn names(&self, cx: &gpui::App) -> Vec<String> {
-        let open = self.here.read(cx).open.as_ref();
-        open.map_or_default(|o| o.terminals.clone())
+        let here = self.here.read(cx);
+        let Some(open) = &here.open else {
+            return Vec::new();
+        };
+        let store = here.session.as_ref().map(|s| s.store());
+        let fresh = store.as_ref().and_then(|s| s.details.get(&open.thread.id));
+        fresh.map_or_else(|| open.terminals.clone(), |d| d.terminals.clone())
     }
 
     fn shown(&self) -> Option<&Shell> {
@@ -221,7 +225,7 @@ impl Terminal {
         if self.name().is_none() {
             self.start(None, window, cx);
         }
-        self.watch(window, cx);
+        self.watch(cx);
         self.focus_shell(window, cx);
     }
 
@@ -284,23 +288,24 @@ impl Terminal {
             (shell.name, shell.screen, shell.asked) = (Some(name), None, (0, 0));
             shell.past = None;
         }
-        self.watch(window, cx);
+        self.watch(cx);
         self.focus_shell(window, cx);
         cx.notify();
     }
 
-    pub(super) fn watch(&mut self, window: &Window, cx: &mut Context<Self>) {
-        if self.here.read(cx).tab != Some(ID) || self.here.read(cx).link != Link::Online {
-            return;
-        }
-        if self.here.read(cx).open.is_some() {
+    pub(super) fn watch(&mut self, cx: &Context<Self>) {
+        let here = self.here.read(cx);
+        let shown = here.tab == Some(ID);
+        if shown && here.link == Link::Online && here.open.is_some() {
             self.settle(&self.names(cx));
         }
-        let names: BTreeSet<String> = self.shells.iter().filter_map(|s| s.name.clone()).collect();
-        let new: Vec<String> = names.difference(&self.watching).cloned().collect();
-        self.watching = names;
-        for terminal in new {
-            self.tell(TerminalCall::Watch { terminal }, window, cx);
+        let names = self.shells.iter().filter_map(|s| s.name.clone());
+        self.look_at(if shown { names.collect() } else { BTreeSet::new() }, cx);
+    }
+
+    fn look_at(&self, names: BTreeSet<String>, cx: &gpui::App) {
+        if let Some(session) = &self.here.read(cx).session {
+            session.look(names);
         }
     }
 

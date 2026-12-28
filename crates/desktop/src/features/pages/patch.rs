@@ -5,7 +5,7 @@ use gpui::prelude::*;
 use gpui::{AnyElement, Context, FontWeight, SharedString, div, px};
 use shed_ui_core::diff::{self, File, Kind, Line};
 use shed_ui_core::{Block, Page, Patch, Remark, Tone, markdown};
-use shed_ui_kit::{Icon, Theme, icon, tag};
+use shed_ui_kit::{Icon, ROUND, Relief, Theme, icon, tag};
 
 use super::ask::Ask;
 use super::{Pages, Spot};
@@ -94,7 +94,7 @@ impl Pages {
         let (name, open) = (file.path.clone(), self.patches.is_open(patch, &file.path));
         let stale = patch.stale.contains(&name);
         let row = file_line(file, open, cx)
-            .when(stale, |s| s.child(tag("Changed since you viewed it", t.warn)))
+            .when(stale, |s| s.child(tag("Changed since you viewed it", t.info)))
             .children(self.viewed(patch, &name, cx));
         let row = row.on_click(cx.listener(move |this, _, _, cx| {
             if !this.patches.turned.remove(&name) {
@@ -163,7 +163,7 @@ impl Pages {
             .top(px(3.))
             .opacity(0.)
             .group_hover(name.clone(), |s| s.opacity(1.))
-            .child(icon(Icon::Chat, 14., t.primary));
+            .child(icon(Icon::Chat, 14., t.info));
         let row = div()
             .id(name.clone())
             .group(name)
@@ -188,7 +188,7 @@ impl Pages {
 
     fn mark_card(&self, at: (usize, usize), mark: &Remark, said: &Said, cx: &Context<Self>) -> AnyElement {
         let t = Theme::of(cx);
-        let edge = if mark.draft { color(Tone::Warn, &t) } else { t.border };
+        let edge = if mark.draft { color(Tone::Info, &t) } else { t.border };
         let head = div()
             .flex()
             .items_center()
@@ -207,10 +207,9 @@ impl Pages {
             .flex()
             .flex_col()
             .gap(px(4.))
-            .rounded(px(10.))
-            .border_1()
+            .rounded(px(ROUND))
+            .raised(cx)
             .border_color(edge)
-            .bg(t.card)
             .child(head)
             .child(message(&format!("mark-{}-{}", at.0, at.1), said, cx))
             .into_any_element()

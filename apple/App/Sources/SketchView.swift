@@ -38,8 +38,7 @@ struct SketchView: View {
             }
         }
         .padding(12)
-        .background(Tone.card, in: .rect(cornerRadius: 12))
-        .overlay(RoundedRectangle(cornerRadius: 12).stroke(Tone.border))
+        .modifier(Raised())
         .task(id: sketch.file) {
             html = await model.download(sketch.file).map { String(decoding: $0, as: UTF8.self) }
             gone = html == nil

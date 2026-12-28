@@ -48,7 +48,7 @@ impl Hub {
                 continue;
             }
             if folder.thread.is_none() {
-                row = row.tag("No thread", Tone::Warn);
+                row = row.tag("No thread", Tone::Plain);
             }
             let question = "Delete this folder and every file in it? This cannot be undone.";
             let remove = sure("Delete", "storage.scratch", question).arg("path", folder.path.display().to_string());

@@ -55,7 +55,7 @@ impl Part for Welcome {
         if here.link != Link::Online || here.snap.host.is_empty() || here.prefs.own::<Own>(ID).seen {
             return;
         }
-        let first = untouched(&here.snap) && here.alone.is_none() && matches!(here.view, View::Draft(_));
+        let first = untouched(&here.snap) && here.alone.is_none() && matches!(here.view(), View::Home | View::Draft(_));
         self.remember(ID, &Own { seen: true }, cx);
         if first {
             self.go(ID, cx);

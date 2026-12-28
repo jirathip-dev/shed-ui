@@ -13,10 +13,14 @@ as an `Event` on one stream. An app holds a `Store` that adds events up, so two 
 **Rules live once.** What a sidebar section holds, how a turn folds and how Markdown, diffs and code are read is all in
 `core`. The desktop calls it directly and iOS calls it through `ffi`. A renderer only decides how things look.
 
-**Pages come from the service.** Pull requests, issues, tasks, workflows, usage and every settings screen are a `Page`:
+**Pages come from the service.** Pull requests, issues, tasks, usage and every settings screen are a `Page`:
 rows, text, charts, diffs and the actions with the fields they ask for. Each app has one renderer for all of them. A new
 screen is a file in `crates/service/src/pages` and no code in either app. Its `ENTRY` names the places it shows and the
 actions it does; a file in `crates/core/src/stops` puts it in a menu.
+
+**Home is worked out once.** `core::home` makes it from the threads, their pull requests and what agents wrote. The
+service keeps it in the `Snapshot` and sends an `Event::Home` when it changed, so an app only draws it and reads no
+conversation for it. A state always comes from the thread itself: words of an agent never hide a newer failure or question.
 
 **Every site looks the same.** `crates/forge` has one trait for sites with pull requests and issues. A new site is one
 file there and an entry in `KINDS`.
@@ -98,6 +102,8 @@ app that started it. The key of a Chromium browser comes from the keychain, so m
 - A paired device can do what the user can do in the app, which includes running commands in a terminal. It cannot pair
   or remove devices.
 - A tunnel reaches loopback ports of the service's computer only, and needs a token like every other request.
+- What agents and other apps write on Home is shown as plain text, with who wrote it, and ends by itself. An app that may
+  only read cannot write there, and an app or a thread of a careful link changes only what it wrote itself.
 - A site's access token is sent over https or loopback only, never to another host, and no page shows it.
 - Reading and writing files stays inside the thread's folder. Links in messages open only when they are web addresses.
 
@@ -110,4 +116,6 @@ text field, a menu, a dialog, a toast, a switch, a segment and a badge. Add one 
 ## Checking the look
 
 `cargo build -p shed-ui-desktop --features shots` adds a player that clicks through a script and saves what the window
-draws. `crates/desktop/src/window/shots.rs` lists its steps.
+draws. `crates/desktop/src/window/shots.rs` lists its steps. The step `tour <folder>` saves Home, the rows and the
+details of a row, dark and light. Play it with the demo started as `demo 7811 full`, and once with the plain demo for a
+Home where nothing happens.

@@ -51,8 +51,11 @@ fn run(hub: &Arc<Hub>, thread: &str, params: &Value) -> Value {
         }
         Some(tool) => match lacking(tool.needs, &given) {
             Some(lacking) => Err(format!("Give {lacking}")),
-            None => crate::far::carried(hub, thread, tool.name, &given)
-                .unwrap_or_else(|| (tool.run)(hub, thread, &given))
+            None => crate::gone::refuse_tool(tool.name, &given)
+                .and_then(|()| {
+                    let far = crate::far::carried(hub, thread, tool.name, &given);
+                    far.unwrap_or_else(|| (tool.run)(hub, thread, &given))
+                })
                 .map_err(|e| e.0),
         },
     };

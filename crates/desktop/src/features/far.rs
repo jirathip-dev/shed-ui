@@ -32,7 +32,7 @@ impl Part for Far {
 
     fn actions(part: &Entity<Self>, root: Div) -> Div {
         on::<_, MoveThread>(root, part, |this, _, cx| {
-            let View::Thread(thread) = this.here.read(cx).view.clone() else {
+            let View::Thread(thread) = this.here.read(cx).view().clone() else {
                 return;
             };
             this.go(format!("move/{thread}"), cx);
@@ -65,8 +65,8 @@ impl Far {
             .pr(px(6.))
             .py(px(6.))
             .rounded(px(10.))
-            .bg(alpha(t.primary, 0.09))
-            .child(icon(Icon::Machine, 15., t.primary))
+            .bg(alpha(t.info, 0.09))
+            .child(icon(Icon::Machine, 15., t.info))
             .child(div().flex_1().child(format!("This thread goes on on {}", moved.name)))
             .child(to("move-more", "More", Kind::Ghost, format!("move/{id}")))
             .child(to("move-open", "Open it there", Kind::Outline, moved.place.clone()))

@@ -1,5 +1,7 @@
 use serde::{Deserialize, Serialize};
 
+use crate::model::Thread;
+
 /// How a link to a thread starts; its id follows.
 pub const THREAD_LINK: &str = "shed-ui://thread/";
 /// What a link to a thread on another computer begins with: the computer and the thread follow.
@@ -43,6 +45,13 @@ pub struct Said {
 pub fn link(label: &str, to: &str) -> String {
     let label = label.replace('[', "(").replace([']', '\n'], ")");
     format!("[{label}]({to})")
+}
+
+/// The links to threads that a prompt gets when they are put into it, without the thread it is written in.
+#[must_use]
+pub fn links_to(threads: &[Thread], own: Option<&str>) -> String {
+    let others = threads.iter().filter(|t| Some(t.id.as_str()) != own);
+    others.map(Thread::link).collect::<Vec<_>>().join(" ")
 }
 
 fn first_link(text: &str) -> Option<(std::ops::Range<usize>, Said)> {
@@ -113,6 +122,20 @@ pub fn threads_in(text: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn threads_put_into_a_prompt_are_the_links_that_a_mention_writes() {
+        let thread = |id: &str| Thread {
+            id: id.into(),
+            title: format!("Fix [{id}]"),
+            ..Thread::default()
+        };
+        let all = ["a1", "b2", "c3"].map(thread);
+        let text = links_to(&all, Some("b2"));
+        assert_eq!(text, format!("{} {}", all[0].link(), all[2].link()));
+        assert_eq!(threads_in(&text), ["a1", "c3"]);
+        assert_eq!(links_to(&all[1..2], Some("b2")), "");
+    }
 
     #[test]
     fn every_pasted_text_gets_its_own_name() {

@@ -51,7 +51,7 @@ struct ChangesView: View {
                         if left > 0 {
                             Label(unshown(count: UInt32(left)), systemImage: "eye.slash")
                                 .font(.footnote.weight(.medium))
-                                .foregroundStyle(Tone.warn)
+                                .foregroundStyle(Tone.info)
                         }
                         ForEach(files, id: \.path) { section($0) }
                     } else {
@@ -186,8 +186,7 @@ struct ChangesView: View {
                 TextField("What changed", text: $message, axis: .vertical)
                     .lineLimit(1 ... 4)
                     .padding(10)
-                    .background(Tone.card, in: .rect(cornerRadius: 10))
-                    .overlay { RoundedRectangle(cornerRadius: 10).stroke(Tone.border) }
+                    .modifier(Sunk())
                 Button(writing ? "Writing…" : "Write it for me", systemImage: "sparkles") { write() }
                     .font(.footnote)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -196,7 +195,7 @@ struct ChangesView: View {
                     if changed { Button("Commit") { ship(.commit) }.buttonStyle(.bordered) }
                     if git.remote != nil {
                         Button(changed ? "Commit & push" : "Push") { ship(.push) }.buttonStyle(.bordered)
-                        if !done { Button("Open PR") { ship(.pullRequest) }.buttonStyle(.borderedProminent) }
+                        if !done { Button("Open PR") { ship(.pullRequest) }.buttonStyle(Solid()) }
                     }
                     if busy { ProgressView() }
                 }

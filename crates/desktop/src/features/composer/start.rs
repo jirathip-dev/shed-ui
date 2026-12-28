@@ -2,16 +2,23 @@ use gpui::{App, Context, Window};
 use shed_ui_core::call::{Picked, StartThread};
 use shed_ui_core::{Named, Reply, ThreadCall};
 
+use super::Composer;
 use super::attach::Attached;
-use super::recall::Stashed;
-use super::{Composer, Drafts, ID};
+use super::desk::came_back;
 use crate::base::here::{News, View};
 use crate::base::part::Asks;
 
+#[derive(Clone)]
 struct Unsent {
     key: String,
     text: String,
     files: Vec<Attached>,
+}
+
+impl Unsent {
+    fn refused(self, why: String, cx: &mut App) {
+        came_back(&self.key, (self.text, self.files), Some(why), cx);
+    }
 }
 
 impl Composer {
@@ -58,7 +65,7 @@ impl Composer {
 
     pub(super) fn send(&mut self, other: bool, window: &Window, cx: &mut Context<Self>) {
         let text = self.field.read(cx).text().trim().to_owned();
-        if text.is_empty() && self.attached.is_empty() || self.on_page(cx) || self.command(&text, cx) {
+        if text.is_empty() && self.attached.is_empty() || !self.writes(cx) || self.command(&text, cx) {
             return;
         }
         if self.attached.iter().any(|a| a.upload.is_none()) {
@@ -66,17 +73,17 @@ impl Composer {
             return;
         }
         let unsent = Unsent {
-            key: self.draft_key(cx),
+            key: self.held.clone().unwrap_or_default(),
             text,
             files: self.attached.clone(),
         };
-        let gone = match self.here.read(cx).view.clone() {
+        let gone = match self.here.read(cx).view().clone() {
             View::Thread(thread) => {
                 self.send_to(thread, unsent, other, window, cx);
                 true
             }
             View::Draft(project) => self.start(project, unsent, other, window, cx),
-            View::Page(_) => false,
+            View::Home | View::Page(_) => false,
         };
         if gone {
             self.attached.clear();
@@ -93,8 +100,17 @@ impl Composer {
             now: self.steers(other),
         };
         self.tell_all(News::Sent, cx);
-        let back = |this: &mut Self, why, _: &mut Window, cx: &mut Context<Self>| this.give_back(unsent, why, cx);
-        self.ask_or(call, window, cx, |_, _, _, _| (), back);
+        let gone = unsent.clone();
+        let then = |_: &mut Self, result: Result<Reply, String>, _: &mut Window, cx: &mut Context<Self>| {
+            if let Err(why) = result {
+                unsent.refused(why, cx);
+            }
+        };
+        self.ask_safely(call, window, cx, then, |result, cx| {
+            if let Err(why) = result {
+                gone.refused(why, cx);
+            }
+        });
         if on {
             self.tell_all(News::Next, cx);
         }
@@ -115,12 +131,14 @@ impl Composer {
         if std::mem::replace(&mut self.starting, true) {
             return false;
         }
-        let go = move |this: &mut Self, reply, _: &mut Window, cx: &mut Context<Self>| {
+        let gone = unsent.clone();
+        let then = move |this: &mut Self, result, _: &mut Window, cx: &mut Context<Self>| {
             this.starting = false;
-            let (view, said) = match reply {
-                Reply::Thread { thread } => (Some(View::Thread(thread.id)), None),
-                Reply::Outcome { outcome } => (outcome.place.map(View::Page), outcome.text),
-                _ => (None, None),
+            let (view, said) = match result {
+                Ok(Reply::Thread { thread }) => (Some(View::Thread(thread.id)), None),
+                Ok(Reply::Outcome { outcome }) => (outcome.place.map(View::Page), outcome.text),
+                Ok(_) => (None, None),
+                Err(why) => return unsent.refused(why, cx),
             };
             if behind {
                 this.also.clear();
@@ -130,38 +148,12 @@ impl Composer {
                 this.show(view, cx);
             }
         };
-        let back = |this: &mut Self, why, _: &mut Window, cx: &mut Context<Self>| {
-            this.starting = false;
-            this.give_back(unsent, why, cx);
-        };
-        self.ask_or(ThreadCall::Start(start), window, cx, go, back);
+        self.ask_safely(ThreadCall::Start(start), window, cx, then, |result, cx| {
+            if let Err(why) = result {
+                gone.refused(why, cx);
+            }
+        });
         true
-    }
-
-    fn give_back(&mut self, unsent: Unsent, why: String, cx: &mut Context<Self>) {
-        self.notice(why, true, cx);
-        let here = self.draft_key(cx) == unsent.key;
-        if here && self.field.read(cx).text().is_empty() && self.attached.is_empty() {
-            self.attached = unsent.files;
-            self.field.update(cx, |c, cx| c.set(unsent.text, cx));
-        } else if !here && !cx.default_global::<Drafts>().0.contains_key(&unsent.key) {
-            cx.default_global::<Drafts>()
-                .0
-                .insert(unsent.key, (unsent.text, unsent.files));
-        } else {
-            let files = unsent.files.into_iter().filter_map(|a| Some((a.name, a.upload?)));
-            let kept = Stashed {
-                text: unsent.text,
-                files: files.collect(),
-            };
-            self.own.stash.insert(0, kept);
-            self.remember(ID, &self.own, cx);
-            self.notice(
-                "The prompt that did not go out is put aside. ⌘S brings it back.",
-                false,
-                cx,
-            );
-        }
     }
 
     pub(super) fn pick_also(&mut self, picked: Picked, cx: &mut Context<Self>) {

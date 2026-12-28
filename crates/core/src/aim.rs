@@ -160,8 +160,6 @@ mod tests {
     fn only_numbered_pages_are_asked_about() {
         assert!(may_be_ours("shed-ui://far/a1/b2") && !may_be_ours("shed-ui://thread/b2"));
         assert!(may_be_ours("https://github.com/o/r/pull/7/files"));
-        assert!(may_be_ours("https://linear.app/acme/issue/ENG-12"));
-        assert!(may_be_ours("https://acme.atlassian.net/browse/WEB-3"));
         assert!(!may_be_ours("https://example.com/docs/v1.2") && !may_be_ours("https://example.com"));
     }
 }

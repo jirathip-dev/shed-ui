@@ -21,8 +21,7 @@ struct GraphView: View {
             if let picked { facts(picked) }
         }
         .padding(14)
-        .background(Tone.card, in: .rect(cornerRadius: 12))
-        .overlay(RoundedRectangle(cornerRadius: 12).stroke(Tone.border))
+        .modifier(Raised())
         .contextMenu {
             Button("Copy as a table", systemImage: "tablecells") { UIPasteboard.general.string = chartTable(chart: graph) }
         }

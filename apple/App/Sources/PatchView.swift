@@ -46,7 +46,7 @@ private struct LeafView: View {
                     Text("+\(leaf.additions)").foregroundStyle(Tone.plus)
                     Text("-\(leaf.deletions)").foregroundStyle(Tone.minus)
                 }
-                if leaf.stale { Text("Changed since you viewed it").font(.caption).foregroundStyle(Tone.warn) }
+                if leaf.stale { Text("Changed since you viewed it").font(.caption).foregroundStyle(Tone.info) }
             }
             .font(.footnote.weight(.medium))
         }
@@ -73,7 +73,7 @@ private struct MarkView: View {
         VStack(alignment: .leading, spacing: 6) {
             HStack {
                 Text(mark.by).fontWeight(.medium)
-                Text(mark.side).foregroundStyle(mark.draft ? Tone.warn : Tone.faint)
+                Text(mark.side).foregroundStyle(mark.draft ? Tone.info : Tone.faint)
             }
             .font(.caption)
             MessageView(text: mark.text)

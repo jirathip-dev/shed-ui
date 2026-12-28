@@ -1,0 +1,226 @@
+import ShedFFI
+import SwiftUI
+
+extension Stand {
+    var symbol: String {
+        switch self {
+        case .needsYou: "exclamationmark.circle"
+        case .failed: "xmark.circle"
+        case .starting, .working: "circle.dotted"
+        case .reading: "book"
+        case .writing: "chevron.left.forwardslash.chevron.right"
+        case .testing: "checklist"
+        case .reviewing: "eye"
+        case .done: "checkmark.circle"
+        }
+    }
+
+    var color: Color {
+        switch self {
+        case .needsYou: Tone.need
+        case .failed: Tone.bad
+        case .starting, .working, .reading, .writing: Tone.info
+        case .testing: Tone.check
+        case .reviewing: Tone.review
+        case .done: Tone.ok
+        }
+    }
+}
+
+struct Age: View {
+    let then: UInt64
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 20)) { _ in Text(ago(now: now(), then: then)).monospacedDigit() }
+    }
+}
+
+struct StatusLabel: View {
+    let thread: Thread
+
+    var body: some View {
+        let standing = threadStand(thread: thread)
+        switch thread.status {
+        case .idle where standing.stand == .done: quiet
+        case .approval, .failed, .idle: Label(standing.word, systemImage: standing.stand.symbol).foregroundStyle(standing.stand.color)
+        case .starting, .working:
+            ViewThatFits(in: .horizontal) {
+                busy(standing, word: standing.word)
+                busy(standing, word: "")
+            }
+            .foregroundStyle(standing.stand.color)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("\(standing.word), \(ago(now: now(), then: standing.since))")
+        }
+    }
+
+    private func busy(_ standing: ShedFFI.Standing, word: String) -> some View {
+        HStack(spacing: 4) {
+            Image(systemName: standing.stand.symbol).imageScale(.small)
+            if !word.isEmpty { Text(word) }
+            Age(then: standing.since)
+        }
+        .fixedSize()
+    }
+
+    @ViewBuilder private var quiet: some View {
+        if thread.limit != nil {
+            Text("Limited").foregroundStyle(Tone.muted)
+        } else if thread.unread {
+            Label("Done", systemImage: "checkmark").foregroundStyle(Tone.ok)
+        } else if thread.watched {
+            Label("Watching", systemImage: "eye").foregroundStyle(Tone.info)
+        } else {
+            Age(then: thread.updated).foregroundStyle(Tone.faint)
+        }
+    }
+}
+
+private struct Tight: LabelStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        HStack(spacing: 5) {
+            configuration.icon
+            configuration.title
+        }
+    }
+}
+
+struct AgentMark: View {
+    let agent: String
+
+    private var symbol: String? {
+        if agent.contains("claude") { return "sparkle" }
+        return agent.contains("codex") ? "hexagon" : nil
+    }
+
+    var body: some View {
+        Group {
+            if let symbol { Image(systemName: symbol) } else { Text(agentName(id: agent).prefix(1)) }
+        }
+        .font(.system(size: 9, weight: .semibold))
+        .foregroundStyle(Tone.fg)
+        .frame(width: 18, height: 18)
+        .background(Tone.message, in: .circle)
+        .overlay { Circle().strokeBorder(Tone.card, lineWidth: 1.5) }
+    }
+}
+
+struct Crew: View {
+    let thread: Thread
+    var most = 3
+
+    var body: some View {
+        let hands = threadCrew(thread: thread)
+        HStack(spacing: -5) {
+            ForEach(Array(hands.suffix(most).enumerated()), id: \.offset) { at, hand in
+                AgentMark(agent: hand.agent).zIndex(Double(at))
+            }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(threadHands(thread: thread))
+    }
+}
+
+struct PullMark: View {
+    let thread: Thread
+
+    var body: some View {
+        if let pulls = threadPulled(thread: thread) {
+            HStack(spacing: 3) {
+                Image(systemName: "arrow.triangle.pull").imageScale(.small)
+                Text(pulls.text).monospacedDigit()
+            }
+            .fixedSize()
+            .foregroundStyle(pullColor(pulls.state))
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(pulls.count == 1 ? "Pull request \(pulls.text), \(pulls.state ?? "")" : "\(pulls.count) pull requests")
+        }
+    }
+}
+
+struct ThreadRow: View {
+    let thread: Thread
+    let project: String
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Badge(name: project, size: 28)
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 6) {
+                    Text(thread.title).font(.subheadline.weight(.medium)).foregroundStyle(Tone.fg).lineLimit(1)
+                    if thread.pinned { Image(systemName: "pin.fill").imageScale(.small).foregroundStyle(Tone.faint).accessibilityLabel("Pinned") }
+                    Spacer(minLength: 6)
+                    StatusLabel(thread: thread).labelStyle(Tight()).font(.caption.weight(.medium)).layoutPriority(1)
+                }
+                ViewThatFits(in: .horizontal) {
+                    line(branch: true)
+                    line(branch: false)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(project)
+                        marks
+                    }
+                }
+                .foregroundStyle(Tone.muted)
+            }
+            .font(.caption)
+        }
+        .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] + 38 }
+        .alignmentGuide(.listRowSeparatorTrailing) { $0[.trailing] }
+        .contentShape(.rect)
+        .accessibilityElement(children: .combine)
+    }
+
+    private func line(branch: Bool) -> some View {
+        HStack(spacing: 6) {
+            Text([project, branch ? thread.branch : nil].compactMap(\.self).joined(separator: " · ")).lineLimit(1).fixedSize()
+            Spacer(minLength: 6)
+            marks
+        }
+    }
+
+    private var marks: some View {
+        HStack(spacing: 6) {
+            PullMark(thread: thread).fontWeight(.medium)
+            Crew(thread: thread)
+        }
+    }
+}
+
+struct ThreadDetails: View {
+    let thread: Thread
+    let project: String
+    let machine: String
+
+    var body: some View {
+        let standing = threadStand(thread: thread)
+        let hands = threadCrew(thread: thread)
+        VStack(alignment: .leading, spacing: 13) {
+            Text(thread.title).font(.headline)
+            line("desktopcomputer", "\(project) on \(thread.moved?.name ?? machine)", [thread.branch, thread.worktree ? "own copy" : nil])
+            line(standing.stand.symbol, threadGoes(thread: thread, now: now()), [thread.error], color: standing.stand.color)
+            line(
+                "arrow.left.arrow.right", hands.count > 1 ? "\(hands.count) agents worked here" : "One agent worked here", [threadHands(thread: thread)]
+            )
+            let pulls = threadPulls(thread: thread)
+            ForEach(pulls.prefix(6), id: \.link) { pull in
+                line("arrow.triangle.pull", "\(pull.name) \(pull.title)", [pull.state?.capitalized], color: pullColor(pull.state))
+            }
+            if pulls.count > 6 { Text("and \(pulls.count - 6) more, in the menu").font(.caption).foregroundStyle(Tone.muted).padding(.leading, 31) }
+        }
+        .padding(18)
+        .frame(width: 330, alignment: .leading)
+        .background(Tone.card)
+    }
+
+    private func line(_ symbol: String, _ title: String, _ about: [String?], color: Color = Tone.muted) -> some View {
+        let words = about.compactMap(\.self).filter { !$0.isEmpty }.joined(separator: " · ")
+        return HStack(alignment: .firstTextBaseline, spacing: 11) {
+            Image(systemName: symbol).foregroundStyle(color).frame(width: 20)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title).font(.subheadline.weight(.medium)).lineLimit(2)
+                if !words.isEmpty { Text(words).font(.caption).foregroundStyle(Tone.muted).lineLimit(2) }
+            }
+        }
+        .foregroundStyle(Tone.fg)
+    }
+}

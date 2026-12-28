@@ -5,9 +5,10 @@ use shed_ui_core::{GitCall, Reply};
 use shed_ui_kit::{Kind, Theme, button};
 
 use super::Chat;
-use crate::base::here::{Here, News, Wish};
+use crate::base::here::{Here, Wish};
 use crate::base::look::{cancel, feet, titled};
 use crate::base::part::{Asks, cover};
+use crate::base::returned::{Back, give_back};
 
 /// The question before going back to an earlier message.
 pub struct Rewind {
@@ -76,16 +77,42 @@ impl Chat {
             Row::User { id, text, .. } if *id == item => Some(text.clone()),
             _ => None,
         });
-        let command = GitCall::Rewind { thread, item, forget };
-        self.ask(command, window, cx, move |this, reply, _, cx| {
-            if let Reply::Git { git } = reply {
-                this.here.update(cx, |here, _| here.git = Some(git));
+        let command = GitCall::Rewind {
+            thread: thread.clone(),
+            item,
+            forget,
+        };
+        let back = move |cx: &mut gpui::App| {
+            if let Some(text) = said.filter(|_| forget) {
+                let thread = Some(thread);
+                let back = Back {
+                    thread,
+                    text,
+                    ..Back::default()
+                };
+                give_back(back, cx);
             }
-            this.wish(Wish::Again, cx);
-            if forget {
-                this.tell_all(News::Unsaid(said), cx);
-            } else {
-                this.notice("The files are back to how they were", false, cx);
+        };
+        let gone = back.clone();
+        let then = move |this: &mut Self, result, _: &mut Window, cx: &mut Context<Self>| match result {
+            Ok(reply) => {
+                if let Reply::Git { git } = reply {
+                    this.here.update(cx, |here, _| here.git = Some(git));
+                }
+                this.wish(Wish::Again, cx);
+                let what = if forget {
+                    "The conversation is back to before that message"
+                } else {
+                    "The files are back to how they were"
+                };
+                this.notice(what, false, cx);
+                back(cx);
+            }
+            Err(why) => this.notice(why, true, cx),
+        };
+        self.ask_safely(command, window, cx, then, move |result, cx| {
+            if result.is_ok() {
+                gone(cx);
             }
         });
     }

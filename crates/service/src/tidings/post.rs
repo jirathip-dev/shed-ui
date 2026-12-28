@@ -109,7 +109,7 @@ fn secret(delivery: &Value) -> Result<Vec<u8>, Refusal> {
 
 fn id_of(who: &str, url: &str, wanted: &Wanted) -> String {
     let w = wanted;
-    let key = json!([who, url, w.kind, w.threads, w.projects, w.workflows, w.subagents]);
+    let key = json!([who, url, w.kind, w.threads, w.projects, w.subagents]);
     let whole = hash(&key.to_string());
     format!("sub_{}", whole.get(..24).unwrap_or(&whole))
 }

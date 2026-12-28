@@ -9,7 +9,7 @@ struct LimitCard: View {
     var body: some View {
         TimelineView(.periodic(from: .now, by: 30)) { _ in
             VStack(alignment: .leading, spacing: 8) {
-                Label("Usage limit reached", systemImage: "gauge.with.dots.needle.100percent").foregroundStyle(Tone.warn)
+                Label("Usage limit reached", systemImage: "gauge.with.dots.needle.100percent").foregroundStyle(Tone.fg)
                 Text(told).foregroundStyle(Tone.muted)
                 ScrollView(.horizontal) {
                     HStack(spacing: 14) { actions }
@@ -19,7 +19,7 @@ struct LimitCard: View {
             .font(.footnote)
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(10)
-            .background(Tone.warn.opacity(0.09), in: .rect(cornerRadius: 12))
+            .background(Tone.message, in: .rect(cornerRadius: 12))
         }
     }
 

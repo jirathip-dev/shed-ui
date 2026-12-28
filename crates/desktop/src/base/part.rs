@@ -7,7 +7,7 @@ use shed_ui_core::{Applet, Board, Command, Reply, Sketch};
 
 use crate::base::apart::own_window;
 use crate::base::here::{Dialog, Here, News, View, Wish};
-use crate::base::prefs::Prefs;
+use crate::base::prefs::{Prefs, Saved};
 
 /// A page shown inside a thread.
 #[derive(Clone)]
@@ -29,7 +29,7 @@ pub enum Slot {
     PromptTool,
     Message(u64, String),
     Drawn(u64, Drawn, Option<ListState>),
-    Board(String, Board),
+    Board(String, Board, String),
     Details,
     Over,
 }
@@ -73,6 +73,10 @@ pub trait Asks: Sized + 'static {
         }
     }
 
+    fn writes(&self, cx: &App) -> bool {
+        self.here().read(cx).writes()
+    }
+
     fn on_page(&self, cx: &App) -> bool {
         self.here().read(cx).page_place().is_some()
     }
@@ -99,6 +103,7 @@ pub trait Asks: Sized + 'static {
 
     fn set_prefs(&self, change: impl FnOnce(&mut Prefs), cx: &mut App) {
         self.here().update(cx, |here, cx| {
+            here.prefs = here.prefs.newest(cx.try_global::<Saved>().map(|saved| &saved.prefs));
             change(&mut here.prefs);
             here.prefs.save(cx);
             cx.notify();
@@ -145,6 +150,38 @@ pub trait Asks: Sized + 'static {
             });
             if let (Err(_), Some(why)) = (told, lost) {
                 here.update(cx, |_, cx| cx.emit(Wish::Notice(why, true)));
+            }
+        })
+        .detach();
+    }
+
+    fn ask_safely(
+        &self,
+        command: impl Into<Command>,
+        window: &Window,
+        cx: &Context<Self>,
+        then: impl FnOnce(&mut Self, Result<Reply, String>, &mut Window, &mut Context<Self>) + 'static,
+        gone: impl FnOnce(Result<Reply, String>, &mut App) + 'static,
+    ) {
+        let session = self.here().read(cx).session.clone();
+        let (own, command) = (window.window_handle(), command.into());
+        let work = cx.background_executor().spawn(async move {
+            let session = session.ok_or("The service is not running yet")?;
+            session.call(command).map_err(|e| e.to_string())
+        });
+        cx.spawn(async move |this, cx| {
+            let mut waits = Some((work.await, then));
+            let told = own.update(cx, |_, window, cx| {
+                this.update(cx, |this, cx| {
+                    if let Some((result, then)) = waits.take() {
+                        then(this, result, window, cx);
+                        cx.notify();
+                    }
+                })
+            });
+            drop(told);
+            if let Some((result, _)) = waits {
+                cx.update(|cx| gone(result, cx));
             }
         })
         .detach();

@@ -22,6 +22,7 @@ Put `shed-ui.json` in the folder of a project, next to its code, and everyone wh
 | `scripts` | Up to 50 commands for the terminal |
 | `layout` | Commands that make and remove worktrees instead of git |
 | `files` | Which files a new worktree has |
+| `tests` | Up to 50 commands that test or check the project, by their first words. A thread that runs one shows "Testing" |
 
 A script has a `name` and a `command`, and may have:
 
@@ -30,6 +31,10 @@ A script has a `name` and a `command`, and may have:
 | `page` | Opens this address beside the thread, once a server on this computer answers (macOS) |
 | `until_settle` | Closes the script's terminal when the thread settles |
 | `on_settle` | Runs in the thread's worktree when the thread settles. The thread says so when it fails |
+
+## What counts as testing
+
+A thread shows "Testing" while it runs `cargo`, `npm`, `pnpm`, `yarn`, `bun`, `go`, `swift`, `xcodebuild`, `make` or `just` with a test, check or lint, `pytest` or gatekeeper, also behind `cd … &&`, variables and `bash -lc`. `"tests": ["./tools/verify.sh"]` adds your own. These commands are only recognised and never run, so they need no permission.
 
 ## Allowing the commands
 

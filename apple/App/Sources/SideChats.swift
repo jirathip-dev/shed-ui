@@ -34,7 +34,7 @@ struct SideChats: View {
                 Text(title).lineLimit(1)
                 Spacer()
                 if let state, state.status == .approval {
-                    Text("Needs your answer").foregroundStyle(Tone.warn)
+                    Text("Needs your answer").foregroundStyle(Tone.need)
                 } else if let state, state.status.busy {
                     ProgressView().controlSize(.mini)
                 } else if state?.unread == true {
@@ -67,6 +67,7 @@ struct SideForm: View {
                     Text("It knows the conversation and works in the same folder, without adding to the thread.")
                 }
             }
+            .modifier(Graphite())
             .navigationTitle("Side chat")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

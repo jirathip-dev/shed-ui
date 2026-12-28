@@ -21,6 +21,8 @@ pub struct Reading {
     /// The same over the last minute.
     pub lately: Option<f64>,
     pub processors: Option<f64>,
+    /// Why its git cannot be used.
+    pub git: Option<String>,
 }
 
 fn said(program: &str, args: &[&str]) -> String {
@@ -58,6 +60,7 @@ fn mac(sysctl: &str, pressure: &str) -> Reading {
         load: each(&waiting, 1, processors),
         lately: each(&waiting, 0, processors),
         processors,
+        git: None,
     }
 }
 
@@ -75,6 +78,7 @@ fn linux(meminfo: &str, loadavg: &str, processors: f64) -> Reading {
         load: each(&numbers(loadavg), 1, Some(processors)),
         lately: each(&numbers(loadavg), 0, Some(processors)),
         processors: Some(processors),
+        git: None,
     }
 }
 
@@ -134,7 +138,8 @@ impl Reading {
                 format!("{l:.0} tasks wait for each processor"),
             )
         });
-        [memory, disk, load].into_iter().flatten().collect()
+        let git = self.git.clone().map(|why| strain("git", "Git does not work here", why));
+        [memory, disk, load, git].into_iter().flatten().collect()
     }
 }
 
@@ -173,12 +178,13 @@ mod tests {
             pressed: true,
             disk: Some(1_000_000_000),
             load: Some(9.),
+            git: Some("Git 2.30 is too old".into()),
             ..calm
         };
         let all = bad.strains();
         assert_eq!(
             all.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(),
-            ["memory", "disk", "load"]
+            ["memory", "disk", "load", "git"]
         );
         assert_eq!(all[1].about, "1.0 GB left where threads and worktrees are kept");
     }

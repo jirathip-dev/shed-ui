@@ -1,22 +1,32 @@
-use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 use shed_client::proto::{Color, ReadParams, RunParams, ScreenUpdate, SendParams};
 use shed_client::{Calls as _, Streamed};
 use shed_ui_core::{Cell, Event, Screen};
 
 use crate::bridge::{SHELL, THREAD};
-use crate::hub::{Hub, SOURCE};
+use crate::hub::{Hub, SOURCE, World};
 use crate::{Error, fail};
 
 /// The label that says which script a shell runs.
 pub const SCRIPT: &str = "script";
+const TICK: Duration = Duration::from_secs(1);
 
 fn colour(c: Color) -> String {
     match c {
         Color::Index(i) => i.to_string(),
         Color::Rgb([r, g, b]) => format!("#{r:02x}{g:02x}{b:02x}"),
+    }
+}
+
+fn usual(mac: bool, bash: bool) -> &'static str {
+    match (mac, bash) {
+        (true, _) => "/bin/zsh",
+        (false, true) => "/bin/bash",
+        (false, false) => "/bin/sh",
     }
 }
 
@@ -46,6 +56,56 @@ pub fn merge(screen: &mut Screen, update: ScreenUpdate) {
     }
 }
 
+/// What the service knows of an app that listens.
+#[derive(Default)]
+pub struct App {
+    streams: usize,
+    turn: u64,
+}
+
+/// An app that listens. When its last connection is gone, nothing is watched for it any more.
+pub struct Seat {
+    hub: Arc<Hub>,
+    app: String,
+}
+
+impl Drop for Seat {
+    fn drop(&mut self) {
+        let mut world = self.hub.world();
+        let left = world.apps.get_mut(&self.app).map_or(0, |app| {
+            app.streams = app.streams.saturating_sub(1);
+            app.streams
+        });
+        if left == 0 {
+            world.apps.remove(&self.app);
+            world.leave_shells(&self.app);
+        }
+    }
+}
+
+impl World {
+    fn leave_shells(&mut self, app: &str) {
+        for watchers in self.watchers.values_mut() {
+            watchers.remove(app);
+        }
+    }
+
+    fn has_shell(&self, name: &str) -> bool {
+        self.threads.values().any(|l| l.shells.iter().any(|s| s == name))
+    }
+
+    fn see_shell(&mut self, name: &str, by: &str) -> (Option<Screen>, bool) {
+        let followed = self.watchers.contains_key(name);
+        self.watchers.entry(name.to_owned()).or_default().insert(by.to_owned());
+        (self.screens.get(name).cloned(), followed)
+    }
+
+    fn forget_shell(&mut self, name: &str) {
+        self.watchers.remove(name);
+        self.screens.remove(name);
+    }
+}
+
 impl Hub {
     pub fn open_shell(&self, thread: &str, script: Option<&str>) -> Result<String, Error> {
         let world = self.world();
@@ -55,7 +115,10 @@ impl Hub {
         let env = self.values_for(project.as_deref())?;
         let env = self.with_account(env, &cwd);
         let name = format!("ui-sh-{}", crate::auth::new_id()?);
-        let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".into());
+        let shell = std::env::var("SHELL").unwrap_or_else(|_| {
+            let bash = Path::new("/bin/bash").exists();
+            usual(cfg!(target_os = "macos"), bash).into()
+        });
         let labels = [("source", SOURCE), (THREAD, thread), (SHELL, "1")];
         let labels = labels.into_iter().chain(script.map(|s| (SCRIPT, s)));
         self.shed().run(&RunParams {
@@ -71,6 +134,10 @@ impl Hub {
             ..RunParams::default()
         })?;
         self.world().live(thread)?.shells.push(name.clone());
+        self.emit(Event::TerminalOpened {
+            thread: thread.to_owned(),
+            terminal: name.clone(),
+        });
         Ok(name)
     }
 
@@ -94,53 +161,84 @@ impl Hub {
 
     /// Only a thread's own shells can be driven from a client.
     pub fn own_shell(&self, terminal: &str) -> Result<(), Error> {
-        let known = self
-            .world()
-            .threads
-            .values()
-            .any(|l| l.shells.iter().any(|s| s == terminal));
-        if known { Ok(()) } else { fail("That terminal is closed") }
+        if self.world().has_shell(terminal) {
+            Ok(())
+        } else {
+            fail("That terminal is closed")
+        }
     }
 
-    pub fn watch_shell(self: &Arc<Self>, terminal: &str, device: &str) -> Result<(), Error> {
+    pub fn watch_shell(self: &Arc<Self>, terminal: &str, by: &str) -> Result<(), Error> {
         self.own_shell(terminal)?;
         let mut world = self.world();
-        let watchers = world.watchers.entry(terminal.to_owned()).or_default();
-        let first = watchers.is_empty();
-        watchers.insert(device.to_owned());
-        if !first {
-            if let Some(screen) = world.screens.get(terminal).cloned() {
+        if by.contains(' ') && !world.apps.contains_key(by) {
+            return Ok(());
+        }
+        let seen = world.see_shell(terminal, by);
+        drop(world);
+        self.show_shell(terminal, seen);
+        Ok(())
+    }
+
+    /// Send an app the screens of these terminals and no others, unless it said something newer.
+    pub fn look_at_shells(self: &Arc<Self>, terminals: &[String], turn: u64, by: &str) {
+        let mut world = self.world();
+        let Some(app) = world.apps.get_mut(by).filter(|app| app.turn <= turn) else {
+            return;
+        };
+        app.turn = turn;
+        world.leave_shells(by);
+        let own: Vec<&String> = terminals.iter().filter(|t| world.has_shell(t)).collect();
+        let seen: Vec<_> = own.iter().map(|t| world.see_shell(t, by)).collect();
+        drop(world);
+        for (terminal, seen) in own.into_iter().zip(seen) {
+            self.show_shell(terminal, seen);
+        }
+    }
+
+    fn show_shell(self: &Arc<Self>, terminal: &str, (screen, followed): (Option<Screen>, bool)) {
+        if let Some(screen) = screen {
+            self.emit(Event::Screen {
+                terminal: terminal.to_owned(),
+                screen,
+            });
+        }
+        if !followed {
+            let (hub, name) = (Arc::clone(self), terminal.to_owned());
+            std::thread::spawn(move || hub.follow_shell(&name));
+        }
+    }
+
+    fn follow_shell(&self, name: &str) {
+        let shed = self.shed().timeout(None);
+        if let Ok(updates) = shed.watch(name, None) {
+            for update in updates.tick(TICK) {
+                let mut world = self.world();
+                if world.watchers.get(name).is_none_or(BTreeSet::is_empty) {
+                    world.forget_shell(name);
+                    return;
+                }
+                let Streamed::Item(update) = update else { continue };
+                let screen = world.screens.entry(name.to_owned()).or_default();
+                merge(screen, update);
+                let screen = screen.clone();
                 drop(world);
                 self.emit(Event::Screen {
-                    terminal: terminal.to_owned(),
+                    terminal: name.to_owned(),
                     screen,
                 });
             }
-            return Ok(());
         }
-        drop(world);
-        let (hub, name) = (Arc::clone(self), terminal.to_owned());
-        std::thread::spawn(move || {
-            let shed = hub.shed().timeout(None);
-            if let Ok(updates) = shed.watch(&name, None) {
-                for update in updates {
-                    let Streamed::Item(update) = update else { continue };
-                    let mut world = hub.world();
-                    let screen = world.screens.entry(name.clone()).or_default();
-                    merge(screen, update);
-                    let screen = screen.clone();
-                    drop(world);
-                    hub.emit(Event::Screen {
-                        terminal: name.clone(),
-                        screen,
-                    });
-                }
-            }
-            let mut world = hub.world();
-            world.watchers.remove(&name);
-            world.screens.remove(&name);
-        });
-        Ok(())
+        self.world().forget_shell(name);
+    }
+
+    /// Note that an app listens.
+    pub fn sits(self: &Arc<Self>, app: String) -> Seat {
+        self.world().apps.entry(app.clone()).or_default().streams += 1;
+        Seat {
+            hub: Arc::clone(self),
+            app,
+        }
     }
 
     pub fn type_text(&self, terminal: &str, text: String) -> Result<(), Error> {
@@ -181,6 +279,12 @@ impl Hub {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_shell_is_there_although_none_is_named() {
+        assert_eq!([true, false].map(|bash| usual(true, bash)), ["/bin/zsh"; 2]);
+        assert_eq!([true, false].map(|bash| usual(false, bash)), ["/bin/bash", "/bin/sh"]);
+    }
 
     #[test]
     fn updates_replace_only_the_lines_they_carry() {

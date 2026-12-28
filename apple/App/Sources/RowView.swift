@@ -226,7 +226,6 @@ struct PlanView: View {
         }
         .font(.footnote)
         .padding(12)
-        .background(Tone.card, in: .rect(cornerRadius: 12))
-        .overlay { RoundedRectangle(cornerRadius: 12).stroke(Tone.border) }
+        .modifier(Raised())
     }
 }

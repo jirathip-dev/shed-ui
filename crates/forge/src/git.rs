@@ -7,6 +7,25 @@ use crate::{Error, fail};
 
 const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 
+const OLDEST: (u32, u32) = (2, 31);
+
+fn too_old(said: &str) -> Option<String> {
+    let mut parts = said.split_whitespace().nth(2)?.split('.').map(str::parse::<u32>);
+    let found = (parts.next()?.ok()?, parts.next()?.ok()?);
+    let ((major, minor), (least, more)) = (found, OLDEST);
+    (found < OLDEST).then(|| format!("Git {major}.{minor} is too old. Install {least}.{more} or newer"))
+}
+
+/// Why the git of this computer cannot be used, if so.
+#[must_use]
+pub fn unfit() -> Option<String> {
+    match run(Path::new("/"), "git", &["--version"]) {
+        Ok((true, said, _)) => too_old(&said),
+        Ok((false, _, why)) => Some(why.trim().to_owned()),
+        Err(why) => Some(why.0),
+    }
+}
+
 pub(crate) fn path_var() -> String {
     let home = std::env::var("HOME").unwrap_or_default();
     let have = std::env::var("PATH").unwrap_or_default();
@@ -136,6 +155,11 @@ pub fn changed(dir: &Path) -> usize {
 
 /// How much only this folder has, also inside submodules, the checkouts in `known` left out.
 pub fn unkept(dir: &Path, known: &[PathBuf]) -> Result<usize, Error> {
+    Ok(unkept_names(dir, known)?.len())
+}
+
+/// The same by name: files, and what else no branch or remote has.
+pub fn unkept_names(dir: &Path, known: &[PathBuf]) -> Result<Vec<String>, Error> {
     let status = [
         "status",
         "--porcelain",
@@ -144,18 +168,24 @@ pub fn unkept(dir: &Path, known: &[PathBuf]) -> Result<usize, Error> {
         "--untracked-files=all",
         "--ignore-submodules=none",
     ];
-    let count = |at: &Path| -> Result<usize, Error> {
+    let names = |at: &Path| -> Result<Vec<String>, Error> {
         let out = git(at, &status)?;
         let elsewhere = |l: &str| l.ends_with('/') && l.get(3..).is_some_and(|p| known.contains(&at.join(p)));
-        Ok(out.split('\0').filter(|l| !l.is_empty() && !elsewhere(l)).count())
+        let own = out.split('\0').filter(|l| !l.is_empty() && !elsewhere(l));
+        Ok(own
+            .map(|l| at.join(l.get(3..).unwrap_or(l)).display().to_string())
+            .collect())
     };
+    let commits = |at: &Path, tip: &str| format!("{} at {}", at.display(), tip.trim());
     let adrift = ["rev-list", "-n1", "HEAD", "--not", "--branches", "--tags", "--remotes"];
-    let mut files = count(dir)? + usize::from(line(dir, &adrift).is_some());
+    let mut files = names(dir)?;
+    files.extend(line(dir, &adrift).map(|tip| commits(dir, &tip)));
     if dir.join(".gitmodules").exists() {
         for module in git(dir, &["submodule", "--quiet", "foreach", "--recursive", "pwd"])?.lines() {
             let module = Path::new(module);
             let only = git(module, &["rev-list", "-n1", "--all", "HEAD", "--not", "--remotes"])?;
-            files += count(module)? + usize::from(!only.trim().is_empty());
+            files.extend(names(module)?);
+            files.extend((!only.trim().is_empty()).then(|| commits(module, &only)));
         }
     }
     Ok(files)
@@ -504,6 +534,22 @@ pub(crate) mod tests {
             ["a.txt", "new file.txt"]
         );
         assert!(commit(at, "  ", &[]).is_err());
+    }
+
+    #[test]
+    fn only_a_git_that_is_too_old_is_turned_away() {
+        for good in [
+            "git version 2.31.0",
+            "git version 2.43.0",
+            "git version 3.0.1 (Apple Git-155)",
+            "git",
+        ] {
+            assert_eq!(too_old(good), None, "{good}");
+        }
+        for bad in ["git version 2.30.9", "git version 1.99.windows.1"] {
+            assert!(too_old(bad).unwrap().contains("Install 2.31"), "{bad}");
+        }
+        assert_eq!(unfit(), None);
     }
 
     #[test]

@@ -88,12 +88,10 @@ impl Alerts {
             let Some(was) = was.get(thread.id.as_str()) else {
                 continue;
             };
-            let wrote = thread.guest_wrote(was.guest);
-            let wrote_so = wrote.then_some("A guest wrote");
-            let Some(text) = wrote_so.or_else(|| thread.news(was.status)) else {
+            let Some(text) = thread.news(was.status) else {
                 continue;
             };
-            let asks = wrote || thread.status == Status::Approval;
+            let asks = thread.status == Status::Approval;
             if (asks && self.own.tell_asks) || (!asks && self.own.tell_done) {
                 cx.show_system_notification(SystemNotification {
                     tag: thread.id.clone().into(),

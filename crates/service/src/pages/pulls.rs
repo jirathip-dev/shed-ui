@@ -50,7 +50,7 @@ fn verdict(check: &Value) -> Tone {
     let done = [text(check, "/conclusion"), text(check, "/state")].concat();
     match done.as_str() {
         "SUCCESS" | "NEUTRAL" | "SKIPPED" => Tone::Good,
-        "" | "PENDING" | "EXPECTED" => Tone::Warn,
+        "" | "PENDING" | "EXPECTED" => Tone::Info,
         _ => Tone::Bad,
     }
 }
@@ -60,7 +60,7 @@ fn checks(pull: &Value) -> Checks {
     for check in many(pull, "/statusCheckRollup") {
         match verdict(check) {
             Tone::Good => out.good += 1,
-            Tone::Warn => out.waiting += 1,
+            Tone::Info => out.waiting += 1,
             _ => out.bad += 1,
         }
     }
@@ -87,7 +87,7 @@ fn dress(mut row: Row, pull: &Value) -> Row {
     let seen = checks(pull);
     match seen {
         Checks { bad: 1.., .. } => row.tag(format!("{} failing", seen.bad), Tone::Bad),
-        Checks { waiting: 1.., .. } => row.tag(format!("{} running", seen.waiting), Tone::Warn),
+        Checks { waiting: 1.., .. } => row.tag(format!("{} running", seen.waiting), Tone::Info),
         Checks { good: 1.., .. } => row.tag("Checks pass", Tone::Good),
         Checks { .. } => row,
     }
@@ -203,7 +203,7 @@ fn check_rows(pull: &Value) -> Vec<Block> {
         let tone = verdict(check);
         let word = match tone {
             Tone::Good => "Passed",
-            Tone::Warn => "Running",
+            Tone::Info => "Running",
             _ => "Failed",
         };
         let link = [text(check, "/detailsUrl"), text(check, "/targetUrl")].concat();
@@ -241,7 +241,7 @@ fn file_blocks(forge: &dyn Forge, review: &Review, at: (&str, u64)) -> Result<Ve
     let mut out = Vec::new();
     let remarks = forge.remarks(at.1).unwrap_or_else(|e| {
         let row = Row::new(Glyph::Alert, "What was said on lines could not be read").about(e.0);
-        out.push(row.tone(Tone::Warn).into());
+        out.push(row.tone(Tone::Bad).into());
         Vec::new()
     });
     out.extend(patch_blocks(forge.diff(at.1)?, review, &remarks, at));

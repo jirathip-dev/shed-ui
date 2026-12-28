@@ -6,19 +6,19 @@ use shed_ui_forge::{extent, git};
 
 use super::back::{held, straight};
 use super::checkout::{Checkout, beside, of_record};
-use super::find::{Kind, of_project, strangers};
+use super::find::{Kind, of_project};
+use super::only::Only;
 use crate::db::Record;
 use crate::hub::Hub;
 use crate::{Error, fail};
 
 const FEW: usize = 8;
 
-/// Who wants a worktree gone.
+/// Who wants a worktree gone: a rule, or a person who was told what is lost, by its digest.
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Wish {
+pub enum Wish<'a> {
     Rule,
-    Person,
-    Anyway,
+    Person(&'a str),
 }
 
 pub(super) fn mirror(from: &Path, to: &Path, repos: &[Checkout]) -> Result<(), Error> {
@@ -39,15 +39,16 @@ pub(super) fn mirror(from: &Path, to: &Path, repos: &[Checkout]) -> Result<(), E
     Ok(())
 }
 
-fn loose(at: &Path) -> usize {
+pub(super) fn loose(at: &Path, known: &[PathBuf]) -> Vec<String> {
     let entries = std::fs::read_dir(at).into_iter().flatten().flatten();
     entries
-        .map(|e| match e.file_type() {
-            Ok(t) if t.is_dir() => loose(&e.path()),
-            Ok(t) if t.is_symlink() => 0,
-            _ => 1,
+        .filter(|e| !known.contains(&e.path()))
+        .flat_map(|e| match e.file_type() {
+            Ok(t) if t.is_dir() => loose(&e.path(), known),
+            Ok(t) if t.is_symlink() => Vec::new(),
+            _ => vec![e.path().display().to_string()],
         })
-        .sum()
+        .collect()
 }
 
 fn base_in(repo: &Path, base: Option<&str>) -> Option<String> {
@@ -107,29 +108,7 @@ impl Hub {
         self.git(id)
     }
 
-    /// How many files a thread's worktree holds that no commit has.
-    pub fn unsaved(&self, id: &str) -> Result<usize, Error> {
-        let record = self.world().live(id)?.record.clone();
-        let there = self.trees_of(&record);
-        let plain = !there.iter().any(|c| c.kind == Kind::Own);
-        let known: Vec<PathBuf> = there.iter().map(|c| c.path.clone()).collect();
-        let own = if plain {
-            loose_beside(Path::new(&record.thread.cwd), &there)
-        } else {
-            0
-        };
-        let lost = |at: &PathBuf| git::unkept(at, &[]).unwrap_or(1);
-        let own = own
-            + strangers(Path::new(&record.thread.cwd), &known)
-                .iter()
-                .map(lost)
-                .sum::<usize>();
-        there
-            .iter()
-            .try_fold(own, |sum, c| Ok(sum + git::unkept(&c.path, &known)?))
-    }
-
-    fn trees_of(&self, record: &Record) -> Vec<Checkout> {
+    pub(super) fn trees_of(&self, record: &Record) -> Vec<Checkout> {
         let project = record.thread.project.as_deref();
         let project = project.and_then(|p| self.world().project(p).cloned().ok());
         let all = of_record(record, project.as_ref()).into_iter();
@@ -138,35 +117,47 @@ impl Hub {
 
     /// Refuse to let a worktree go that holds something only it has.
     pub fn may_go(&self, record: &Record) -> Result<(), Error> {
-        if !record.unmade && Path::new(&record.thread.cwd).exists() && self.unsaved(&record.thread.id)? > 0 {
-            return fail("The worktree still has files that are not committed, or commits that are on no branch");
+        if record.unmade || !Path::new(&record.thread.cwd).exists() {
+            return Ok(());
         }
-        Ok(())
+        self.only_in(record)?.refuse(&Only::default())
     }
 
-    /// Remove a thread's worktree. Nothing goes that no commit has, unless the person wants that anyway.
-    pub fn take_down(&self, record: &Record, wish: Wish) -> Result<(), Error> {
+    /// Remove a thread's worktree. Nothing goes that only it has, unless the person was told of just that.
+    pub fn take_down(&self, record: &Record, wish: Wish<'_>) -> Result<(), Error> {
         let (cwd, Some(repo)) = (Path::new(&record.thread.cwd), &record.repo) else {
             return Ok(());
         };
         if record.unmade || !cwd.exists() {
             return Ok(());
         }
-        if wish != Wish::Anyway {
-            self.may_go(record)?;
+        let mut told = self.only_in(record)?;
+        if !matches!(wish, Wish::Person(known) if known == told.digest()) {
+            told.refuse(&Only::default())?;
         }
         if wish == Wish::Rule && self.busy_in(&record.thread.cwd) {
             return fail("An agent works in that folder");
         }
+        let _moves = self.moving.begin(&record.thread.cwd);
         self.note_trees(record, wish)?;
-        self.leave_worktree(&record.thread)?;
-        if !cwd.exists() {
+        let left = self.leave_worktree(&record.thread);
+        if left.is_ok() && !cwd.exists() {
             return Ok(());
         }
-        self.note_trees(record, wish)?;
-        let done = self.clear_away(record, repo, wish);
-        if done.is_err() && wish != Wish::Anyway && cwd.exists() {
-            self.bring_back(&record.thread.id).ok();
+        let done = left.and_then(|()| self.note_trees(record, wish)).and_then(|()| {
+            let now = self.only_in(record)?;
+            now.refuse(&told)?;
+            told = now;
+            self.clear_away(record, repo, wish, &told)
+        });
+        if done.is_err() && cwd.exists() {
+            let id = &record.thread.id;
+            let back = if told.count() > 0 {
+                self.stays_whole(id)
+            } else {
+                self.bring_back(id)
+            };
+            back.ok();
         }
         done
     }
@@ -177,7 +168,7 @@ impl Hub {
         all.any(|t| t.cwd == cwd && t.status.busy())
     }
 
-    fn note_trees(&self, record: &Record, wish: Wish) -> Result<(), Error> {
+    fn note_trees(&self, record: &Record, wish: Wish<'_>) -> Result<(), Error> {
         let there = self.trees_of(record);
         let cwd = Path::new(&record.thread.cwd);
         let paths = there.iter().map(|c| c.path.as_path());
@@ -191,12 +182,10 @@ impl Hub {
         self.world().keep(&record.thread.id, |r| r.trees.extend(held))
     }
 
-    fn clear_away(&self, record: &Record, repo: &str, wish: Wish) -> Result<(), Error> {
-        let (cwd, force) = (Path::new(&record.thread.cwd), wish == Wish::Anyway);
+    fn clear_away(&self, record: &Record, repo: &str, wish: Wish<'_>, told: &Only) -> Result<(), Error> {
+        let (cwd, force) = (Path::new(&record.thread.cwd), told.count() > 0);
         let _still = crate::files::still();
-        if !force {
-            self.may_go(record)?;
-        }
+        self.as_before(record, told)?;
         let there = self.trees_of(record);
         let known: Vec<PathBuf> = there.iter().map(|c| c.path.clone()).collect();
         let gone = |source: &Path, at: &Path| -> Result<(), Error> {
@@ -213,7 +202,7 @@ impl Hub {
         }
         if there.is_empty() || there.iter().any(|c| c.kind == Kind::Own) {
             gone(Path::new(repo), cwd)?;
-        } else if !force && loose(cwd) > 0 {
+        } else if !force && !loose(cwd, &[]).is_empty() {
             return fail("The worktree still has files of its own");
         } else {
             std::fs::remove_dir_all(cwd)?;
@@ -221,15 +210,6 @@ impl Hub {
         std::fs::remove_dir(beside(cwd)).ok();
         Ok(())
     }
-}
-
-pub(super) fn loose_beside(cwd: &Path, there: &[Checkout]) -> usize {
-    let held: usize = there
-        .iter()
-        .filter(|c| !c.missing && c.path.starts_with(cwd))
-        .map(|c| loose(&c.path))
-        .sum();
-    loose(cwd).saturating_sub(held)
 }
 
 #[cfg(test)]
@@ -258,9 +238,10 @@ mod tests {
         assert_eq!(link("docs"), Some(from.join("docs")));
         assert_eq!(link("apps/readme"), Some(from.join("apps/readme")));
         assert!(to.join("apps").is_dir() && !to.join("apps/web").exists());
-        assert_eq!(loose(&to), 0);
+        assert_eq!(loose(&to, &[]), [""; 0]);
         std::fs::write(to.join("apps/new"), "x").unwrap();
-        assert_eq!(loose(&to), 1);
+        assert_eq!(loose(&to, &[]).len(), 1);
+        assert_eq!(loose(&to, &[to.join("apps")]), [""; 0]);
         std::fs::remove_dir_all(&to).unwrap();
         assert_eq!(std::fs::read_to_string(from.join("notes")).unwrap(), "n");
     }

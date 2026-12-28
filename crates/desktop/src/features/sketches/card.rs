@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use gpui::prelude::*;
 use gpui::{App, Div, FontWeight, SharedString, Stateful, div, px};
 use shed_ui_core::sketch::document;
-use shed_ui_kit::{Icon, Theme, icon, icon_button};
+use shed_ui_kit::{Icon, ROUND, Relief, Theme, icon, icon_button};
 
 use crate::base::part::Drawn;
 use crate::base::uploads::kept;
@@ -44,10 +44,8 @@ pub(super) fn card(id: u64, drawn: &Drawn, large: Option<Stateful<Div>>, body: O
         .flex()
         .flex_col()
         .my(px(6.))
-        .rounded(px(12.))
-        .border_1()
-        .border_color(t.border)
-        .bg(t.card)
+        .rounded(px(ROUND))
+        .raised(cx)
         .child(head)
         .children(body.map(|b| b.border_t_1().border_color(t.border)))
         .when(whole, |s| s.pb(px(10.)))

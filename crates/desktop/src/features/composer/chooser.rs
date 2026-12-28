@@ -153,8 +153,8 @@ impl Composer {
         let here = self.here.read(cx);
         let now = here.open.as_ref().map_or(here.choice.access, |o| o.thread.access);
         let known = [
-            ("Ask before commands and edits", Access::Ask),
-            ("Full access: never ask", Access::Full),
+            ("Ask first, before commands and edits", Access::Ask),
+            ("Full access, it never asks", Access::Full),
         ];
         let offer = |(name, access): (&str, Access)| Offer {
             name: name.into(),
@@ -165,18 +165,18 @@ impl Composer {
     }
 
     fn branch_offers(&self, cx: &App) -> Vec<Offer> {
-        let tree = self.here.read(cx).choice.worktree || !self.also.is_empty();
+        let tree = self.copies(cx);
         let offer = |name: String, worktree: bool, base: Option<String>| Offer {
             name,
             on: tree == worktree && (!tree || self.base == base),
             choice: Choice::Branch(worktree, base),
         };
         let own = [
-            offer("Current checkout".into(), false, None),
-            offer("New worktree".into(), true, None),
+            offer("The project's folder".into(), false, None),
+            offer("Its own copy".into(), true, None),
         ];
         let from = self.branches.iter();
-        let from = from.map(|b| offer(format!("New worktree from {b}"), true, Some(b.clone())));
+        let from = from.map(|b| offer(format!("Its own copy from {b}"), true, Some(b.clone())));
         own.into_iter().chain(from).collect()
     }
 

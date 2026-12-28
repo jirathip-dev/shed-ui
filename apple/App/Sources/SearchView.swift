@@ -1,0 +1,75 @@
+import ShedFFI
+import SwiftUI
+
+struct SearchView: View {
+    let open: (Spot) -> Void
+    @Environment(Model.self) private var model
+    @Environment(\.dismiss) private var dismiss
+    @State private var typing = true
+
+    private var found: [Thread] {
+        let all = model.sections
+        return model.query.isEmpty ? [] : all.open + all.working + all.snoozed + all.settled
+    }
+
+    private var hits: [Hit] { model.query.isEmpty ? [] : model.hits }
+
+    private var places: [Stop] {
+        stops(settings: false).filter { model.query.isEmpty || $0.name.localizedCaseInsensitiveContains(model.query) }
+    }
+
+    var body: some View {
+        @Bindable var model = model
+        NavigationStack {
+            List {
+                if !found.isEmpty {
+                    Section("Threads") {
+                        ForEach(found, id: \.id) { thread in
+                            row(.thread(thread.id)) { ThreadRow(thread: thread, project: model.project(of: thread)) }
+                        }
+                    }
+                }
+                if !hits.isEmpty {
+                    Section("In messages") {
+                        ForEach(hits, id: \.thread) { hit in
+                            Button {
+                                model.goal = hit.item
+                                open(.thread(hit.thread))
+                            } label: {
+                                HitRow(hit: hit)
+                            }
+                            .listRowBackground(Tone.card)
+                        }
+                    }
+                }
+                if !places.isEmpty {
+                    Section("Go to") {
+                        ForEach(places, id: \.place) { stop in
+                            row(.page(stop.place)) { Label(stop.name, systemImage: stop.glyph.symbol ?? "circle") }
+                        }
+                    }
+                }
+            }
+            .listStyle(.insetGrouped)
+            .modifier(Graphite())
+            .overlay {
+                if found.isEmpty, hits.isEmpty, places.isEmpty { ContentUnavailableView.search(text: model.query) }
+            }
+            .task(id: model.query) { await model.seek() }
+            .searchable(
+                text: $model.query, isPresented: $typing, placement: .navigationBarDrawer(displayMode: .always), prompt: "Threads and messages"
+            )
+            .navigationTitle("Search")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Close", role: .close) { dismiss() } } }
+        }
+        .onChange(of: typing) { if !typing { dismiss() } }
+        .onDisappear { model.query = "" }
+    }
+
+    private func row(_ spot: Spot, @ViewBuilder _ label: () -> some View) -> some View {
+        Button { open(spot) } label: { label().frame(maxWidth: .infinity, alignment: .leading).contentShape(.rect) }
+            .foregroundStyle(Tone.fg)
+            .listRowBackground(Tone.card)
+    }
+}

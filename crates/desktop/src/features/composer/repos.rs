@@ -1,6 +1,6 @@
 use gpui::prelude::*;
 use gpui::{AnyElement, Context, Div, div, px};
-use shed_ui_kit::{Icon, item, menu, menu_label};
+use shed_ui_kit::{Icon, Side, item, menu, menu_label};
 
 use super::Composer;
 
@@ -25,22 +25,16 @@ fn turned(mut repos: Vec<String>, name: &str) -> Vec<String> {
 
 impl Composer {
     pub(super) fn repo_picker(&self, cx: &Context<Self>) -> Option<AnyElement> {
-        let here = self.here.read(cx);
-        let tree = here.choice.worktree || !self.also.is_empty();
-        if here.open.is_some() || !tree || self.more.is_empty() {
+        if !self.copies(cx) || self.more.is_empty() {
             return None;
         }
         let (count, all) = (chosen(&self.more, self.repos.as_ref()).len(), self.more.len());
-        let label = if count == all {
-            "Every repository".to_owned()
-        } else {
-            format!("{count} of {all} repositories")
-        };
+        let label = format!("{count} of {all} repositories");
         Some(self.picker(
             "pick-repos",
-            Some(Icon::Folder),
+            Icon::Folder,
             label,
-            "repos",
+            ("repos", Side::AboveLeft),
             |cx| self.repo_menu(cx),
             cx,
         ))

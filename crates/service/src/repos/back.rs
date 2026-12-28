@@ -151,6 +151,7 @@ impl Hub {
         if !record.thread.worktree || record.repo.is_none() {
             return fail("It was not a worktree");
         }
+        let _moves = self.moving.begin(&record.thread.cwd);
         let (sure, begun) = (!record.trees.is_empty(), cwd.symlink_metadata().is_ok());
         if !straight(cwd, cwd) || !straight(&beside(cwd), cwd) || (begun && !sure) {
             return fail("There is something else in its place");
@@ -195,6 +196,19 @@ impl Hub {
             return fail("Its branch is in use elsewhere");
         }
         self.world().keep(id, |r| r.trees.clear())
+    }
+
+    pub(super) fn stays_whole(&self, id: &str) -> Result<(), Error> {
+        let record = self.world().live(id)?.record.clone();
+        let project = self
+            .settings_of(&record)
+            .filter(|p| record.repo.as_ref() == Some(&p.path));
+        let all = project.map_or_default(|p| copies(&p, Path::new(&record.thread.cwd)));
+        let whole = |p: &Part| p.there() && extent::filled(&p.at);
+        if parts(&record, &all, &record.trees)?.iter().all(whole) {
+            self.world().keep(id, |r| r.trees.clear())?;
+        }
+        Ok(())
     }
 
     fn say_modules(&self, id: &str, why: Option<String>) -> Result<(), Error> {

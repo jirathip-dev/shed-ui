@@ -114,7 +114,7 @@ impl<'a> Far<'a> {
         let mut ask = json!({
             "project": project.get("id"), "prompt": text(given, "prompt"),
             "access": if most == Level::Full { "full" } else { "ask" },
-            "worktree": flag(given, "worktree").unwrap_or(true),
+            "worktree": flag(given, "worktree").unwrap_or(true), "review": flag(given, "review"),
         });
         if let Some(ask) = ask.as_object_mut() {
             for key in ["title", "agent", "model"] {

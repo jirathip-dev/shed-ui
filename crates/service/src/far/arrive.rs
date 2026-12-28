@@ -12,12 +12,11 @@ use shed_ui_forge::parcel::{self, Berth};
 use super::after::{fresh, receipt};
 use super::repository;
 use super::send::{Arrived, Code, Load};
-use crate::calls::told;
 use crate::config::host;
-use crate::db::{Held, Record};
+use crate::db::{Carry, Held, Record};
 use crate::hub::{Hub, Live, Seat};
 use crate::outside::{Level, Outsider};
-use crate::{Error, fail, moment, now};
+use crate::{Error, crew, fail, moment, now};
 
 /// The most that a linked computer sends at once.
 pub const LARGEST: usize = 90 << 20;
@@ -180,6 +179,7 @@ impl Hub {
             id: crate::auth::new_id()?,
             title: load.title.chars().filter(|c| !c.is_control()).take(200).collect(),
             agent: load.agent.clone(),
+            agents: crew::from_afar(&load.agents, &load.items),
             effort: load.effort.clone().filter(|_| model.is_some()),
             model,
             access: if full { load.access } else { Access::Ask },
@@ -285,7 +285,7 @@ impl Hub {
             terminal: format!("ui-{}", thread.id),
             repo: repo.clone(),
             by: who.computer.clone(),
-            carry: told(&items),
+            carry: Some(Carry::Talk),
             landing: Some(who.name.clone()),
             unready: thread.worktree,
             unmade: thread.worktree,
@@ -373,7 +373,7 @@ impl Hub {
         let up = done.and_then(|()| {
             world.edit(id, &|e| self.emit(e), |r| {
                 (r.thread.status, r.thread.unread) = (Status::Idle, true);
-                r.due = !r.held.is_empty() && !r.halted;
+                r.due = r.first_free().is_some();
             })
         });
         drop(world);

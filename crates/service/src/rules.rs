@@ -72,9 +72,6 @@ fn due(thread: &Thread, rules: &Rules, now: u64) -> Option<Due> {
     if thread.status.busy() || thread.pinned || thread.watched || thread.archived || thread.snoozed.is_some() {
         return None;
     }
-    if thread.guest.is_some_and(|waiting| waiting > 0) {
-        return None;
-    }
     if thread.settled {
         return quiet(rules.archive_days).then_some(Due::Archive);
     }
@@ -106,9 +103,13 @@ impl Hub {
             }
         });
         std::thread::spawn(move || {
+            let git = git::unfit();
             loop {
                 nurse.mark_online(now()).ok();
-                nurse.feel(Reading::now(&nurse.config.data));
+                nurse.feel(Reading {
+                    git: git.clone(),
+                    ..Reading::now(&nurse.config.data)
+                });
                 std::thread::sleep(Duration::from_secs(30));
             }
         });
@@ -118,9 +119,10 @@ impl Hub {
                 awake.mind(&self);
                 self.tidy(now());
                 self.mind_limits(now());
+                self.mind_deeds(now());
+                self.show_home(now());
                 self.mind_open(now(), born.elapsed().as_secs());
                 self.run_due(now());
-                self.mind_shares(now());
                 self.drop_old_secrets();
                 self.mind_leaves(now());
                 std::thread::sleep(Duration::from_secs(5));
@@ -192,9 +194,6 @@ impl Hub {
 
     /// Put a thread away, or bring it back.
     pub fn archive(&self, id: &str, archived: bool) -> Result<shed_ui_core::Reply, Error> {
-        if archived {
-            self.end_share(id)?;
-        }
         let reply = self.edit(id, |r| {
             (r.thread.archived, r.thread.settled, r.thread.snoozed) = (archived, archived, None);
         })?;

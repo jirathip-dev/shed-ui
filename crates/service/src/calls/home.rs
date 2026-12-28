@@ -4,7 +4,7 @@ use std::sync::Arc;
 use shed_ui_core::call::StartThread;
 use shed_ui_core::{Body, Reply, Thread, fmt};
 
-use super::branch::told;
+use crate::db::Carry;
 use crate::hub::{Hub, Seat};
 use crate::{Error, fail};
 use shed_ui_forge::git;
@@ -91,12 +91,11 @@ impl Hub {
         let branch = git::branch(at);
         let mut world = self.world();
         let emit = |e| self.emit(e);
-        let carry = told(&world.fold(id)?.items);
         let old = world.live(id)?.record.thread.session.clone();
         world.hide(old)?;
         world.say(id, &emit, Body::Note { text })?;
         let thread = world.edit(id, &emit, |r| {
-            (r.repo, r.carry, r.tip) = (None, carry, None);
+            (r.repo, r.carry, r.tip) = (None, Some(Carry::Talk), None);
             (r.unready, r.unmade) = (false, false);
             r.pulls.clear();
             r.trees.clear();

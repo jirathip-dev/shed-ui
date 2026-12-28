@@ -103,6 +103,9 @@ pub fn shared(project: &Project) -> Vec<Block> {
     if !shared.ignore.is_empty() {
         blocks.push(fact("Left out", shared.ignore.join(", ")));
     }
+    if !shared.tests.is_empty() {
+        blocks.push(fact("Shown as testing", shared.tests.join(", ")));
+    }
     let commands = Shared::commands(shared);
     if !commands.is_empty() {
         blocks.extend(allowing(project, commands));

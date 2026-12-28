@@ -2,11 +2,15 @@ use serde::{Deserialize, Serialize};
 
 use crate::applet::Applet;
 use crate::board::Board;
+use crate::crew::Hand;
+use crate::deed::Doing;
 use crate::fleet::Fleet;
 use crate::graph::Graph;
+use crate::home::Home;
 use crate::job::Job;
 use crate::linked::Linked;
 use crate::mention;
+use crate::screen::Screen;
 use crate::shared::{Extent, Script, Shared};
 use crate::sketch::Sketch;
 use crate::strain::Strain;
@@ -108,6 +112,8 @@ pub struct Thread {
     pub pull_request: Option<String>,
     /// `open`, `merged` or `closed`, once it was looked up.
     pub pull_state: Option<String>,
+    /// The repository of the project it is in, by name; none: the project's own.
+    pub pull_repo: Option<String>,
     /// Its agent hears what happens to the pull request.
     pub watched: bool,
     /// What else its work has to do with.
@@ -126,17 +132,27 @@ pub struct Thread {
     pub rank: Option<u64>,
     /// What the person may say next, written by a small model.
     pub next: Option<String>,
+    /// Since when a message lies here that goes out only when the person sends it.
+    pub unsent: Option<u64>,
     /// Its agent stopped at a usage limit.
     pub limit: Option<Limit>,
-    /// How many messages of a guest wait, when it is shared with one.
-    #[serde(default)]
-    pub guest: Option<u32>,
     /// Where it went on; the one here is only for reading then.
     #[serde(default)]
     pub moved: Option<Moved>,
     /// The name of the live picture its agent has open.
     #[serde(default)]
     pub glass: Option<String>,
+    /// What its agent does while it works.
+    #[serde(default)]
+    pub doing: Option<Doing>,
+    /// When it came to stand as it does; none: not since the service knows of this.
+    pub stood: Option<u64>,
+    /// When its agent came to the end of its work, unless its last turn was stopped or failed.
+    pub finished: Option<u64>,
+    /// When its pull request was merged, as far as that was seen here.
+    pub merged: Option<u64>,
+    /// The agents it had, in order, the current one last; [`Thread::crew`] reads them.
+    pub agents: Vec<Hand>,
 }
 
 /// The other computer a thread moved to.
@@ -161,12 +177,6 @@ impl Thread {
     #[must_use]
     pub fn link(&self) -> String {
         mention::link(&self.title, &format!("{}{}", mention::THREAD_LINK, self.id))
-    }
-
-    /// Whether a guest wrote since so many messages waited.
-    #[must_use]
-    pub fn guest_wrote(&self, before: Option<u32>) -> bool {
-        self.guest.unwrap_or(0) > before.unwrap_or(0)
     }
 
     /// What is worth telling about a thread that stood at `was` before.
@@ -382,6 +392,9 @@ pub struct Snapshot {
     pub strains: Vec<Strain>,
     #[serde(default)]
     pub fleet: Fleet,
+    /// The first screen; none from an older service.
+    #[serde(default, deserialize_with = "crate::home::lenient")]
+    pub home: Option<Home>,
 }
 
 /// A checkout's git state.
@@ -445,29 +458,6 @@ pub struct Entry {
     pub folder: bool,
 }
 
-/// A styled piece of a terminal line. Colours are `#rrggbb` or a palette index such as `4`.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Cell {
-    pub text: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub fg: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub bg: Option<String>,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub bold: bool,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub inverse: bool,
-}
-
-/// A terminal's visible screen.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Screen {
-    pub rows: u16,
-    pub cols: u16,
-    pub cursor: (u16, u16),
-    pub lines: Vec<Vec<Cell>>,
-}
-
 /// What the service streams to every client.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "event", rename_all = "snake_case")]
@@ -515,6 +505,10 @@ pub enum Event {
         terminal: String,
         screen: Screen,
     },
+    TerminalOpened {
+        thread: String,
+        terminal: String,
+    },
     TerminalClosed {
         terminal: String,
     },
@@ -526,6 +520,9 @@ pub enum Event {
     },
     Strains {
         strains: Vec<Strain>,
+    },
+    Home {
+        home: Box<Home>,
     },
 }
 

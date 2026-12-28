@@ -78,7 +78,7 @@ impl Hub {
         trees.retain(|r| remove_worktree && r.thread.worktree);
         trees.iter().try_for_each(|r| self.may_go(r))?;
         let marks: Vec<Vec<Trace>> = ids.iter().map(|id| self.traces(id)).collect();
-        trees.iter().try_for_each(|r| self.take_down(r, Wish::Person))?;
+        trees.iter().try_for_each(|r| self.take_down(r, Wish::Person("")))?;
         for (id, marks) in ids.iter().zip(&marks).rev() {
             self.drop_thread(id, marks)?;
         }
@@ -89,17 +89,18 @@ impl Hub {
         self.each_mark(id, |m, _| m.trace()).unwrap_or_default()
     }
 
-    pub(super) fn snooze_till(&self, thread: &str, when: &str, once: Option<&String>) -> Result<Reply, Error> {
+    pub(super) fn snooze_till(&self, thread: &str, when: &str, once: Option<&str>) -> Result<Reply, Error> {
         let until = crate::moment::read(when, &jiff::Zoned::now())?;
         self.snooze(thread, Some(until), once)
     }
 
     fn answer(self: &Arc<Self>, thread: &str, approval: &str, choice: &str) -> Result<Reply, Error> {
-        if let Some(reply) = self.answer_letter(thread, approval, choice)? {
-            return Ok(reply);
-        }
         if let Some(reply) = self.answer_ask(thread, approval, choice)? {
             return Ok(reply);
+        }
+        let asked = self.world().live(thread)?.record.approval.clone();
+        if asked.is_none_or(|asked| asked.id != approval) {
+            return fail("That request is over, so your answer went to nobody");
         }
         let name = self.terminal(thread)?;
         self.shed().approve(&name, choice, Some(approval))?;
@@ -127,7 +128,7 @@ impl Hub {
             return fail("Send a message first, then change the mode");
         };
         self.shed().mode(&name, &mode)?;
-        self.world().live(thread)?.mode = Some(mode.clone());
+        self.world().live(thread)?.hear_mode(Some(&mode));
         self.edit(thread, |r| r.mode = Some(mode))
     }
 
@@ -172,7 +173,7 @@ impl Hub {
         self.edit(thread, |r| title.clone_into(&mut r.thread.title))
     }
 
-    pub(super) fn snooze(&self, thread: &str, until: Option<u64>, once: Option<&String>) -> Result<Reply, Error> {
+    pub(super) fn snooze(&self, thread: &str, until: Option<u64>, once: Option<&str>) -> Result<Reply, Error> {
         if self.world().thread(thread)?.status == Status::Approval {
             return fail("It waits for your answer, so it cannot be snoozed");
         }
@@ -191,7 +192,8 @@ impl Hub {
     }
 
     fn open_thread(&self, id: &str) -> Result<Reply, Error> {
-        let branch = self.still_on(id, git::branch(&self.checkout(id)?.path))?;
+        let at = self.checkout(id)?.path;
+        let branch = self.still_on(id, || git::branch(&at))?;
         let mut world = self.world();
         let thread = world.thread(id)?;
         if thread.unread || thread.branch != branch {
@@ -200,6 +202,9 @@ impl Hub {
             })?;
         }
         let mut detail = Box::new(world.detail(id)?);
+        if world.live(id)?.found.take().is_some() {
+            self.emit(Event::Resync);
+        }
         detail.at = *self.told();
         Ok(Reply::Detail { detail })
     }
@@ -208,7 +213,7 @@ impl Hub {
         let record = self.world().live(id)?.record.clone();
         let marks = self.traces(id);
         if remove_worktree && record.thread.worktree {
-            self.take_down(&record, Wish::Person)?;
+            self.take_down(&record, Wish::Person(""))?;
         }
         self.drop_thread(id, &marks)?;
         Ok(Reply::Done)
@@ -225,7 +230,6 @@ impl Hub {
         }
         std::fs::remove_file(self.transcript(id)).ok();
         self.forget_secrets(id);
-        self.end_share(id)?;
         self.unbind(id)?;
         let mut world = self.world();
         world.outlive(&record)?;

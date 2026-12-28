@@ -44,6 +44,8 @@ nonisolated struct Given: Identifiable {
         try FileManager.default.moveItem(at: draft, to: inbox.appending(path: id))
     }
 
+    func renew() { try? FileManager.default.moveItem(at: folder, to: folder.deletingLastPathComponent().appending(path: UUID().uuidString)) }
+
     func forget() { try? FileManager.default.removeItem(at: folder) }
 
     static func forgetAll() {

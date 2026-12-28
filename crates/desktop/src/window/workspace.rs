@@ -4,14 +4,15 @@ use std::time::Duration;
 
 use gpui::prelude::*;
 use gpui::{Context, Entity, FocusHandle, Focusable, Subscription, Window};
-use shed_ui_client::{Link, Session};
+use shed_ui_client::Session;
 use shed_ui_core::{GitCall, Reply, Status, ThreadCall};
-use shed_ui_kit::Theme;
+use shed_ui_kit::{Theme, ends_with};
 
-use super::apart::{show_in, tell_in};
+use super::apart::{into, show_in, tell_in};
 use crate::base::apart::main_window;
 use crate::base::here::{Dialog, Here, News, Open, Synced, View, Wish, fresh};
 use crate::base::part::Asks;
+use crate::base::prefs::{Edge, Prefs};
 use crate::base::service;
 use crate::base::stops::inside;
 use crate::base::text::lead;
@@ -31,6 +32,7 @@ pub struct Workspace {
     pub dialog: Option<Dialog>,
     pub notices: Vec<Notice>,
     pub focus: FocusHandle,
+    pub dragged: Option<Edge>,
     _held: Vec<Subscription>,
 }
 
@@ -52,6 +54,7 @@ impl Workspace {
         vec![
             arranged,
             saved,
+            ends_with(here, Here::end, cx),
             cx.subscribe_in(here, window, |this, _, wish, window, cx| this.grant(wish, window, cx)),
             cx.on_focus_lost(window, Self::focus_again),
             cx.observe_window_appearance(window, |this, window, cx| {
@@ -69,7 +72,7 @@ impl Workspace {
     }
 
     pub fn new(alone: Option<String>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let here = cx.new(|_| Here::new(alone, FEATURES));
+        let here = cx.new(|cx| Here::new(alone, FEATURES, Prefs::current(cx)));
         lead(&here, window, cx);
         let prefs = &here.read(cx).prefs;
         Theme::apply(prefs.appearance(), window.appearance(), prefs.changes.blue, cx);
@@ -82,17 +85,18 @@ impl Workspace {
             dialog: None,
             notices: Vec::new(),
             focus: cx.focus_handle(),
+            dragged: None,
             _held: held,
         };
+        window.on_window_should_close(cx, Self::closing(cx));
         this.connect(window, cx);
         if this.thread_id(cx).is_some() {
             this.spread(&News::Entered, window, cx);
-            window.on_window_should_close(cx, Self::closing(cx));
         } else {
             #[cfg(feature = "shots")]
             super::shots::run(window, cx);
         }
-        this.spread(&News::Prompt, window, cx);
+        this.focus_again(window, cx);
         this
     }
 
@@ -141,9 +145,12 @@ impl Workspace {
         let Some(synced) = self.here.update(cx, |here, _| take(here)) else {
             return;
         };
-        if self.here.read(cx).alone.is_some() && self.thread_id(cx).is_none() {
-            window.remove_window();
-            return;
+        if let Some(view) = self.here.read(cx).gone() {
+            if self.here.read(cx).alone.is_some() {
+                self.close(window, cx);
+                return;
+            }
+            self.enter(view, window, cx);
         }
         self.spread(&News::Synced(Rc::new(synced)), window, cx);
         let here = self.here.read(cx);
@@ -174,6 +181,15 @@ impl Workspace {
                 }
                 None => self.enter(view.clone(), window, cx),
             },
+            Wish::Into(view, news) => {
+                if let Some(other) = self.elsewhere(view, cx) {
+                    let (view, news) = (view.clone(), news.clone());
+                    cx.defer(move |cx| into(other, view, news, cx));
+                } else {
+                    self.enter(view.clone(), window, cx);
+                    self.spread(news, window, cx);
+                }
+            }
             Wish::Apart(thread) => self.part(thread, window, cx),
             Wish::Notice(text, bad) => self.say(text.clone(), *bad, false, cx),
             Wish::Offer(text) => self.say(text.clone(), false, true, cx),
@@ -212,10 +228,10 @@ impl Workspace {
     }
 
     fn focus_again(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.on_page(cx) {
-            window.focus(&self.focus, cx);
-        } else {
+        if self.writes(cx) {
             self.spread(&News::Prompt, window, cx);
+        } else {
+            window.focus(&self.focus, cx);
         }
     }
 
@@ -244,7 +260,7 @@ impl Workspace {
         }
     }
 
-    fn say(&mut self, text: String, bad: bool, undo: bool, cx: &mut Context<Self>) {
+    pub(super) fn say(&mut self, text: String, bad: bool, undo: bool, cx: &mut Context<Self>) {
         let id = fresh();
         self.notices.retain(|n| n.text != text);
         self.notices.push(Notice { id, text, bad, undo });
@@ -267,7 +283,7 @@ impl Workspace {
         self.dialog = None;
         cx.notify();
         let here = self.here.read(cx);
-        if view == here.view && here.open.is_some() {
+        if view == *here.view() && here.open.is_some() {
             self.spread(&News::Prompt, window, cx);
             return;
         }
@@ -278,12 +294,14 @@ impl Workspace {
         self.fetch(window, cx);
     }
 
-    fn fetch(&self, window: &Window, cx: &Context<Self>) {
+    fn fetch(&self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(thread) = self.thread_id(cx) {
             self.ask(ThreadCall::Open { thread }, window, cx, |this, _, window, cx| {
                 this.read_git(window, cx);
                 this.shown(window, cx);
             });
+        } else if self.writes(cx) {
+            self.shown(window, cx);
         }
     }
 
@@ -342,7 +360,8 @@ impl Workspace {
             return;
         }
         let tab = (here.tab != Some(id)).then_some(id);
-        self.here.update(cx, |here, _| here.tab = tab);
+        self.here
+            .update(cx, |here, _| (here.tab, here.last_tab) = (tab, Some(id)));
         if let Some(tab) = tab {
             self.shown(window, cx);
             self.spread(&News::Opened(tab), window, cx);
@@ -361,20 +380,17 @@ fn take(here: &mut Here) -> Option<Synced> {
     let store = session.store();
     let changed = here.snap != store.snapshot;
     let before = changed.then(|| std::mem::replace(&mut here.snap, store.snapshot.clone()));
-    if let View::Thread(id) = &here.view {
-        if here.link == Link::Online && store.thread(id).is_none() {
-            here.view = View::Draft(here.open.take().and_then(|o| o.thread.project));
-        } else if let Some(d) = store.details.get(id) {
-            here.open = Some(Open {
-                thread: d.thread.clone(),
-                approval: d.approval.clone(),
-                modes: d.modes.clone(),
-                mode: d.mode.clone(),
-                commands: d.commands.clone(),
-                terminals: d.terminals.clone(),
-                queued: d.queued.clone(),
-            });
-        }
+    let id = here.thread_id().filter(|id| store.thread(id).is_some());
+    if let Some(d) = id.and_then(|id| store.details.get(id)) {
+        here.open = Some(Open {
+            thread: d.thread.clone(),
+            approval: d.approval.clone(),
+            modes: d.modes.clone(),
+            mode: d.mode.clone(),
+            commands: d.commands.clone(),
+            terminals: d.terminals.clone(),
+            queued: d.queued.clone(),
+        });
     }
     Some(Synced { before, relinked })
 }

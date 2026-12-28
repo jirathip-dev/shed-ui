@@ -49,7 +49,7 @@ fn step(agent: &AgentInfo, lacks: Lacks) -> Row {
         Lacks::Program => row
             .about("Not installed")
             .act(Action::new("Install", "welcome.install").arg("id", &agent.id)),
-        Lacks::Rest => row.about("Installing…").tone(Tone::Warn),
+        Lacks::Rest => row.about("Installing…").tone(Tone::Info),
         Lacks::Account => {
             let provider = agent.provider.as_ref().map_or("", |p| p.agent.as_str());
             row.about("Installed. Sign in to use it").tone(Tone::Warn).act(

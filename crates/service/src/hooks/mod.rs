@@ -191,7 +191,7 @@ impl Hub {
     /// Deal with what another program sent to the address that ends with `key`.
     pub fn called(self: &Arc<Self>, key: &str, call: &Call) -> Result<End, No> {
         let Some((task, hook)) = self.hooked(key) else {
-            return self.flow_called(key, call);
+            return Err(No::Unknown);
         };
         if !hook.signed(call) {
             return Err(No::Unsigned);

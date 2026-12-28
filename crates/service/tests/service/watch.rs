@@ -1,8 +1,10 @@
 use shed_ui_core::{GitCall, Linked, Status, Thread, ThreadCall, Tie};
 
+use crate::answers::{Answer::Refused, given};
 use crate::own::Agent;
 use crate::rig::{Rig, rig, rows, until};
 use crate::sites::{PULL, on_github};
+use crate::stops::asks;
 
 fn stands(rig: &Rig, from: &str, to: &str) {
     let pull = PULL.replace(from, to);
@@ -45,6 +47,28 @@ fn an_agent_that_watches_its_pull_request_hears_what_happens() {
     let after = thread(&rig, &id);
     assert_eq!((after.watched, after.pull_state.as_deref()), (false, Some("merged")));
     assert!(rig.session.call(GitCall::Watch { thread: id, on: true }).is_err());
+}
+
+#[test]
+fn news_of_a_pull_request_waits_until_a_stop_is_settled() {
+    let rig = rig();
+    let project = on_github(&rig);
+    let id = rig.start(&project, false).id;
+    let link = serde_json::json!({"watch": true, "link": "https://github.com/o/r/pull/7"});
+    assert!(Agent::of(&rig, 0).call("watch_pull_request", &link).0);
+    until("the prompt", || (rig.prompts().len() == 1).then_some(()));
+    rig.finish(&id, "Fix the login page", "Done");
+    stands(&rig, "FAILURE", "");
+    rig.hub.mind_pulls();
+    stands(&rig, "", "");
+    asks(&rig, &id, false, Refused, || {
+        rig.hub.mind_pulls();
+        assert_eq!(thread(&rig, &id).status, Status::Idle);
+    });
+    rig.hub.mind_pulls();
+    until("the news", || {
+        (given(&rig, "The check test failed.") == 1).then_some(())
+    });
 }
 
 #[test]
@@ -114,7 +138,12 @@ fn a_thread_is_linked_to_more_than_its_own_pull_request() {
     let agent = Agent::of(&rig, 0);
     let tool = |given: serde_json::Value| agent.call("link_item", &given).0;
     let plan = "https://example.com/plan?x=1";
+    let other = "https://example.com/plan?x=2";
+    link(other).unwrap();
+    assert!(link("https://github.com/o/r/issues/3#note").is_err());
     assert!(tool(serde_json::json!({"item": plan, "remove": true})));
+    assert_eq!(now().last().map(|l| l.link.clone()).as_deref(), Some(other));
+    assert!(tool(serde_json::json!({"item": other, "remove": true})));
     assert!(!tool(serde_json::json!({"item": plan, "remove": true})));
     assert_eq!(now().len(), 2);
     let act = [("thread", id.as_str()), ("link", plan)];

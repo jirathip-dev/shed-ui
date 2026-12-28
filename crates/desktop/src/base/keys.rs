@@ -4,6 +4,7 @@ use std::rc::Rc;
 use gpui::{App, KeyBinding, KeyBindingContextPredicate, Keystroke, OperatingSystem, actions};
 
 use crate::base::feature::{Feature, Key, keys};
+use crate::base::here::Here;
 
 actions!(shed_ui, [Quit, CloseWindow, Dismiss, Save]);
 
@@ -14,6 +15,11 @@ pub fn current<'a>(key: &'a Key, own: &'a BTreeMap<String, String>) -> &'a str {
     let valid = |k: &&String| Keystroke::parse_with_os(k, OperatingSystem::Mac).is_ok();
     let given = own.get(key.id).filter(valid);
     given.map_or(key.usual, String::as_str)
+}
+
+pub(crate) fn keyed(here: &Here, id: &str) -> String {
+    let key = keys(here.features).into_iter().find(|k| k.id == id);
+    key.map_or_default(|k| shown(current(k, &here.prefs.keys)))
 }
 
 pub(crate) fn taken<'a>(all: &[&'a Key], keys: &str, own: &BTreeMap<String, String>, except: &str) -> Option<&'a Key> {

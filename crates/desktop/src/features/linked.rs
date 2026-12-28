@@ -13,7 +13,7 @@ actions!(linked, [LinkItem]);
 
 const WORDS: Words = Words {
     title: "Link to this thread",
-    hint: "#12, ENG-4 or a web address",
+    hint: "#12 or a web address",
     ok: "Link",
 };
 

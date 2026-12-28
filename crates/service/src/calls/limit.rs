@@ -4,7 +4,7 @@ use shed_client::Calls as _;
 use shed_client::proto::Account;
 use shed_ui_core::{Limit, LimitCall, Reply, Status, Thread};
 
-use crate::db::Record;
+use crate::db::{Held, Record};
 use crate::hub::Hub;
 use crate::rules::Limits;
 use crate::{Error, fail, now};
@@ -33,6 +33,11 @@ fn planned(record: &mut Record, wishes: &Limits, resets: Option<u64>, now: u64) 
     }
 }
 
+fn free(record: &Record) -> bool {
+    let thread = &record.thread;
+    thread.status == Status::Idle && !thread.archived && !thread.settled && !record.parked
+}
+
 impl Hub {
     pub(super) fn limit_call(self: &Arc<Self>, call: LimitCall) -> Result<Reply, Error> {
         match call {
@@ -44,6 +49,9 @@ impl Hub {
                 }
                 self.edit(&thread, |r| {
                     r.resumed = 0;
+                    if resume {
+                        r.go_on();
+                    }
                     if let Some(limit) = &mut r.thread.limit {
                         limit.resume = resets.filter(|_| resume);
                     }
@@ -57,6 +65,20 @@ impl Hub {
             return fail("This thread is not waiting for a usage limit");
         }
         self.send(id, GO_ON, Vec::new())
+    }
+
+    fn go_on_itself(self: &Arc<Self>, id: &str, now: u64) -> Result<(), Error> {
+        let mut tried = 0;
+        self.accept_itself(id, Held::new(GO_ON.to_owned(), Vec::new()), |world| {
+            let live = world.live(id)?;
+            let resume = live.record.thread.limit.as_ref().and_then(|l| l.resume);
+            tried = live.record.resumed;
+            if live.held_back() || !free(&live.record) || resume.is_none_or(|at| at > now) {
+                return fail("It does not go on by itself now");
+            }
+            Ok(())
+        })?;
+        self.edit(id, |r| r.resumed = tried + 1).map(drop)
     }
 
     fn resets(&self, thread: &Thread) -> Result<Option<u64>, Error> {
@@ -108,6 +130,9 @@ impl Hub {
     pub fn mind_limits(self: &Arc<Self>, now: u64) {
         let (mut due, mut unknown) = (Vec::new(), Vec::new());
         for (id, live) in &self.world().threads {
+            if live.held_back() {
+                continue;
+            }
             let thread = &live.record.thread;
             let known = live.record.resets.is_some();
             let open = live.record.end.is_some_and(|e| e.limited);
@@ -116,11 +141,11 @@ impl Hub {
                 continue;
             }
             let Some(limit) = &thread.limit else { continue };
-            if thread.status != Status::Idle || thread.archived || thread.settled {
+            if !free(&live.record) {
                 continue;
             }
             match limit {
-                Limit { resume: Some(at), .. } if *at <= now => due.push((id.clone(), live.record.resumed)),
+                Limit { resume: Some(at), .. } if *at <= now => due.push(id.clone()),
                 Limit {
                     since, resets: None, ..
                 } if now.saturating_sub(*since) < LEARNING => unknown.push(id.clone()),
@@ -130,10 +155,8 @@ impl Hub {
         for id in unknown {
             self.learn_limit(&id);
         }
-        for (id, tried) in due {
-            if self.go_on(&id).is_ok() {
-                self.edit(&id, |r| r.resumed = tried + 1).ok();
-            }
+        for id in due {
+            self.go_on_itself(&id, now).ok();
         }
     }
 }

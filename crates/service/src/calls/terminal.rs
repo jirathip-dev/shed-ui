@@ -7,7 +7,7 @@ use crate::Error;
 use crate::hub::Hub;
 
 impl Hub {
-    pub(super) fn terminal_call(self: &Arc<Self>, call: TerminalCall, device: &str) -> Result<Reply, Error> {
+    pub(super) fn terminal_call(self: &Arc<Self>, call: TerminalCall, by: &str) -> Result<Reply, Error> {
         match call {
             TerminalCall::Open { thread } => Ok(Reply::Terminal {
                 terminal: self.open_shell(&thread, None)?,
@@ -15,7 +15,11 @@ impl Hub {
             TerminalCall::Run { thread, name } => Ok(Reply::Terminal {
                 terminal: self.run_script(&thread, &name)?,
             }),
-            TerminalCall::Watch { terminal } => self.watch_shell(&terminal, device).map(|()| Reply::Done),
+            TerminalCall::Watch { terminal } => self.watch_shell(&terminal, by).map(|()| Reply::Done),
+            TerminalCall::Look { terminals, turn } => {
+                self.look_at_shells(&terminals, turn, by);
+                Ok(Reply::Done)
+            }
             TerminalCall::Write { terminal, text } => self.type_text(&terminal, text).map(|()| Reply::Done),
             TerminalCall::Press { terminal, keys } => {
                 self.own_shell(&terminal)?;

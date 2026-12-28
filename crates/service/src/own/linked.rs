@@ -10,8 +10,7 @@ pub const TOOLS: &[Tool] = &[Tool {
         while a linked pull request is open. Link the issues you work on and every further pull request you open.",
     takes: || {
         json!({
-            "item": {"type": "string", "description": "Its address, or in this thread's project its number such as \
-                #12 or its key such as ENG-12"},
+            "item": {"type": "string", "description": "Its address, or in this thread's project its number such as #12"},
             "remove": {"type": "boolean", "description": "Take the link away. Give the address then"},
         })
     },

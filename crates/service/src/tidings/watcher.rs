@@ -5,20 +5,12 @@ use serde_json::{Value, json};
 use shed_ui_core::{Body, Event, Status, Thread};
 use tokio::sync::broadcast::error::RecvError;
 
-use crate::flows::{Brief, Flow};
 use crate::hub::Hub;
-use crate::workflow::{Run, State};
 
 #[derive(Clone, Default, PartialEq, Eq)]
 struct Stand {
     busy: bool,
     asks: Option<String>,
-}
-
-struct Turn {
-    asks: (usize, usize),
-    live: (bool, bool),
-    outcome: Value,
 }
 
 type Stands = BTreeMap<String, Stand>;
@@ -43,46 +35,6 @@ impl Hub {
         let known = self.world().thread(thread).map(about);
         if let Ok(data) = known {
             self.gate.log.tell(kind, with(data, more));
-        }
-    }
-
-    /// Tell apps outside how a workflow of written steps goes on.
-    pub fn tell_run(&self, was: Option<State>, run: &Run) {
-        let asks = |s| usize::from(s == State::Asking);
-        let question = run.group().first().map(|s| s.text.as_str());
-        let turn = Turn {
-            asks: (was.map_or(0, asks), asks(run.state)),
-            live: (was.is_none_or(State::live), run.live()),
-            outcome: json!(run.state),
-        };
-        let data = json!({
-            "run": run.id, "workflow": run.workflow.name, "project": run.workflow.project, "error": run.error,
-        });
-        self.tell_turn(was.is_none(), &turn, question, data);
-    }
-
-    /// The same for the run of a workflow file.
-    pub fn tell_flow(&self, was: Option<&Brief>, flow: &Flow) {
-        let turn = Turn {
-            asks: (was.map_or(0, |w| w.asks), flow.asks().count()),
-            live: (was.is_none_or(|w| w.state.live()), flow.state.live()),
-            outcome: json!(flow.state),
-        };
-        let question = flow.asks().last().map(|m| m.wish("title"));
-        let data = json!({"run": flow.id, "workflow": flow.name, "project": null, "error": flow.why});
-        self.tell_turn(was.is_none(), &turn, question, data);
-    }
-
-    fn tell_turn(&self, new: bool, turn: &Turn, question: Option<&str>, data: Value) {
-        if new {
-            self.gate.log.tell("workflow.run_started", data.clone());
-        }
-        if turn.asks.1 > turn.asks.0 {
-            let more = [("question", json!(question))];
-            self.gate.log.tell("workflow.needs_input", with(data, &more));
-        } else if turn.live.0 && !turn.live.1 {
-            let more = [("outcome", turn.outcome.clone())];
-            self.gate.log.tell("workflow.run_ended", with(data, &more));
         }
     }
 

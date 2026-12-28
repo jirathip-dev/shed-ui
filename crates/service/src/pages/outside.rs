@@ -104,7 +104,7 @@ impl Hub {
         blocks.push(section("Apps", ""));
         let row = |o: &Outsider| {
             let left = fmt::duration(o.until().saturating_sub(now()));
-            let tone = if o.level == Level::Full { Tone::Warn } else { Tone::Good };
+            let tone = if o.level == Level::Full { Tone::Info } else { Tone::Good };
             let glyph = if o.computer.is_some() {
                 Glyph::Machine
             } else {

@@ -125,7 +125,7 @@ struct VoiceSection: View {
 
     var body: some View {
         Section {
-            Toggle("Dictation", isOn: $dictation)
+            Toggle("Dictation", isOn: $dictation).tint(Tone.ok)
             if dictation {
                 Picker("Written down by", selection: $writes) {
                     ForEach(Writes.allCases, id: \.self) { Text($0.name).tag($0) }

@@ -1,17 +1,19 @@
 use gpui::prelude::*;
-use gpui::{ClickEvent, ClipboardItem, Context, Div, Stateful, div, px};
-use shed_ui_core::{Command, ProjectCall, ShelfCall, Thread, ThreadCall};
-use shed_ui_kit::{Icon, item, menu, rule};
+use gpui::{ClickEvent, ClipboardItem, Context, Div, SharedString, Stateful, div, px};
+use shed_ui_core::{Command, ProjectCall, Pull, Reply, ShelfCall, Thread, ThreadCall};
+use shed_ui_kit::{Icon, Theme, icon, item, menu, menu_label, rule};
 
 use super::Sidebar;
 use super::dialogs::{Delete, Group};
 use super::nap::Nap;
 use super::relocate::Relocate;
+use super::row::pulls_menu;
 use crate::base::apart::own_window;
 use crate::base::here::{View, Wish};
+use crate::base::look::pull_color;
 use crate::base::naming::{Naming, Words};
 use crate::base::part::Asks;
-use crate::base::text::now;
+use crate::base::text::{now, safe};
 
 const SNOOZES: [(&str, &str, u64); 3] = [
     ("snooze-hour", "Snooze for an hour", 1),
@@ -175,8 +177,85 @@ impl Sidebar {
         ))
     }
 
+    fn handy_items(thread: &Thread, cx: &Context<Self>) -> [Stateful<Div>; 2] {
+        let (id, link) = (thread.id.clone(), thread.link());
+        let fork = cx.listener(move |this: &mut Self, _: &ClickEvent, window, cx| {
+            cx.stop_propagation();
+            this.no_menu(cx);
+            let (thread, item) = (id.clone(), None);
+            this.ask(ThreadCall::Fork { thread, item }, window, cx, |this, reply, _, cx| {
+                if let Reply::Thread { thread } = reply {
+                    this.show(View::Thread(thread.id), cx);
+                }
+            });
+        });
+        let copy = cx.listener(move |this: &mut Self, _: &ClickEvent, _, cx| {
+            cx.stop_propagation();
+            this.no_menu(cx);
+            cx.write_to_clipboard(ClipboardItem::new_string(link.clone()));
+        });
+        [
+            item("fork", Some(Icon::Branch), "Fork", false, cx).on_click(fork),
+            item("link", Some(Icon::Copy), "Copy link", false, cx).on_click(copy),
+        ]
+    }
+
+    fn pull_row(key: &'static str, name: String, pull: &Pull, cx: &Context<Self>) -> Stateful<Div> {
+        let t = Theme::of(cx);
+        let state = pull.state.clone().unwrap_or_default();
+        let color = pull_color(&state, &t);
+        let (place, link) = (pull.place.clone(), pull.link.clone());
+        item(
+            SharedString::from(format!("{key}-{link}")),
+            Some(Icon::Pull),
+            name,
+            false,
+            cx,
+        )
+        .child(div().flex_none().text_size(px(12.)).text_color(color).child(state))
+        .on_click(cx.listener(move |this, _, _, cx| {
+            cx.stop_propagation();
+            this.no_menu(cx);
+            match &place {
+                Some(place) => this.go(place.clone(), cx),
+                None if safe(&link) => cx.open_url(&link),
+                None => {}
+            }
+        }))
+    }
+
+    pub(super) fn pull_list(thread: &Thread, cx: &Context<Self>) -> Div {
+        let pulls = thread.pulls();
+        let row = |pull: &Pull| Self::pull_row("pull", format!("{} {}", pull.name, pull.title), pull, cx);
+        let rows = pulls.iter().map(row);
+        let list = div()
+            .id("pull-list")
+            .flex()
+            .flex_col()
+            .max_h(px(360.))
+            .overflow_y_scroll()
+            .children(rows);
+        menu(330., cx).child(menu_label("Pull requests", cx)).child(list)
+    }
+
+    fn pull_items(thread: &Thread, cx: &Context<Self>) -> Option<Stateful<Div>> {
+        let pulls = thread.pulls();
+        if let [one] = pulls.as_slice() {
+            return Some(Self::pull_row("open", format!("Open {}", one.name), one, cx));
+        }
+        let (count, to) = (pulls.len(), pulls_menu(thread));
+        let all = item("pulls", Some(Icon::Pull), format!("{count} pull requests"), false, cx);
+        (count > 0).then(|| {
+            all.child(icon(Icon::Right, 11., Theme::of(cx).faint))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.toggle_menu(to.clone(), cx);
+                }))
+        })
+    }
+
     fn own_items(thread: &Thread, cx: &Context<Self>) -> Vec<Stateful<Div>> {
-        let (named, link) = (thread.clone(), thread.link());
+        let named = thread.clone();
         let rename = cx.listener(move |this: &mut Self, _: &ClickEvent, window, cx| {
             cx.stop_propagation();
             this.no_menu(cx);
@@ -193,11 +272,6 @@ impl Sidebar {
                 window,
                 cx,
             );
-        });
-        let copy = cx.listener(move |this: &mut Self, _: &ClickEvent, _, cx| {
-            cx.stop_propagation();
-            this.no_menu(cx);
-            cx.write_to_clipboard(ClipboardItem::new_string(link.clone()));
         });
         let id = thread.id.clone();
         let apart = if own_window(&id, cx).is_some() {
@@ -221,12 +295,6 @@ impl Sidebar {
         vec![
             apart,
             page(
-                "share",
-                Icon::Person,
-                "Share with a guest…",
-                format!("guest/{}", thread.id),
-            ),
-            page(
                 "elsewhere",
                 Icon::Machine,
                 "Continue on another computer…",
@@ -234,7 +302,6 @@ impl Sidebar {
             ),
             item("rename", Some(Icon::Edit), "Rename…", false, cx).on_click(rename),
             Self::retitle(thread, cx),
-            item("link", Some(Icon::Copy), "Copy link", false, cx).on_click(copy),
         ]
     }
 
@@ -268,6 +335,10 @@ impl Sidebar {
                 settle,
                 cx,
             ))
+            .when(one, |s| {
+                s.children(Self::handy_items(thread, cx))
+                    .children(Self::pull_items(thread, cx))
+            })
             .when(threads.iter().any(|t| !t.unread && !t.settled), |s| {
                 s.child(Self::unread(&threads, cx))
             })

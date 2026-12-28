@@ -8,8 +8,92 @@ use shed_ui_kit::{Appearance, Theme};
 
 use super::workspace::Workspace;
 use crate::base::apart::Apart;
-use crate::base::here::News;
+use crate::base::here::{News, View};
 use crate::base::part::Asks;
+
+const TOUR: &str = "size 1280 820
+wait 2500
+look dark
+home
+save {}/home-dark.png
+look light
+save {}/home-light.png
+thread New sign-in page
+wait 800
+save {}/rows-light.png
+look dark
+save {}/rows-dark.png
+sidebar 360
+save {}/rows-wide-dark.png
+sidebar 264
+thread Dark mode for charts
+wait 800
+key cmd-i
+save {}/details-dark.png
+look light
+save {}/details-light.png
+key cmd-i
+thread Album page
+wait 800
+type Use the same loading order as
+press 120 268
+pull 150 300
+pull 700 700
+save {}/drag-light.png
+look dark
+save {}/drag-dark.png
+let 700 700
+save {}/dropped-dark.png
+key cmd-shift-e
+wait 800
+save {}/panel-dark.png
+look light
+save {}/panel-light.png
+menu thread-more
+save {}/thread-menu-light.png
+key escape
+key cmd-shift-e
+key cmd-k
+save {}/search-light.png
+type sign
+wait 600
+save {}/search-found-light.png
+look dark
+save {}/search-found-dark.png
+type  in with a code
+wait 600
+save {}/search-start-dark.png
+key enter
+wait 800
+save {}/new-dark.png
+menu agent
+save {}/new-agent-dark.png
+key escape
+menu project
+save {}/new-project-dark.png
+key escape
+look light
+save {}/new-light.png
+size 760 620
+save {}/new-narrow-light.png
+size 1280 820
+thread Album page
+wait 800
+save {}/thread-light.png
+menu agent
+save {}/thread-agent-light.png
+quit";
+
+fn whole(script: &str) -> String {
+    let lines = script.lines().map(|line| match line.trim().strip_prefix("tour ") {
+        Some(folder) => {
+            std::fs::create_dir_all(folder).ok();
+            TOUR.replace("{}", folder)
+        }
+        None => line.to_owned(),
+    });
+    lines.collect::<Vec<_>>().join("\n")
+}
 
 fn number(word: Option<&str>) -> f32 {
     word.and_then(|w| w.parse().ok()).unwrap_or_default()
@@ -67,6 +151,27 @@ fn write(text: &str, window: &mut Window, cx: &mut gpui::App) {
     }
 }
 
+fn place(this: &Workspace, verb: &str, rest: &str, cx: &mut Context<Workspace>) {
+    let named = |this: &Workspace, cx: &Context<Workspace>| {
+        let threads = &this.here.read(cx).snap.threads;
+        threads.iter().find(|t| t.title == rest).map(|t| t.id.clone())
+    };
+    match verb {
+        "go" => this.go(rest, cx),
+        "home" => this.show(View::Home, cx),
+        "menu" => this.toggle_menu(rest, cx),
+        "sidebar" => this.here.update(cx, |here, cx| {
+            here.prefs.sidebar = number(Some(rest));
+            cx.notify();
+        }),
+        _ => {
+            if let Some(id) = named(this, cx) {
+                this.show(View::Thread(id), cx);
+            }
+        }
+    }
+}
+
 fn play_alone(step: &'static str, cx: &mut gpui::App) {
     let own = cx
         .try_global::<Apart>()
@@ -106,9 +211,9 @@ fn play(step: &'static str, window: &mut Window, cx: &mut gpui::App) {
             };
             window.dispatch_event(PlatformInput::Scroll(event), cx);
         }
-        "go" => {
+        "go" | "home" | "menu" | "thread" | "sidebar" => {
             if let Some(this) = window.root::<Workspace>().flatten() {
-                this.update(cx, |this, cx| this.go(rest, cx));
+                this.update(cx, |this, cx| place(this, verb, rest, cx));
             }
         }
         "own" => play_alone(rest, cx),
@@ -143,7 +248,7 @@ pub fn run(window: &Window, cx: &Context<Workspace>) {
     let Some(file) = std::env::var_os("SHED_UI_SHOTS") else {
         return;
     };
-    let script = std::fs::read_to_string(file).unwrap_or_default();
+    let script = whole(&std::fs::read_to_string(file).unwrap_or_default());
     window
         .spawn(cx, async move |cx| {
             let steps = script.leak().lines().map(str::trim).filter(|s| !s.is_empty());

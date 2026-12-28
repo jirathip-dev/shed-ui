@@ -95,7 +95,7 @@ fn say(rig: &Rig, token: &str, method: &str, params: &Value) -> Value {
     told["result"].clone()
 }
 
-fn call(rig: &Rig, token: &str, name: &str, given: &Value) -> Result<Value, String> {
+pub fn call(rig: &Rig, token: &str, name: &str, given: &Value) -> Result<Value, String> {
     let told = say(rig, token, "tools/call", &json!({"name": name, "arguments": given}));
     if told["isError"] == true {
         return Err(told["content"][0]["text"].as_str().unwrap().to_owned());
@@ -156,7 +156,7 @@ fn an_app_does_only_what_it_was_let_in_for() {
         all.as_array().unwrap().len()
     };
     let (read, ask) = (enter(&rig, "read"), enter(&rig, "ask"));
-    assert_eq!((names(&read), names(&ask)), (5, 9));
+    assert_eq!((names(&read), names(&ask)), (5, 13));
     let start = json!({"prompt": "Fix it", "project": project.name});
     assert!(
         call(&rig, &read, "thread_start", &start)

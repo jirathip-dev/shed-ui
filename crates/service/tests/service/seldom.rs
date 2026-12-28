@@ -5,11 +5,10 @@ use shed_client::proto::{ErrorCode, Method, RpcError};
 use shed_ui_core::{Event, Limit, LimitCall, Status, ThreadCall};
 use shed_ui_service::now;
 
-use crate::flows::{body, listen, start, write};
 use crate::late::{end, fate, is, kills, late_message, steer_id, steers};
 use crate::limits::knows;
-use crate::over::{B, GO_ON, NEARLY, begins, exits, open, passes, passes_after, queued, stands, steps, tell};
-use crate::queue::{cancelled, send, working};
+use crate::over::{B, GO_ON, NEARLY, begins, exits, open, passes, passes_after, queued, tell};
+use crate::queue::{send, working};
 use crate::rig::{Rig, kept, rig, serve, until};
 use crate::turns::{idle, sent};
 
@@ -24,76 +23,6 @@ fn alone(rig: &Rig) -> (String, String) {
 
 fn refused() -> RpcError {
     RpcError::new(ErrorCode::SpawnFailed, "the agent is gone")
-}
-
-#[test]
-fn a_message_with_the_words_of_a_step_does_not_hold_up_the_workflow() {
-    let rig = rig();
-    let (run, id) = steps(&rig);
-    end(&rig, &id);
-    until("the second step", || {
-        rig.hub.step_runs();
-        (sent(&rig, "second") == 1).then_some(())
-    });
-    begins(&rig, &id, "second");
-    send(&rig, &id, "second", true);
-    let steer = until("the message", || {
-        (sent(&rig, "second") == 2).then(|| steer_id(&rig, "second"))
-    });
-    tell(
-        &rig,
-        &id,
-        json!({"event": "steer", "prompt": "second", "id": steer, "outcome": "failed", "reason": "no"}),
-    );
-    assert_eq!(queued(&rig, &id), ["second"]);
-    end(&rig, &id);
-    until("the end", || (stands(&rig, &run) == "Done").then_some(()));
-}
-
-fn step_behind(rig: &Rig) -> (String, String) {
-    let (run, id) = steps(rig);
-    send(rig, &id, "From the person", false);
-    end(rig, &id);
-    until("the message", || (sent(rig, "From the person") == 1).then_some(()));
-    begins(rig, &id, "From the person");
-    until("the step", || {
-        rig.hub.step_runs();
-        (queued(rig, &id) == ["second"]).then_some(())
-    });
-    (run, id)
-}
-
-#[test]
-fn a_written_step_that_shed_refused_waits_and_does_not_fail_its_workflow() {
-    let rig = rig();
-    let (run, id) = step_behind(&rig);
-    let running = stands(&rig, &run);
-    rig.shed.handle(Method::Send, |_, _| Err(refused()));
-    end(&rig, &id);
-    is(&rig, &id, Status::Failed);
-    assert_eq!(
-        (queued(&rig, &id), stands(&rig, &run)),
-        (vec!["second".into()], running)
-    );
-    rig.shed.handle(Method::Send, |_, _| Ok(json!({})));
-    rig.call(ThreadCall::Resume { thread: id.clone() });
-    until("the second try", || (sent(&rig, "second") == 2).then_some(()));
-    rig.turn(&id, "second", "Done");
-    until("the end", || (stands(&rig, &run) == "Done").then_some(()));
-}
-
-#[test]
-fn a_written_step_that_is_hurried_never_joins_the_turn_of_another_message() {
-    let rig = rig();
-    let (_run, id) = step_behind(&rig);
-    rig.call(ThreadCall::Hurry {
-        thread: id.clone(),
-        index: 0,
-    });
-    assert_eq!((queued(&rig, &id), sent(&rig, "second")), (vec!["second".into()], 0));
-    assert!(!cancelled(&rig));
-    end(&rig, &id);
-    until("the step", || (sent(&rig, "second") == 1).then_some(()));
 }
 
 #[test]
@@ -177,7 +106,7 @@ fn an_agent_that_gives_a_sign_while_it_is_to_be_stopped_is_not_stopped() {
     let stopping = Arc::clone(&rig.hub.world().live(&id).unwrap().stopping);
     drop(stopping.lock().unwrap());
     assert_eq!(kills(&rig), 0);
-    assert_eq!(rig.hub.world().live(&id).unwrap().record.farewell, None);
+    assert_eq!(rig.hub.world().live(&id).unwrap().record.asked, None);
     fate(&rig, &id, &steer, "joined");
     until("the second", || (sent(&rig, "second") == 1).then_some(()));
 }
@@ -236,7 +165,7 @@ fn a_refused_message_after_the_turn_ends_it_for_everyone_who_listens() {
     assert_eq!((record.end, record.joining.len()), (None, 0));
 }
 
-fn limited(rig: &Rig, reset: u64) -> (String, String) {
+pub fn limited(rig: &Rig, reset: u64) -> (String, String) {
     let rules = [
         ("settle_days", "0"),
         ("archive_days", "0"),
@@ -342,40 +271,6 @@ fn a_limit_is_kept_and_acted_on_when_its_stop_is_refused() {
 }
 
 #[test]
-fn a_workflow_does_not_go_on_when_a_step_that_met_the_limit_is_stopped() {
-    let rig = rig();
-    listen(&rig, &rig.hub);
-    rig.project(false);
-    let code = body(
-        "const a = await w.agent('first', { project: 'repo', brief: 'Look at it' });
-         const b = await w.agent('next', { thread: a.thread, brief: 'Mend it' });
-         return b.text;",
-    );
-    write(&rig, "mend", &code);
-    let run = start(&rig, "mend");
-    let id = until("the thread", || {
-        rig.session.store().snapshot.threads.first().map(|t| t.id.clone())
-    });
-    until("the brief", || (sent(&rig, "Look at it") == 1).then_some(()));
-    let brief = rig.prompts().pop().unwrap();
-    rig.call(ThreadCall::Open { thread: id.clone() });
-    begins(&rig, &id, &brief);
-    steers(&rig, &id);
-    rig.shed.answer(Method::Send, json!({}));
-    send(&rig, &id, B, true);
-    steer_id(&rig, B);
-    let ends = json!({"event": "reply", "text": "You hit your limit", "stop_reason": "rate_limited"});
-    tell(&rig, &id, ends);
-    rig.call(ThreadCall::Stop { thread: id.clone() });
-    is(&rig, &id, Status::Idle);
-    let record = rig.hub.world().live(&id).unwrap().record.clone();
-    assert_eq!((record.spans.len(), record.thread.limit.is_some()), (0, true));
-    rig.hub.move_flows();
-    assert!(rig.hub.flow(&run).unwrap().state.live());
-    assert_eq!((sent(&rig, "Mend it"), queued(&rig, &id)), (0, vec![B.into()]));
-}
-
-#[test]
 fn a_reset_that_was_saved_but_not_planned_is_planned_after_a_restart() {
     let rig = rig();
     let reset = now() + 600;
@@ -448,16 +343,13 @@ fn an_agent_that_is_gone_before_the_receipt_does_not_leave_its_thread_starting()
 }
 
 #[test]
-fn a_step_whose_agent_failed_before_the_receipt_fails_its_workflow() {
+fn an_agent_that_failed_before_the_receipt_fails_the_turn() {
     for looks_again in [false, true] {
         let rig = rig();
-        let (run, id) = steps(&rig);
+        let id = idle(&rig);
         rig.shed.hold(Method::Send, None);
-        end(&rig, &id);
-        until("the second step", || {
-            rig.hub.step_runs();
-            (sent(&rig, "second") == 1).then_some(())
-        });
+        send(&rig, &id, "second", false);
+        until("the prompt", || (sent(&rig, "second") == 1).then_some(()));
         exits(&rig, &id, 1);
         until("the exit", || rig.hub.world().live(&id).unwrap().missed.clone());
         if looks_again {
@@ -476,8 +368,7 @@ fn a_step_whose_agent_failed_before_the_receipt_fails_its_workflow() {
             rig.hub.mind_open(now(), 0);
         }
         is(&rig, &id, Status::Failed);
-        until("the run", || (stands(&rig, &run) == "Failed").then_some(()));
-        assert_eq!(sent(&rig, "second"), 1);
+        assert_eq!((sent(&rig, "second"), queued(&rig, &id).len()), (1, 0));
     }
 }
 

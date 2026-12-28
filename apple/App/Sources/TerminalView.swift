@@ -6,6 +6,7 @@ struct TerminalView: View {
     @Environment(Model.self) private var model
     @Environment(\.dismiss) private var dismiss
     @State private var name: String?
+    @State private var me = UUID()
     @State private var typed = AsyncStream.makeStream(of: Command.self)
     @State private var size = CGSize.zero
     @State private var control = false
@@ -45,7 +46,7 @@ struct TerminalView: View {
             try? await Task.sleep(for: .milliseconds(200))
             if !Task.isCancelled { fit() }
         }
-        .onDisappear { Task { await model.watch(nil) } }
+        .onDisappear { model.watch(nil, on: me) }
     }
 
     private var screen: some View {
@@ -120,6 +121,7 @@ struct TerminalView: View {
     }
 
     private func start() async {
+        model.viewer = me
         if let first = model.conversation?.terminals.first { show(first) } else { await open() }
     }
 
@@ -144,10 +146,8 @@ struct TerminalView: View {
 
     private func show(_ shell: String) {
         name = shell
-        Task {
-            await model.watch(shell)
-            fit()
-        }
+        model.watch(shell, on: me)
+        fit()
     }
 
     private func fit() {

@@ -92,7 +92,7 @@ struct AttachMenu: View {
     @State private var picks: [PhotosPickerItem] = []
 
     var body: some View {
-        Menu("Attach", systemImage: "paperclip") {
+        Menu("Attach", systemImage: "plus") {
             Button("Photos", systemImage: "photo") { photos = true }
             if UIImagePickerController.isSourceTypeAvailable(.camera) {
                 Button("Camera", systemImage: "camera") { camera = true }
@@ -101,7 +101,6 @@ struct AttachMenu: View {
             Button("Paste picture", systemImage: "doc.on.clipboard") { Task { await attachments.paste(to: model) } }
         }
         .labelStyle(Reachable())
-        .padding(-8)
         .fullScreenCover(isPresented: $camera) {
             CameraView { jpeg in Task { await attachments.add(name: "Photo.jpg", bytes: jpeg, to: model) } }.ignoresSafeArea()
         }

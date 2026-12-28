@@ -158,7 +158,7 @@ impl Snaps {
         match said.kind.as_str() {
             "own" => Self::choose(window, cx),
             "taken" => {
-                if self.on_page(cx) {
+                if !self.writes(cx) {
                     self.show(View::Draft(None), cx);
                 }
                 cx.activate(true);

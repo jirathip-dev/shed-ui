@@ -69,7 +69,7 @@ fn thread_row(computer: &Computer, thread: &Value) -> Row {
 impl Hub {
     pub(super) fn computer_blocks(&self) -> Vec<Block> {
         let row = |c: &Computer| {
-            let tone = if c.level == Level::Full { Tone::Warn } else { Tone::Good };
+            let tone = if c.level == Level::Full { Tone::Info } else { Tone::Good };
             let row = Row::new(Glyph::Machine, &c.name).about(c.way());
             row.tag(c.level.name(), tone).to(format!("computer/{}", c.id)).into()
         };

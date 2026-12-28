@@ -3,8 +3,8 @@
 The rule for a message that a person sends while the agent works. Check every change of `crates/service/src/calls/queue.rs`, `calls/launch.rs`, `hub.rs` and `world.rs` against the table.
 
 - **A** is the running turn.
-- **B** is a message that a person sends into it.
-- **C** is the next waiting prompt: a message, a workflow step, a reminder, "Continue where you left off".
+- **B** is a message that a person sends into it, or a scheduled task that is set to join a running turn.
+- **C** is the next waiting prompt: a message, the prompt of a scheduled task, "Continue where you left off".
 
 ## The rule
 
@@ -20,15 +20,18 @@ There is one state for this, not a second kind of "idle". Everything that asks w
 | 2 | C is on its way to the agent | Starting | everything else. No message can join | the turn of C begins | 3 |
 | | | | | shed refuses C | 1, and the error is shown. A C from the queue waits again. One that was sent directly stays in the timeline and does not go back into the queue (#143) |
 | | | | | the agent is gone | 1, C is never sent twice by itself |
+| | | | | the person presses Stop | 1, and the thread says that it was stopped before the agent started. What else is queued waits for the person |
 | 3 | A runs, no message is open | Working | C | A ends | 1, and C goes |
 | | | | | the person sends B into it, or presses "Send now" on C | 4. C joins A as a B |
+| | | | | the agent is found gone | 1, and C goes |
+| | | | | the person presses Stop | the turn is ended, 1. C waits for the person |
 | 4 | A runs, B is open | Working | C | `joined` | 3 |
 | | | | | `failed` | 3, and B waits for the person |
 | | | | | the person sends another message into it, or presses "Send now" on C | 4, with one more B. While shed has not confirmed the one before, it waits in the queue instead, and C goes first there |
 | | | | | A ends first | 5 |
 | | | | | the agent is gone | 1, B waits for the person, and C goes |
 | | | | | the person presses Stop | the agent is stopped, 1. B and C wait for the person |
-| 5 | A has ended, B is open | Working | C, workflows, moves, the usage limit, "done" notices | `joined` | 1, and C goes |
+| 5 | A has ended, B is open | Working | C, moves, the usage limit, "done" notices | `joined` | 1, and C goes |
 | | | | | `failed` | 1, B waits for the person, and C goes |
 | | | | | `new_turn`, and the turn of B begins | 3 with the turn of B. C waits until that one is over |
 | | | | | another turn begins, such as the one shed starts after a change of account | 4 |
@@ -40,6 +43,64 @@ There is one state for this, not a second kind of "idle". Everything that asks w
 **B waits for the person** means: it stays in the timeline, a line says that the agent did not get it or may not have got it, and it stands first in the queue with "Send now", "Edit" and "Remove". It is never sent again by itself.
 
 **When the agent is stopped with B open,** the line in the thread says that it was stopped, and that work it still had in the background ended with it.
+
+## Stop
+
+**Pressing Stop writes one thing: a stop is asked for this turn. The answer of shed settles it. Until then nothing in this thread starts by itself: no C, no going on after a usage limit, no news of a pull request.** What the agent does meanwhile is taken in as it is.
+
+shed is asked to cancel the turn, or to end the agent when B is open or the agent is starting.
+
+| shed's answer | What becomes of the turn | What was queued up to the answer | What is queued after the answer |
+|---|---|---|---|
+| Taken, or the agent is gone | it ends as stopped | waits for the person | goes |
+| Refused, or shed was not reached, or could not say whether the agent is there | it goes on, as if nobody had pressed Stop | goes | goes |
+| None | it goes on, and the stop stays asked | waits for the person | waits for the person as well, also a message of the person. Only what is queued after the end of the turn goes |
+
+- **The turn ends by itself while the answer is awaited:** how it ended is kept: done, failed or at its usage limit. The answer only decides what goes on, by the same table.
+- **The turn ends after a stop that had no answer:** the stop is settled as if it was taken. What waits goes only when the person says so.
+- **The person presses Stop again:** shed is asked again, and the new answer settles it. When that is a refusal and the stop before had no answer, that one stays asked.
+- **The person presses "Send now" on C, or sends a message into the turn, after a stop that had no answer:** that is the person's word, so the stop is no longer asked and the queue goes on.
+- **The agent is starting:** the same table. A turn that ends as stopped says "Stopped before the agent started". Without an answer, a prompt that the agent does not have yet is not given to it, and the turn ends as stopped.
+- **The service restarts before the answer:** the stop counts as one that had no answer.
+- **The database refuses to save that a stop is asked:** shed is not asked, and nothing changes.
+- **The 2 minutes are over:** the service asks for the stop. It is settled in the same way, only that C does not wait for the person.
+
+**A message on its way into A** finds its place before anything starts by itself: it is with the agent, or at the end or the front of the queue, or it begins a turn. So when A ends and shed then says that the agent is gone, B goes first, then C. When the person pressed Stop while B was on its way, B stands first in the queue and waits for the person like C, unless the stop is refused.
+
+## Who may start a turn
+
+What a person sends starts at once when no turn runs. **Everything that starts by itself asks first whether the thread is held back, and whether its reason still holds, under the same lock that takes the prompt.** The thread is held back while a stop is asked or a message is on its way.
+
+| What starts by itself | Its door | While the thread is held back |
+|---|---|---|
+| C after the end of a turn, after a stop is settled, after a start of the service, and after a thread arrived from another computer | `send_due` | it stays in the queue |
+| A scheduled task or a web hook in its own thread | `send_when`, when the task still wants it | it is queued, before shed is asked anything. It joins no turn whose stop is asked |
+| A message of another agent, or of an app outside | `send_itself` | it is queued |
+| "Continue where you left off" after a usage limit | `accept_itself`, when the thread is still at its limit, due and not stopped | nothing is sent. The service looks again |
+| News of a pull request | `accept_itself`, when the thread still watches the same one | nothing is sent or noted. The next look tells it |
+| A move to another computer that was planned for the end of the turn | `claim`, when the move is still planned | nothing moves. The service looks again. After a stop that was taken or had no answer the thread stays here and says so |
+
+A new thread has nothing to hold back: a side chat, the work an agent hands to another one, a task with a new thread each time. An answer to an agent's tool call is no prompt.
+
+## Who may take a hold away
+
+**Whoever set a hold takes it away, or the person does. A turn that starts by itself takes away none.** So what the person stopped stays stopped, however many tasks and messages of other agents run in the thread in between. What is queued after the stop is not held and goes past it.
+
+"The person goes on" means: they send a message, also one that waits for the end of the turn, press "Send now" or Resume, or choose to go on after a usage limit, now or at its reset. That takes the hold from everything that waits. One case differs: while a stop had no answer and the turn still runs, a message that waits for the end of the turn settles nothing, so it is held with the rest when the turn ends. Only one that goes into the turn, or "Send now", settles that stop.
+
+| Hold | Set by | Taken away by |
+|---|---|---|
+| `rests` on a waiting prompt: it was queued when the thread was stopped | a stop that was taken or had no answer; shed not taking a prompt; the service stopping while a prompt was on its way | the person goes on |
+| `by_hand` on a waiting prompt: the agent may have it already, or it was meant for another computer | the agent being gone with B open; shed saying that B did not get into the turn (`failed`); a move that did not happen | "Send now" or Resume on that prompt |
+| `parked` on the thread: it neither moves nor goes on after a usage limit | a stop that was taken or had no answer | the person goes on, or plans a move |
+| `asked`: a stop is not settled | Stop, and the 2 minutes | shed's answer; the end of the turn or a restart when there was no answer; a message of the person that goes into the turn or starts one, or "Send now", unless the answer is still awaited |
+| `going`: a move is planned | the person | a message of the person, also one that goes into the turn; "stay here"; the move itself. When it can't move, its words stay in the queue and a note says why |
+
+`due` is no hold. It only says that the last turn ended in a way that lets the next prompt go. An older service wrote one hold for the whole thread, `halted`. It is read as `rests` on everything that waits, and so is a queue that such a service left without any sign of why it waits. A time that the person chose for going on after a usage limit still counts.
+
+Each waiting prompt has a `key` that never changes. It is found again by that and never by its words, so two with the same words are not mixed up.
+
+**A scheduled task comes by itself.** One that would begin a turn while a stop is asked, or while a message looks for its place, is C and waits in the queue. One that is set to join joins the running turn as B, but not while a stop is asked: then it is C as well.
 
 ## The 2 minutes count only silence
 
@@ -60,15 +121,14 @@ They run only in state 5, while the service is connected to shed and the compute
 
 - **B is being handed over and shed has not confirmed it:** it counts as open. When shed refuses it, it goes back to where it came from. When shed does not answer, nobody knows, so it stays open.
 - **A hit the usage limit or failed:** that is kept, and shown when the turn is over. When the turn of B begins, how that one ends counts. A limit that resets while B is open is remembered, and the thread goes on once.
-- **The person presses Stop after A hit the usage limit:** the limit stays shown, and a workflow keeps waiting for it. The thread does not go on by itself when the limit resets, only when the person says so.
-- **shed refuses a stop:** the thread stands as if nobody had pressed it. What came meanwhile counts.
-- **The agent is gone before shed confirmed C:** the turn ends the way the agent did, so a failed step fails its workflow. When shed can't say whether the agent is gone, the service asks again.
+- **The person presses Stop after A hit the usage limit:** the limit stays shown. When the stop is taken or has no answer, the thread does not go on by itself when the limit resets, only when the person says so.
+- **shed says that the agent is gone, and no exit comes:** whoever finds that ends the turn: a stop, "Send now", a message sent into the turn, also when it goes away during an upload, and the 2 minutes. The message that found it goes first, then C.
+- **The agent is gone before shed confirmed C:** the turn ends the way the agent did. When shed can't say whether the agent is gone, the service asks again.
 - **Two messages that both came too late:** shed starts both turns one after the other. The thread is over when the last one has ended.
 - **The agent is gone while B is still being handed over:** the next agent gets a terminal name that was never used, so a late B can't reach it.
 - **The service restarts:** the state is saved, with the number of turns that still have to end, and the thread is still "Working", so it asks shed what happened meanwhile.
+- **The timeline of a thread cannot be read for a moment:** what shed says is not taken then. The thread stands as before, and the service hears it again from shed. A stop that ends the turn stays asked then.
 - **"Send now" on C:** while A runs, C joins it as a B. When A has ended and B is open, C goes first in the queue. The turn is not stopped in either case. An agent that takes no messages into a turn is stopped, and C goes next (#142).
-- **"Send now" on a workflow step:** it goes first in the queue. It is never B.
-- **A step of a workflow that still waits in the queue** has not run, so the workflow waits. A step is known by its name, not by its words, so a message of the person with the same words does not count.
 - **An agent that does not state that it tells what became of a message** takes none into its turn. It waits as C.
 
 ## Why the service stops the agent

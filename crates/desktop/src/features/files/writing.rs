@@ -3,7 +3,7 @@ use std::time::Duration;
 use gpui::prelude::*;
 use gpui::{AnyElement, Context, Focusable as _, Window, div, px};
 use shed_ui_core::{FilesCall, Reply};
-use shed_ui_kit::{Field, FieldEvent, Kind, Theme, button};
+use shed_ui_kit::{Field, FieldEvent, Kind, ROUND, Relief, button};
 
 use super::Files;
 use super::reading::Reading;
@@ -194,7 +194,6 @@ impl Files {
 
     pub(super) fn clash(file: &Reading, cx: &Context<Self>) -> Option<AnyElement> {
         file.theirs.as_ref()?;
-        let t = Theme::of(cx);
         let choice = |id, label, mine| {
             button(id, label, Kind::Outline, cx)
                 .on_click(cx.listener(move |this, _, window, cx| this.settle(mine, window, cx)))
@@ -208,10 +207,8 @@ impl Files {
             .mb(px(8.))
             .px(px(10.))
             .py(px(8.))
-            .rounded(px(10.))
-            .border_1()
-            .border_color(t.border)
-            .bg(t.card)
+            .rounded(px(ROUND))
+            .raised(cx)
             .text_size(px(12.))
             .child(
                 div()

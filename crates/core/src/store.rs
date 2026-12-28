@@ -1,7 +1,8 @@
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use crate::job::Job;
-use crate::model::{Body, Detail, Event, Item, Project, Screen, Snapshot, Thread};
+use crate::model::{Body, Detail, Event, Item, Project, Snapshot, Thread};
+use crate::screen::Screen;
 
 /// What a client knows, kept current by [`Store::apply`].
 #[derive(Debug, Clone, Default)]
@@ -12,6 +13,7 @@ pub struct Store {
     /// Work for a browser, the newest first, until an app takes it from here.
     pub jobs: VecDeque<Job>,
     heard: VecDeque<(u64, Event)>,
+    closed: BTreeSet<String>,
 }
 
 const HEARD: usize = 1_000;
@@ -23,7 +25,8 @@ const fn inside(event: &Event) -> Option<&String> {
         | Event::Delta { thread, .. }
         | Event::Approval { thread, .. }
         | Event::Queue { thread, .. }
-        | Event::Offers { thread, .. } => Some(thread),
+        | Event::Offers { thread, .. }
+        | Event::TerminalOpened { thread, .. } => Some(thread),
         Event::Thread { thread } => Some(&thread.id),
         _ => None,
     }
@@ -65,7 +68,8 @@ impl Store {
     }
 
     /// Show a thread as the service read it, with what was said while that was on its way.
-    pub fn open(&mut self, detail: Detail) {
+    pub fn open(&mut self, mut detail: Detail) {
+        detail.terminals.retain(|t| !self.closed.contains(t));
         let (id, at) = (detail.thread.id.clone(), detail.at);
         self.details.insert(id.clone(), detail);
         let missed = |(n, event): &&(u64, Event)| *n > at && inside(event) == Some(&id);
@@ -90,6 +94,9 @@ impl Store {
             }
             self.heard.push_back((n, event.clone()));
             if known {
+                if let Event::Thread { thread } = event {
+                    upsert(&mut self.snapshot.threads, *thread, |a, b| a.id == b.id);
+                }
                 return false;
             }
         }
@@ -106,6 +113,24 @@ impl Store {
         {
             have.push_str(text);
         }
+    }
+
+    /// Whether a terminal is known to be closed.
+    #[must_use]
+    pub fn ended(&self, terminal: &str) -> bool {
+        self.closed.contains(terminal)
+    }
+
+    /// List a new terminal of a thread, unless it is listed or was closed.
+    pub fn opened(&mut self, thread: &str, terminal: &str) {
+        if self.ended(terminal) {
+            return;
+        }
+        self.change(thread, |detail| {
+            if !detail.terminals.iter().any(|t| t == terminal) {
+                detail.terminals.push(terminal.to_owned());
+            }
+        });
     }
 
     /// Take one streamed event; true when the client must load everything again.
@@ -151,15 +176,18 @@ impl Store {
             Event::Screen { terminal, screen } => {
                 self.screens.insert(terminal, screen);
             }
+            Event::TerminalOpened { thread, terminal } => self.opened(&thread, &terminal),
             Event::TerminalClosed { terminal } => {
                 self.screens.remove(&terminal);
                 for detail in self.details.values_mut() {
                     detail.terminals.retain(|t| *t != terminal);
                 }
+                self.closed.insert(terminal);
             }
             Event::Defaults { defaults } => self.snapshot.defaults = defaults,
             Event::Job { job } => self.queue(job),
             Event::Strains { strains } => self.snapshot.strains = strains,
+            Event::Home { home } => self.snapshot.home = Some(*home),
         }
         false
     }
@@ -310,6 +338,74 @@ mod tests {
         store.hear(4, said("d"));
         let body = Body::Assistant { text: "abcd".into() };
         assert_eq!(store.details["t"].items, [Item { id: 1, at: 0, body }]);
+    }
+
+    #[test]
+    fn the_list_hears_what_the_open_thread_holds_already() {
+        let mut store = Store::default();
+        store.snapshot.threads = vec![thread("t", Status::Starting, 1)];
+        store.open(Detail {
+            thread: thread("t", Status::Idle, 3),
+            at: 3,
+            ..Detail::default()
+        });
+        for (n, status) in [(2, Status::Working), (3, Status::Idle)] {
+            let thread = Box::new(thread("t", status, n));
+            store.hear(n, Event::Thread { thread });
+            assert_eq!(store.details["t"].thread.status, Status::Idle);
+        }
+        assert_eq!(store.thread("t").unwrap().status, Status::Idle);
+    }
+
+    #[test]
+    fn the_list_shows_what_an_opened_thread_knows_and_what_came_later() {
+        let mut store = Store::default();
+        store.snapshot.threads = vec![thread("t", Status::Starting, 1)];
+        let told = |status, updated| Event::Thread {
+            thread: Box::new(thread("t", status, updated)),
+        };
+        let known = |status, at| Detail {
+            thread: thread("t", status, at),
+            at,
+            ..Detail::default()
+        };
+        store.open(known(Status::Idle, 38));
+        store.hear(38, told(Status::Idle, 38));
+        assert_eq!(store.snapshot.threads[0].status, Status::Idle);
+        store.hear(39, told(Status::Working, 39));
+        store.open(known(Status::Idle, 38));
+        assert_eq!(store.snapshot.threads[0].status, Status::Working);
+    }
+
+    #[test]
+    fn a_terminal_is_listed_once_and_a_closed_one_never_comes_back() {
+        let opened = |terminal: &str| Event::TerminalOpened {
+            thread: "t".into(),
+            terminal: terminal.into(),
+        };
+        let closed = Event::TerminalClosed {
+            terminal: "short".into(),
+        };
+        let mut store = Store::default();
+        for (n, event) in [(1, opened("one")), (2, opened("short")), (3, closed)] {
+            store.hear(n, event);
+        }
+        store.open(Detail {
+            thread: thread("t", Status::Idle, 0),
+            terminals: vec!["one".into(), "short".into()],
+            at: 1,
+            ..Detail::default()
+        });
+        assert_eq!(store.details["t"].terminals, ["one"]);
+        store.hear(0, Event::Resync);
+        store.hear(4, opened("two"));
+        store.opened("t", "two");
+        store.opened("t", "short");
+        store.opened("elsewhere", "two");
+        assert_eq!(store.details["t"].terminals, ["one", "two"]);
+        let old = serde_json::json!({"event": "terminal_closed", "terminal": "two"});
+        store.apply(serde_json::from_value(old).unwrap());
+        assert_eq!(store.details["t"].terminals, ["one"]);
     }
 
     #[test]

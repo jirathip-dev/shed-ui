@@ -29,6 +29,8 @@ fn read(folder: &Path) -> Option<Shared> {
         .scripts
         .retain(|s| !s.name.trim().is_empty() && !s.command.trim().is_empty());
     shared.scripts.truncate(MOST);
+    shared.tests.retain(|t| !t.trim().is_empty());
+    shared.tests.truncate(MOST);
     for script in &mut shared.scripts {
         script.page = script.page.take().filter(|p| is_page(p));
     }

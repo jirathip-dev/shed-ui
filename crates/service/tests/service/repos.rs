@@ -353,4 +353,38 @@ fn a_second_pull_request_of_a_thread_is_followed_too() {
     assert_eq!(thread.pull_request.as_deref(), Some("https://github.com/o/api/pull/1"));
     let linked: Vec<(&str, bool)> = thread.linked.iter().map(|l| (l.link.as_str(), l.open())).collect();
     assert_eq!(linked, [("https://github.com/o/web/pull/1", true)]);
+    let place = Some(format!("pull/{}~api/1", project.id));
+    assert_eq!(thread.pulls()[0].place, place);
+}
+
+#[test]
+fn a_pull_request_in_a_second_repository_leads_to_its_own_page() {
+    let rig = rig();
+    crate::sites::use_claude(&rig);
+    let (project, at) = shop(&rig);
+    for (name, repo) in [("api", "api"), ("apps/web", "web")] {
+        let share = format!("git remote add origin https://github.com/o/{repo}.git && git branch fix-login");
+        let made = Shell::new("sh")
+            .args(["-c", &share])
+            .current_dir(at.join(name))
+            .status();
+        assert!(made.unwrap().success());
+    }
+    let link = "https://github.com/o/web/pull/7";
+    let pull = crate::sites::PULL.replace("https://github.com/o/r/pull/7", link);
+    rig.gh(&format!(
+        "case \"$2\" in view) echo '{pull}';; checkout) git checkout -q fix-login;; esac"
+    ));
+    let web = within(&project.id, Some("apps/web"));
+    let place = Some(format!("pull/{web}/7"));
+    let ask = [("project", web.as_str()), ("number", "7"), ("text", "Go")];
+    let id = rig.act("pull.thread", &ask).unwrap().thread.unwrap();
+    let own = |id: &str| rig.hub.world().thread(id).unwrap().pulls()[0].place.clone();
+    assert_eq!(own(&id), place);
+    crate::own::Agent::of(&rig, 0);
+    let other = started(&rig, &project).id;
+    let agent = crate::own::Agent::of(&rig, 1);
+    let given = serde_json::json!({"watch": true, "link": "https://github.com/o/api/pull/3"});
+    assert!(agent.call("watch_pull_request", &given).0);
+    assert_eq!(own(&other), Some(format!("pull/{}~api/3", project.id)));
 }

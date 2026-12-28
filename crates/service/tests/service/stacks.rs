@@ -11,7 +11,8 @@ case "$*" in
   "pr view"*) one "$3" "part-$3";;
   *"pulls/"*"base="*) echo "$*" | sed 's/.*base=//' > "$FAR/base-$(echo "$4" | sed 's/.*pulls\///')";;
   "pr merge"*) T=$(mktemp -d); git clone -q "$FAR" "$T"; cd "$T"; git checkout -q "$(cat "$FAR/base-$3")"
-     git merge -q --squash "origin/part-$3" > /dev/null && git -c user.name=a -c user.email=a@b commit -q -m "Part $3" && git push -q origin HEAD
+     git config user.name a; git config user.email a@b
+     git merge -q --squash "origin/part-$3" > /dev/null && git commit -q -m "Part $3" && git push -q origin HEAD
      rm "$FAR/base-$3"; rm -rf "$T";;
 esac"#;
 

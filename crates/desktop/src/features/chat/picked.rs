@@ -3,7 +3,7 @@ use std::time::Duration;
 use gpui::prelude::*;
 use gpui::{Anchor, AnyElement, Context, ElementId, ListOffset, Pixels, Point, anchored, deferred, div, point, px};
 use shed_ui_core::timeline::Row;
-use shed_ui_kit::{Icon, Kind, Theme, button, icon, pointed};
+use shed_ui_kit::{Icon, Kind, Relief, Theme, button, icon, pointed};
 
 use super::Chat;
 use crate::base::here::{News, View};
@@ -54,10 +54,8 @@ impl Chat {
             .gap(px(2.))
             .p(px(3.))
             .rounded(px(10.))
-            .border_1()
-            .border_color(t.border)
-            .bg(t.popover)
-            .shadow_md()
+            .raised(cx)
+            .shadow(t.drop(40.))
             .occlude()
             .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
             .child(act("cite", "Cite", Icon::Chat, News::Quote))

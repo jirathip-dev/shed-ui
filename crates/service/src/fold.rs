@@ -221,6 +221,23 @@ impl Fold {
         out.push(self.add(now, Body::Assistant { text: text.to_owned() }));
     }
 
+    /// Whether its last turn came to its own end, and was not stopped or cut short.
+    pub fn finished(&self) -> bool {
+        let reason = self.items.iter().rev().find_map(|i| match &i.body {
+            Body::TurnEnd { reason, .. } => Some(reason.as_str()),
+            _ => None,
+        });
+        reason == Some("end_turn")
+    }
+
+    /// The latest note, which says why right when a turn or its agent broke off.
+    pub fn last_note(&self) -> Option<String> {
+        self.items.iter().rev().find_map(|i| match &i.body {
+            Body::Note { text } => Some(text.clone()),
+            _ => None,
+        })
+    }
+
     /// Whether nothing came back for the last prompt but tool calls.
     pub fn silent(&self) -> bool {
         let told = |i: &Item| match &i.body {

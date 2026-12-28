@@ -12,9 +12,9 @@ struct PairView: View {
             Form {
                 Section {
                     VStack(spacing: 10) {
-                        Mark().fill(Tone.primary).frame(width: 52, height: 52)
-                        Text("Connect to your Mac").font(.title2.bold())
-                        Text("On your Mac, open shed-ui, then Settings, Devices, and make a pairing code.")
+                        Image("Shed").resizable().frame(width: 72, height: 72).clipShape(.rect(cornerRadius: 17)).accessibilityHidden(true)
+                        Text("Connect to your computer").font(.title2.bold())
+                        Text("On your computer, open shed-ui, then Settings, Devices, and make a pairing code.")
                             .font(.subheadline)
                             .foregroundStyle(Tone.muted)
                             .multilineTextAlignment(.center)
@@ -23,7 +23,7 @@ struct PairView: View {
                     .listRowBackground(Color.clear)
                 }
                 Section {
-                    TextField("https://your-mac.your-tailnet.ts.net:7795", text: $address)
+                    TextField("https://your-computer.your-tailnet.ts.net:7795", text: $address)
                         .keyboardType(.URL)
                         .textContentType(.URL)
                         .accessibilityLabel("Address")
@@ -48,6 +48,7 @@ struct PairView: View {
                     .disabled(busy || address.isEmpty || code.isEmpty)
                 }
             }
+            .modifier(Graphite())
         }
     }
 

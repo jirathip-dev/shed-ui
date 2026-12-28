@@ -12,12 +12,28 @@ nonisolated struct Glance: Codable, Equatable {
         var busy: Bool { self == .working || self == .asking }
     }
 
+    enum Deed: String, Codable {
+        case working, reading, writing, testing, reviewing
+    }
+
+    struct Doing: Codable, Hashable {
+        let deed: Deed
+        let since: Date
+    }
+
     struct Line: Codable, Hashable, Identifiable {
         let id: String
         let title: String
         let project: String
         let state: State
         let since: Date
+        var doing: Doing?
+
+        var steady: Line {
+            var line = self
+            line.doing = nil
+            return line
+        }
 
         var link: URL { URL(string: "shed-ui://thread")!.appending(path: id) }
     }

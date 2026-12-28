@@ -167,3 +167,45 @@ fn another_agent_takes_over_a_thread_and_hears_what_was_said() {
     let last = runs.next_back().unwrap().1;
     assert_eq!((&last["acp"], &last["resume"]), (&json!("codex-acp"), &json!(null)));
 }
+
+#[test]
+fn a_fork_has_nothing_of_the_turn_it_leaves_behind() {
+    let rig = rig();
+    let id = rig.start(&rig.project(false), false).id;
+    rig.finish(&id, "Fix the login page", "First");
+    rig.hub
+        .edit(&id, |r| {
+            let t = &mut r.thread;
+            t.limit = Some(shed_ui_core::Limit {
+                since: 5,
+                resets: Some(6),
+                resume: Some(7),
+            });
+            (t.error, t.next, t.glass) = (Some("Old".into()), Some("Old".into()), Some("Old".into()));
+            (t.unsent, t.merged, t.watched) = (Some(8), Some(9), true);
+            t.moved = Some(shed_ui_core::Moved::default());
+        })
+        .unwrap();
+    let Reply::Thread { thread: fork } = rig.call(ThreadCall::Fork {
+        thread: id.clone(),
+        item: None,
+    }) else {
+        panic!()
+    };
+    let old = rig.hub.world().thread(&id).unwrap().clone();
+    let want = shed_ui_core::Thread {
+        id: fork.id.clone(),
+        created: fork.created,
+        updated: fork.updated,
+        rank: fork.rank,
+        project: old.project,
+        title: old.title,
+        agent: old.agent,
+        model: old.model,
+        effort: old.effort,
+        cwd: old.cwd,
+        agents: old.agents,
+        ..shed_ui_core::Thread::default()
+    };
+    assert_eq!(*fork, want);
+}

@@ -1,13 +1,35 @@
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::path::Path;
 
 use shed_client::proto::{EventKind, Phase, SteerOutcome};
-use shed_ui_core::{Body, Detail, Event, Item, Named, Project, Thread};
+use shed_ui_core::{Body, Detail, Event, Item, Named, Project, Status, Thread};
 
-use crate::db::Record;
+use crate::db::{Db, Record};
 use crate::fold::{Change, Fold};
 use crate::hub::{Live, World};
 use crate::{Error, fail, now};
+
+impl Live {
+    /// Every thread as it was saved, put right where the service stopped in the middle of something.
+    pub fn all(db: &mut Db) -> Result<BTreeMap<String, Self>, Error> {
+        let mut threads = BTreeMap::new();
+        let mut records = db.records()?;
+        db.learn_crews(&mut records)?;
+        for mut record in records {
+            let unlinked = crate::gone::unlink_trackers(&mut record.thread);
+            let named = record.name_prompts();
+            if let Some(out) = record.recovered() {
+                db.cut(&record, out.item, out.item)?;
+            }
+            if record.older_holds() | record.cut_short() | record.unanswered() | named | unlinked {
+                db.save(&record, &[])?;
+            }
+            threads.insert(record.thread.id.clone(), Self::again(record));
+        }
+        Ok(threads)
+    }
+}
 
 impl World {
     pub fn live(&mut self, id: &str) -> Result<&mut Live, Error> {
@@ -60,11 +82,13 @@ impl World {
     pub fn fold(&mut self, id: &str) -> Result<&mut Fold, Error> {
         if self.threads.get(id).is_some_and(|l| l.fold.is_none()) {
             let mut items = self.db.items(id)?;
+            let anew = self.cards_anew(&mut items);
             let live = self.live(id)?;
-            if items.is_empty()
-                && let Some(file) = &live.record.transcript
-            {
-                items = import(Path::new(file), live.record.thread.updated);
+            if !anew.is_empty() {
+                live.owe(anew);
+            }
+            if live.record.start.is_some() {
+                live.bring_in(&mut items);
             }
             let record = &live.record;
             let since = record.thread.working_since.filter(|_| record.end.is_none());
@@ -76,7 +100,9 @@ impl World {
             if let Some(out) = live.record.out.as_ref().filter(|o| o.handed) {
                 fold.awaits(out.text.clone(), out.item);
             }
-            live.fold = Some(fold);
+            (live.fold, live.heard) = (Some(fold), live.record.seq);
+            self.catch_up().ok();
+            self.show_missed(id).ok();
         }
         self.live(id)?
             .fold
@@ -85,6 +111,8 @@ impl World {
     }
 
     pub fn detail(&mut self, id: &str) -> Result<Detail, Error> {
+        self.catch_up().ok();
+        self.live(id)?.look_again();
         let items = self.fold(id)?.items.clone();
         let live = self.live(id)?;
         Ok(Detail {
@@ -103,6 +131,9 @@ impl World {
     /// Change a thread, save it and tell every client.
     pub fn edit(&mut self, id: &str, emit: &dyn Fn(Event), change: impl FnOnce(&mut Record)) -> Result<Thread, Error> {
         self.keep(id, change)?;
+        if self.look(id, now()) {
+            self.note(id, |_| {})?;
+        }
         let thread = self.thread(id)?.clone();
         emit(Event::Thread {
             thread: Box::new(thread.clone()),
@@ -118,8 +149,9 @@ impl World {
     }
 
     /// Save a thread as `record`, with the entries that changed. When the disk refuses, nothing changes here either.
-    pub fn store(&mut self, id: &str, record: Record, items: &[Item]) -> Result<(), Error> {
+    pub fn store(&mut self, id: &str, mut record: Record, items: &[Item]) -> Result<(), Error> {
         self.catch_up()?;
+        record.line_up(&self.live(id)?.record.thread, now());
         self.db.save(&record, items)?;
         self.live(id)?.record = record;
         Ok(())
@@ -142,7 +174,9 @@ impl World {
     /// Change a thread for something that happened already. What the disk refuses is saved later.
     pub fn note(&mut self, id: &str, change: impl FnOnce(&mut Record)) -> Result<(), Error> {
         let live = self.live(id)?;
+        let was = live.record.thread.clone();
         change(&mut live.record);
+        live.record.line_up(&was, now());
         live.dirty = true;
         self.catch_up().ok();
         Ok(())
@@ -188,17 +222,24 @@ impl World {
         self.db.set("modes", &known).is_ok()
     }
 
-    /// Fold one shed event in. Returns whether the turn it ends lets a waiting prompt go.
-    pub fn take(&mut self, id: &str, seq: u64, kind: &EventKind, replay: bool, emit: &mut dyn FnMut(Event)) -> bool {
-        if self.fold(id).is_err() {
-            return false;
+    /// Fold one shed event in. Returns whether the turn it ends lets a waiting prompt go. An event that fails has to come again.
+    pub fn take(
+        &mut self,
+        id: &str,
+        seq: u64,
+        kind: &EventKind,
+        replay: bool,
+        emit: &mut dyn FnMut(Event),
+    ) -> Result<bool, Error> {
+        let new = self.threads.get(id).is_some_and(|l| seq > l.record.seq.max(l.heard));
+        if !new {
+            return Ok(false);
         }
-        let Some(live) = self.threads.get_mut(id).filter(|l| seq > l.record.seq) else {
-            return false;
-        };
+        self.fold(id)?;
+        let live = self.live(id)?;
         if replay {
             live.record.seq = seq;
-            return false;
+            return Ok(false);
         }
         let ends = matches!(
             kind,
@@ -209,10 +250,16 @@ impl World {
                 live.missed = Some(kind.clone());
             }
             live.pass(seq);
-            return false;
+            return Ok(false);
         }
         live.heard = seq;
-        self.absorb(id, kind, emit)
+        let early = live.record.thread.status == Status::Starting && matches!(kind, EventKind::Killed);
+        if let Some(by) = live.record.asked.filter(|_| early) {
+            let emit = RefCell::new(emit);
+            self.stopped(id, by, &|e| (*emit.borrow_mut())(e))?;
+            return Ok(false);
+        }
+        Ok(self.absorb(id, kind, emit))
     }
 
     /// Whether the agent has the prompt of this turn and did not finish it.
@@ -222,14 +269,16 @@ impl World {
     }
 
     /// End a turn whose agent is gone. No number of shed's events is used up for it.
-    pub fn bury(&mut self, id: &str, turn: u64, kind: &EventKind, emit: &mut dyn FnMut(Event)) -> bool {
-        if !self.at_work(id, turn) || self.fold(id).is_err() {
-            return false;
+    pub fn bury(&mut self, id: &str, turn: u64, kind: &EventKind, emit: &mut dyn FnMut(Event)) -> Result<bool, Error> {
+        if !self.at_work(id, turn) {
+            return Ok(false);
         }
-        if let Some(live) = self.threads.get_mut(id) {
+        self.fold(id)?;
+        let known = self.threads.get_mut(id).and_then(|live| {
             live.buried = true;
-        }
-        self.absorb(id, kind, emit)
+            live.missed.clone().filter(|_| live.lost_early())
+        });
+        Ok(self.absorb(id, known.as_ref().unwrap_or(kind), emit))
     }
 
     fn absorb(&mut self, id: &str, kind: &EventKind, emit: &mut dyn FnMut(Event)) -> bool {
@@ -244,14 +293,11 @@ impl World {
             live.recognise(id, prompt, &mut items, emit);
         }
         live.signs += u64::from(signs(kind));
-        match kind {
-            EventKind::Phase { phase, .. } if *phase == Phase::Spawned => live.record.loading = true,
-            EventKind::Phase { phase, .. } if *phase == Phase::Ready => live.record.loading = false,
-            EventKind::Turn { .. } => live.record.loading = false,
-            _ => {}
+        live.record.loading = loads(kind).unwrap_or(live.record.loading);
+        live.moded &= !(over(kind) || loads(kind) == Some(true));
+        if let (EventKind::Killed, Some(asked)) = (kind, live.record.asked) {
+            live.why = Some(asked.why());
         }
-        let told = over(kind) && live.record.farewell.is_some();
-        let kind = if told { &EventKind::Killed } else { kind };
         if over(kind) {
             live.lose(id, &mut items, emit);
         }
@@ -259,6 +305,11 @@ impl World {
         for change in fold.apply(kind, now()) {
             next |= live.change(id, change, &mut items, emit);
         }
+        let turn = matches!(kind, EventKind::Turn { .. });
+        self.follow(id, &items, (&before, turn), now());
+        let Some(live) = self.threads.get_mut(id) else {
+            return next;
+        };
         let modes = (live.modes != modes).then(|| live.modes.clone());
         live.hush(&before);
         if live.record.thread != before {
@@ -281,6 +332,7 @@ impl World {
                 });
             }
         }
+        self.look_above(&before, now(), emit);
         if modes.is_some_and(|m| self.learn_modes(&before.agent, &m)) {
             emit(Event::Agents {
                 agents: self.agents.clone(),
@@ -311,6 +363,15 @@ const fn over(kind: &EventKind) -> bool {
     matches!(kind, EventKind::Exited { .. } | EventKind::Killed)
 }
 
+fn loads(kind: &EventKind) -> Option<bool> {
+    match kind {
+        EventKind::Phase { phase, .. } if *phase == Phase::Spawned => Some(true),
+        EventKind::Phase { phase, .. } if *phase == Phase::Ready => Some(false),
+        EventKind::Turn { .. } => Some(false),
+        _ => None,
+    }
+}
+
 const fn signs(kind: &EventKind) -> bool {
     matches!(
         kind,
@@ -329,15 +390,4 @@ fn heard(kind: &EventKind) -> Option<&str> {
         EventKind::Steer { prompt, outcome, .. } if *outcome != SteerOutcome::Failed => Some(prompt),
         _ => None,
     }
-}
-
-fn import(file: &Path, at: u64) -> Vec<Item> {
-    let text = std::fs::read_to_string(file).unwrap_or_default();
-    let mut fold = Fold::new(Vec::new(), None);
-    for line in text.lines() {
-        if let Ok(kind) = serde_json::from_str::<EventKind>(line) {
-            fold.apply(&kind, at);
-        }
-    }
-    fold.items
 }

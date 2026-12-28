@@ -71,7 +71,6 @@ impl Hub {
         if !given.is_absolute() || given.starts_with(&root) || given.starts_with(real) {
             return Ok((root, path.to_owned()));
         }
-        let sent = self.from_guest(parted(thread).0, given);
         let named = self
             .world()
             .db
@@ -82,7 +81,7 @@ impl Hub {
                 _ => false,
             });
         match (given.parent(), given.file_name()) {
-            (Some(folder), Some(name)) if named || sent => Ok((folder.to_owned(), name.to_string_lossy().into_owned())),
+            (Some(folder), Some(name)) if named => Ok((folder.to_owned(), name.to_string_lossy().into_owned())),
             _ => fail("That path is outside the thread's folder"),
         }
     }

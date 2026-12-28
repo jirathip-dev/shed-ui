@@ -42,15 +42,20 @@ final class Model {
     var goal: UInt64?
     private(set) var hits: [Hit] = []
     var drafts: [String: String] = [:]
+    @ObservationIgnored private var attached: [String: Attachments] = [:]
     var sheets = 0
 
     private(set) var current: String?
     private var unfolded: Set<UInt64> = []
     private var bare = false
     private var terminal: String?
+    private var away = false
+    var viewer: UUID?
     private var connection: Connection?
     private var following: Task<Void, Never>?
     private var collecting = false
+    private var tiling = false
+    private var tiledAgain = false
     private var offered: Set<String> = []
     var edits: [[String]: Edit] = [:]
 
@@ -74,7 +79,7 @@ final class Model {
     func disconnect() {
         following?.cancel()
         (following, connection, service, snapshot, conversation, current) = (nil, nil, nil, nil, nil, nil)
-        (link, waiting) = (.connecting, [])
+        (link, waiting, drafts, attached) = (.connecting, [], [:], [:])
         try? FileManager.default.removeItem(at: Self.folder)
         Glance.show(nil)
         Progressing.shared.follow(nil)
@@ -87,9 +92,19 @@ final class Model {
 
     func keep() { connection?.keep() }
 
-    func post(_ command: Command, files: [Packed] = []) async throws -> Answer? {
+    func alone(_ work: () async -> Void) async {
+        guard !tiling else { return tiledAgain = true }
+        tiling = true
+        repeat {
+            tiledAgain = false
+            await work()
+        } while tiledAgain
+        tiling = false
+    }
+
+    func post(_ command: Command, files: [Packed] = [], once: String? = nil) async throws -> Answer? {
         guard let connection else { throw Trouble.Offline(message: "Not connected") }
-        return try await connection.post(command: command, files: files)
+        return try await connection.post(command: command, files: files, once: once)
     }
 
     func later(_ command: Command) {
@@ -98,7 +113,9 @@ final class Model {
         }
     }
 
-    func takeBack(_ letter: Waiting) { connection?.takeBack(id: letter.id) }
+    func takeBack(_ letter: Waiting) {
+        do { try connection?.takeBack(id: letter.id) } catch { trouble = message(error) }
+    }
 
     func collect() async {
         guard snapshot != nil, !collecting else { return }
@@ -114,8 +131,11 @@ final class Model {
             }
             let send = Command.thread(.send(thread: thread, text: given.note.text, files: [], now: false))
             do {
-                _ = try await post(send, files: given.files.map { Packed(name: $0.name, bytes: $0.bytes) })
+                _ = try await post(send, files: given.files.map { Packed(name: $0.name, bytes: $0.bytes) }, once: given.id)
                 given.forget()
+            } catch Trouble.Refused(let message) {
+                given.renew()
+                trouble = message
             } catch {
                 trouble = message(error)
             }
@@ -137,6 +157,7 @@ final class Model {
             return
         }
         self.service = service
+        if let lost = connection?.lost() { trouble = lost }
         refresh()
         following = Task { [weak self] in
             for await _ in bell.rings {
@@ -155,6 +176,10 @@ final class Model {
             let first = snapshot == nil
             snapshot = latest
             if first { Task { await collect(); await tile() } }
+            if link == .online {
+                let there = Set(latest.threads.map(\.id))
+                attached = attached.filter { there.contains($0.key) || $0.key == current }
+            }
             Alerts.tell(latest.threads, except: UIApplication.shared.applicationState == .active ? current : nil)
             Glance.show(latest)
             Progressing.shared.follow(Glance.load())
@@ -169,10 +194,17 @@ final class Model {
     var groups: [String] { connection?.groups() ?? [] }
 
     private func sort() {
-        sections = connection?.sections(query: query, project: project) ?? sections
+        sections = connection?.sections(query: query, project: query.isEmpty ? project : nil) ?? sections
     }
 
     func reread() { read() }
+
+    func attachments(of thread: String) -> Attachments {
+        if let kept = attached[thread] { return kept }
+        let new = Attachments()
+        attached[thread] = new
+        return new
+    }
 
     private func read() {
         guard let connection, let current else { return }
@@ -279,14 +311,17 @@ final class Model {
         Task { await ask(command) }
     }
 
-    func open(_ id: String) async {
+    @discardableResult
+    func open(_ id: String) async -> Bool {
         if current != id {
             leave()
             (current, unfolded, git, bare) = (id, [], nil, false)
         }
-        if link == .online { await ask(.thread(.open(thread: id))) } else { _ = try? await attempt(.thread(.open(thread: id))) }
+        let command = Command.thread(.open(thread: id))
+        let answer = link == .online ? await ask(command) : try? await attempt(command)
         read()
         await refreshGit()
+        return answer != nil
     }
 
     func leave() {
@@ -324,11 +359,21 @@ final class Model {
         return true
     }
 
-    func watch(_ name: String?) async {
-        (terminal, screen) = (name, nil)
-        if let name {
-            await ask(.terminal(.watch(terminal: name)))
-        }
+    func watch(_ name: String?, on sheet: UUID) {
+        guard sheet == viewer else { return }
+        if name != terminal { screen = nil }
+        terminal = name
+        if name == nil { viewer = nil }
+        lookAgain()
+    }
+
+    func rest(_ now: Bool) {
+        away = now
+        lookAgain()
+    }
+
+    private func lookAgain() {
+        connection?.look(terminals: away ? [] : [terminal].compactMap(\.self))
     }
 
     func project(of thread: Thread) -> String {
@@ -347,7 +392,8 @@ final class Model {
 
     func message(_ error: any Error) -> String {
         switch error {
-        case let Trouble.Unpaired(message), let Trouble.Offline(message), let Trouble.Refused(message): message
+        case let Trouble.Unpaired(message), let Trouble.Offline(message), let Trouble.Refused(message),
+            let Trouble.Unsure(message): message
         default: error.localizedDescription
         }
     }

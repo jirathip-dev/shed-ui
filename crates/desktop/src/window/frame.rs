@@ -1,34 +1,30 @@
 use gpui::prelude::*;
-use gpui::{AnyElement, App, Context, Div, MouseButton, SharedString, Window, div, px};
+use gpui::{AnyElement, App, Context, Div, MouseButton, Window, div, px};
 use shed_ui_client::Link;
 use shed_ui_core::Project;
 use shed_ui_core::menu::{MAIN, SETTINGS};
 use shed_ui_kit::{Icon, Kind, Theme, UI, button, dialog, icon, icon_button, toast};
 
+use super::split::{Split, split};
 use super::workspace::Workspace;
-use crate::base::feature::{Panel, pages, panels};
-use crate::base::here::{Here, News, View, Wish};
+use crate::base::feature::pages;
+use crate::base::here::{Here, News, View};
 use crate::base::keys::{CloseWindow, Dismiss};
 use crate::base::look::{COLUMN, WIDE, project_badge};
 use crate::base::part::{Asks, Slot, fill};
+use crate::base::prefs::Edge;
 use crate::base::stops::covers;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Grip {
-    Sidebar,
-    Panel,
-}
-
-impl Render for Grip {
+impl Render for Edge {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         div()
     }
 }
 
-fn grip(kind: Grip, cx: &App) -> impl IntoElement + use<> {
+fn grip(kind: Edge, cx: &App) -> impl IntoElement + use<> {
     let t = Theme::of(cx);
     div()
-        .id(if kind == Grip::Sidebar {
+        .id(if kind == Edge::Sidebar {
             "grip-sidebar"
         } else {
             "grip-panel"
@@ -55,27 +51,37 @@ fn crumb(p: &Project, cx: &gpui::App) -> impl IntoElement + use<> {
 }
 
 impl Workspace {
-    fn resize(here: &mut Here, kind: Grip, at: gpui::Point<gpui::Pixels>, window: &Window, cx: &mut Context<Here>) {
+    fn resize(here: &mut Here, kind: Edge, at: gpui::Point<gpui::Pixels>, window: &Window, cx: &mut Context<Here>) {
         let width = window.viewport_size().width;
         let (x, right) = (f32::from(at.x), f32::from(width - at.x));
         match kind {
-            Grip::Sidebar => here.prefs.sidebar = x.clamp(208., 420.),
-            Grip::Panel => here.prefs.panel = right.clamp(320., (f32::from(width) - 400.).max(320.)),
+            Edge::Sidebar => here.prefs.sidebar = x.clamp(208., 420.),
+            Edge::Panel => {
+                let room = f32::from(width) - here.side().unwrap_or_default();
+                here.prefs.panel = split(room, right).panel;
+            }
         }
         cx.notify();
+    }
+
+    fn let_go(&mut self, cx: &mut Context<Self>) {
+        if self.dragged.take().is_some() {
+            self.here.update(cx, |here, cx| here.prefs.save(cx));
+        }
     }
 
     fn heading(&self, cx: &App) -> (String, Option<Project>) {
         let here = self.here.read(cx);
         let named = |id: &str| here.project(id).cloned();
-        match &here.view {
+        match here.view() {
+            View::Home => ("Home".into(), None),
             View::Page(place) => {
                 let mut stops = pages(here.features).chain(MAIN.iter()).chain(SETTINGS.iter());
                 let title = here.page.as_ref().map(|(title, _)| title.clone());
                 let title = title.or_else(|| stops.find(|s| covers(s, place)).map(|s| s.name.to_owned()));
                 (title.unwrap_or_default(), None)
             }
-            View::Draft(project) => ("New thread".into(), project.as_deref().and_then(named)),
+            View::Draft(_) => ("New thread".into(), None),
             View::Thread(id) => {
                 let listed = here.snap.threads.iter().find(|x| x.id == *id);
                 let title = here.open.as_ref().map(|o| &o.thread).or(listed);
@@ -124,6 +130,20 @@ impl Workspace {
         }
     }
 
+    fn split(&self, window: &Window, cx: &App) -> Split {
+        let here = self.here.read(cx);
+        let room = f32::from(window.viewport_size().width) - here.side().unwrap_or_default();
+        split(room, here.prefs.panel)
+    }
+
+    fn main_width(&self, window: &Window, cx: &App) -> f32 {
+        let here = self.here.read(cx);
+        let split = self.split(window, cx);
+        let beside = here.tab.is_some() && here.writes() && !split.covers;
+        let taken = here.side().unwrap_or_default() + if beside { split.panel } else { 0. };
+        f32::from(window.viewport_size().width) - taken - self.room(window, cx)
+    }
+
     fn header(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
         let open = self.here.read(cx).side().is_some();
         let alone = self.here.read(cx).alone.is_some();
@@ -169,48 +189,6 @@ impl Workspace {
             .children(self.header_tools(cx))
     }
 
-    fn header_tools(&self, cx: &Context<Self>) -> Vec<AnyElement> {
-        let t = Theme::of(cx);
-        let here = self.here.read(cx);
-        let mut out = Vec::new();
-        if let Some(thread) = here.thread_id() {
-            let (thread, alone) = (thread.to_owned(), here.alone.is_some());
-            let tip = if alone {
-                "Return to main window (⌥⌘O)"
-            } else {
-                "Open in its own window (⌥⌘O)"
-            };
-            let apart = icon_button("own-window", Icon::Window, tip, cx)
-                .when(alone, move |s| s.bg(t.active))
-                .on_click(cx.listener(move |this, _, _, cx| this.wish(Wish::Apart(thread.clone()), cx)));
-            out.push(apart.into_any_element());
-            let details = icon_button("details", Icon::Info, "Details", cx)
-                .when(here.prefs.details_open, move |s| s.bg(t.active))
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.set_prefs(|p| p.details_open = !p.details_open, cx);
-                }));
-            out.push(details.into_any_element());
-        }
-        if here.place().is_some() && (here.alone.is_none() || here.tab.is_none()) {
-            out.extend(self.panels(cx).map(|panel| {
-                icon_button(panel.id, panel.icon, panel.tip, cx)
-                    .when(here.tab == Some(panel.id), move |s| s.bg(t.active))
-                    .on_click(cx.listener(|this, _, window, cx| this.toggle(panel.id, window, cx)))
-                    .into_any_element()
-            }));
-        }
-        out
-    }
-
-    fn panels(&self, cx: &App) -> impl Iterator<Item = &'static Panel> + use<> {
-        let here = self.here.read(cx);
-        let thread = here.thread_id().is_some();
-        let git = here.git.as_ref().is_none_or(|g| g.repo);
-        panels(here.features)
-            .into_iter()
-            .filter(move |p| (thread || !p.needs_thread) && (git || !p.needs_git))
-    }
-
     fn banner(&self, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
         let t = Theme::of(cx);
         let here = self.here.read(cx);
@@ -235,9 +213,9 @@ impl Workspace {
                 .px(px(12.))
                 .py(px(8.))
                 .rounded(px(8.))
-                .bg(shed_ui_kit::alpha(t.warn, 0.10))
-                .text_color(t.warn)
-                .child(icon(Icon::Alert, 15., t.warn))
+                .bg(shed_ui_kit::alpha(t.bad, 0.10))
+                .text_color(t.bad)
+                .child(icon(Icon::Alert, 15., t.bad))
                 .child(div().flex_1().min_w_0().child(text))
                 .when(retry, |s| {
                     s.child(
@@ -248,46 +226,15 @@ impl Workspace {
         )
     }
 
-    fn panel_bar(&self, tab: &'static str, cx: &Context<Self>) -> Div {
-        let t = Theme::of(cx);
-        let choices = self.panels(cx).map(|panel| {
-            let id = SharedString::from(format!("tab-{}", panel.id));
-            shed_ui_kit::segment(id, panel.name, tab == panel.id, cx)
-                .child(icon(panel.icon, 13., t.muted))
-                .flex_row_reverse()
-                .on_click(cx.listener(|this, _, window, cx| {
-                    if this.here.read(cx).tab != Some(panel.id) {
-                        this.toggle(panel.id, window, cx);
-                    }
-                }))
-        });
-        div()
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap(px(2.))
-            .h(px(52.))
-            .px(px(10.))
-            .border_b_1()
-            .border_color(t.border)
-            .children(choices)
-            .child(div().flex_1())
-            .child(
-                icon_button("close-panel", Icon::Close, "Close panel", cx)
-                    .on_click(cx.listener(move |this, _, window, cx| this.toggle(tab, window, cx))),
-            )
-    }
-
     fn panel(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<Div> {
         let t = Theme::of(cx);
-        let tab = self.here.read(cx).tab.filter(|_| !self.on_page(cx))?;
+        let tab = self.here.read(cx).tab.filter(|_| self.writes(cx))?;
         let body = fill(&self.here, &Slot::Panel(tab), window, cx);
-        let side = self.here.read(cx).side().unwrap_or_default();
-        let narrow = window.viewport_size().width - px(side) < px(716.);
+        let split = self.split(window, cx);
         let pane = div()
             .flex()
             .flex_col()
-            .w(px(self.here.read(cx).prefs.panel))
+            .w(px(split.panel))
             .h_full()
             .bg(t.bg)
             .border_l_1()
@@ -298,8 +245,10 @@ impl Workspace {
             .flex()
             .flex_none()
             .h_full()
-            .when(narrow, |s| s.absolute().top_0().right_0().bottom_0().shadow_xl())
-            .child(grip(Grip::Panel, cx))
+            .when(split.covers, |s| {
+                s.absolute().top_0().right_0().bottom_0().shadow(t.drop(60.))
+            })
+            .child(grip(Edge::Panel, cx))
             .child(pane);
         Some(frame)
     }
@@ -367,6 +316,9 @@ impl Workspace {
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = Theme::of(cx);
+        let (wide, beside) = (self.main_width(window, cx), self.split(window, cx).panel);
+        self.here
+            .update(cx, |here, _| (here.main, here.beside) = (wide, beside));
         let main = self.main(window, cx);
         let panel = self.panel(window, cx);
         let side = self.here.read(cx).side().is_some();
@@ -375,9 +327,10 @@ impl Render for Workspace {
         } else {
             Vec::new()
         };
-        let moving = cx.listener(|this, event: &gpui::DragMoveEvent<Grip>, window, cx| {
+        let moving = cx.listener(|this, event: &gpui::DragMoveEvent<Edge>, window, cx| {
             let kind = *event.drag(cx);
             let at = event.event.position;
+            this.dragged = Some(kind);
             this.here
                 .update(cx, |here, cx| Self::resize(here, kind, at, window, cx));
         });
@@ -396,14 +349,12 @@ impl Render for Workspace {
             .on_drop(cx.listener(|this, paths: &gpui::ExternalPaths, window, cx| {
                 this.spread(&News::Attach(paths.paths().to_vec()), window, cx);
             }))
-            .on_mouse_up(
-                MouseButton::Left,
-                cx.listener(|this, _, _, cx| this.here.update(cx, |here, cx| here.prefs.save(cx))),
-            );
+            .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, cx| this.let_go(cx)))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _, _, cx| this.let_go(cx)));
         let over = fill(&self.here, &Slot::Over, window, cx);
         self.keys(base, cx)
             .children(sidebar)
-            .when(side, |s| s.child(grip(Grip::Sidebar, cx)))
+            .when(side, |s| s.child(grip(Edge::Sidebar, cx)))
             .child(self.center(main, window, cx))
             .children(panel)
             .children(self.cover_view(cx))

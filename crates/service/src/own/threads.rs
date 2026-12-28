@@ -100,6 +100,7 @@ fn starts(own: &str, about: &Value) -> Value {
         "agent": {"type": "string", "description": "Such as claude or codex. The same as yours when left out"},
         "model": {"type": "string", "description": "A model of that agent; threads lists them"},
         "worktree": {"type": "boolean", "description": "In a git worktree of its own"},
+        "review": {"type": "boolean", "description": "True when it only reads and judges work. The person sees that"},
         own: about,
     })
 }
@@ -215,7 +216,7 @@ fn read(hub: &Arc<Hub>, own: &str, given: &Value) -> Result<String, Error> {
 
 fn send(hub: &Arc<Hub>, own: &str, given: &Value) -> Result<String, Error> {
     let thread = hub.reach(own, text(given, "thread"))?;
-    hub.send(&thread.id, text(given, "text"), Vec::new())?;
+    hub.send_itself(&thread.id, text(given, "text"))?;
     if flag(given, "wait") == Some(true) {
         return hub.told_when_done(own, &thread.id);
     }
@@ -248,7 +249,7 @@ impl Hub {
         Ok(by(own)? == by(id)? || !self.bounded(own))
     }
 
-    fn reach(&self, own: &str, id: &str) -> Result<Thread, Error> {
+    pub(super) fn reach(&self, own: &str, id: &str) -> Result<Thread, Error> {
         let kin = self.kin(own, id)?;
         let world = self.world();
         let (own, other) = (world.thread(own)?, world.thread(id)?);
@@ -315,6 +316,7 @@ impl Hub {
                 title.clone_into(&mut record.thread.title);
             }
             (record.mode, record.by) = (mode, by);
+            record.review = flag(given, "review") == Some(true);
             record.thread.task = task;
             record.thread.parent = task.then(|| own.to_owned());
         })?;
@@ -328,7 +330,7 @@ impl Hub {
     pub fn working(&self, id: &str) -> Result<bool, Error> {
         let mut world = self.world();
         let live = world.live(id)?;
-        let waits = live.record.due && !live.record.held.is_empty();
+        let waits = live.record.goes_on().is_some();
         Ok(live.record.thread.status.busy() || waits)
     }
 

@@ -1,7 +1,7 @@
 use gpui::prelude::*;
 use gpui::{Context, Div, FontWeight, div, px};
 use shed_ui_core::{Approval, Reply, ThreadCall};
-use shed_ui_kit::{Icon, Kind, MONO, Theme, alpha, button, icon};
+use shed_ui_kit::{Icon, Kind, MONO, ROUND, Relief, Theme, alpha, button, icon};
 
 use crate::base::here::News;
 use crate::base::part::Asks;
@@ -57,16 +57,15 @@ pub fn approval<T: Asks>(thread: &str, approval: &Approval, cx: &Context<T>) -> 
         .flex_col()
         .gap(px(10.))
         .p(px(14.))
-        .rounded(px(14.))
-        .border_1()
-        .border_color(alpha(t.warn, 0.45))
-        .bg(t.card)
+        .rounded(px(ROUND))
+        .raised(cx)
+        .border_color(alpha(t.need, 0.45))
         .child(
             div()
                 .flex()
                 .items_center()
                 .gap(px(8.))
-                .child(icon(Icon::Lock, 15., t.warn))
+                .child(icon(Icon::Lock, 15., t.need))
                 .child(
                     div()
                         .font_weight(FontWeight::SEMIBOLD)

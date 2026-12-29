@@ -1,5 +1,4 @@
 mod applet;
-mod board;
 mod browser;
 mod device;
 mod files;
@@ -14,7 +13,6 @@ mod thread;
 mod write;
 
 pub use applet::AppletCall;
-pub use board::BoardCall;
 pub use browser::BrowserCall;
 pub use device::{DeviceCall, PairRequest, Paired};
 pub use files::FilesCall;
@@ -31,7 +29,6 @@ pub use write::WriteCall;
 use serde::{Deserialize, Serialize};
 
 use crate::applet::Told;
-use crate::board::Board;
 use crate::git::Git;
 use crate::glass::Glass;
 use crate::mention::Offer;
@@ -47,7 +44,6 @@ pub const APP: &str = "x-app";
 #[serde(tag = "area", rename_all = "snake_case")]
 pub enum Command {
     Applet(AppletCall),
-    Board(BoardCall),
     Browser(BrowserCall),
     Device(DeviceCall),
     Files(FilesCall),
@@ -74,7 +70,6 @@ macro_rules! areas {
 
 areas! {
     Applet: AppletCall,
-    Board: BoardCall,
     Browser: BrowserCall,
     Device: DeviceCall,
     Files: FilesCall,
@@ -95,7 +90,6 @@ impl Command {
     pub const fn area(&self) -> &'static str {
         match self {
             Self::Applet(_) => "applet",
-            Self::Board(_) => "board",
             Self::Browser(_) => "browser",
             Self::Device(_) => "device",
             Self::Files(_) => "files",
@@ -137,7 +131,6 @@ pub enum Reply {
     Page { page: Box<Page> },
     Outcome { outcome: Outcome },
     Applet { told: Told },
-    Boards { boards: Vec<Board> },
     Glasses { glasses: Vec<Glass> },
 }
 

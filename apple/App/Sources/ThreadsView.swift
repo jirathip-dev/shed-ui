@@ -2,9 +2,11 @@ import ShedFFI
 import SwiftUI
 
 struct ThreadsView: View {
+    var side = false
     var selected: Spot?
     let open: (Spot) -> Void
     let compose: (String??) -> Void
+    let run: (Errand) -> Void
     @Environment(Model.self) private var model
     @AppStorage("turnedParts") private var turned = ""
     @State private var held = Held()
@@ -16,20 +18,21 @@ struct ThreadsView: View {
     var body: some View {
         let kept = model.waiting.filter { letter in !threads.contains { $0.id == letter.thread } }
         List {
-            if model.link != .online { LinkRow() }
-            if let selected {
-                Section {
-                    place(.home, "Home", "house", on: selected)
-                    place(.page("machines"), "Machines", "desktopcomputer", on: selected)
-                }
-            }
+            if model.snapshot != nil, [.offline, .unpaired].contains(model.link) { AwayRow() }
             if !kept.isEmpty {
                 Section("Waiting for your computer") { ForEach(kept, id: \.id) { LetterRow(letter: $0) } }
             }
-            Section {
-                if threads.isEmpty { Text("No threads yet").foregroundStyle(Tone.muted) }
-            } header: {
-                heading
+            if let steps = model.steps { FirstStepsView(steps: steps, go: begin) { open(.page($0)) } }
+            if let only = model.snapshot?.projects.first(where: { $0.id == model.project }) {
+                Button { model.project = nil } label: {
+                    HStack {
+                        Text("Only \(only.name)").foregroundStyle(Tone.fg)
+                        Spacer()
+                        Image(systemName: "xmark.circle.fill").foregroundStyle(Tone.muted)
+                    }
+                    .font(.subheadline)
+                }
+                .accessibilityHint("Shows all projects again")
             }
             ForEach(model.parts.filter { $0.kind != .group || $0.name == groups.first?.name }, id: \.key) { part in
                 switch part.kind {
@@ -40,52 +43,109 @@ struct ThreadsView: View {
                     }
                 case .quiet, .snoozed, .settled:
                     Section("\(part.name) \(part.count)", isExpanded: shown(part)) { rows(part) }
-                default: Section(part.name) { rows(part) }
+                case .control: Section { rows(part) }
+                default:
+                    Section { rows(part) } header: {
+                        HStack {
+                            Text(part.name)
+                            Spacer()
+                            Text("\(part.count)").monospacedDigit()
+                        }
+                        .accessibilityElement(children: .combine)
+                    }
                 }
             }
         }
         .listStyle(.sidebar)
         .modifier(Graphite())
-        .safeAreaInset(edge: .bottom) {
-            if let chosen { bar(chosen) } else { StrainPill { open(.page("diagnostics")) } }
-        }
+        .contentMargins(.bottom, side ? 0 : 84, for: .scrollContent)
+        .overlay { empty }
+        .overlay(alignment: .bottomTrailing) { if !side, chosen == nil { pen } }
+        .safeAreaInset(edge: .bottom) { if let chosen { bar(chosen) } }
         .refreshable { model.wake() }
         .navigationTitle("Threads")
-        .toolbarTitleDisplayMode(.inlineLarge)
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar(removing: .title)
+        .toolbar { tools }
         .modifier(HeldDialogs(held: $held))
     }
 
-    private var heading: some View {
+    @ViewBuilder private var empty: some View {
+        if model.snapshot == nil {
+            Unreached()
+        } else if threads.isEmpty, model.steps == nil, model.link == .online {
+            ContentUnavailableView("No threads yet", systemImage: "bubble.left", description: Text("Start one with the button for a new thread."))
+        }
+    }
+
+    private var pen: some View {
+        Button { compose(nil) } label: {
+            Image(systemName: "square.and.pencil")
+                .font(.system(size: 21, weight: .medium))
+                .foregroundStyle(Tone.onPrimary)
+                .frame(width: 60, height: 60)
+                .background(Tone.primary, in: .circle)
+                .shadow(color: Tone.shade, radius: 10, y: 5)
+        }
+        .buttonStyle(.plain)
+        .padding(.trailing, 18)
+        .padding(.bottom, 6)
+        .accessibilityLabel("New thread")
+    }
+
+    @ToolbarContentBuilder private var tools: some ToolbarContent {
+        ToolbarItem(placement: .topBarLeading) { HostMark() }.sharedBackgroundVisibility(.hidden)
+        ToolbarItemGroup(placement: .topBarTrailing) {
+            Button("Search", systemImage: "magnifyingglass") { run(.search) }
+            menu
+        }
+        if side {
+            ToolbarSpacer(placement: .bottomBar)
+            ToolbarItem(placement: .bottomBar) { Button("New thread", systemImage: "square.and.pencil") { compose(nil) } }
+        }
+    }
+
+    private var menu: some View {
         @Bindable var model = model
-        return HStack {
-            Menu {
-                Picker("Order", selection: $model.order) {
+        return Menu("Menu", systemImage: "ellipsis") {
+            Section {
+                Picker("Sort the list", systemImage: "arrow.up.arrow.down", selection: $model.order) {
                     ForEach(listOrders(), id: \.self) { Text(listOrderName(order: $0)).tag($0) }
                 }
-                Picker("Project", selection: $model.project) {
+                .pickerStyle(.menu)
+                Picker("Show", systemImage: "line.3.horizontal.decrease", selection: $model.project) {
                     Text("All projects").tag(String?.none)
                     ForEach(model.snapshot?.projects.filter { !$0.archived } ?? [], id: \.id) { Text($0.name).tag(String?.some($0.id)) }
                 }
                 .pickerStyle(.menu)
-            } label: {
-                MenuLabel(
-                    text: [listOrderName(order: model.order), model.snapshot?.projects.first { $0.id == model.project }?.name]
-                        .compactMap(\.self).joined(separator: " · ")
-                )
-                .frame(minHeight: 36)
+                Button("Choose several", systemImage: "checkmark.circle") { chosen = [] }.disabled(threads.isEmpty)
             }
-            .accessibilityLabel("Order of the list, \(listOrderName(order: model.order))")
-            Spacer()
-            Button(chosen == nil ? "Select" : "Done") { chosen = chosen == nil ? [] : nil }.frame(minHeight: 36)
+            Section {
+                Button("Add project", systemImage: "plus") { run(.project) }
+                Button("Projects", systemImage: "folder") { open(.page("projects")) }
+            }
+            Section {
+                ForEach(stops(settings: false), id: \.place) { stop in
+                    Button(stop.name, systemImage: stop.glyph.symbol ?? "circle") { open(.page(stop.place)) }
+                }
+            }
+            Button("Settings", systemImage: "slider.horizontal.3") { run(.settings) }
         }
-        .font(.subheadline)
-        .textCase(nil)
+    }
+
+    private func begin(_ what: Beginning) {
+        switch what {
+        case .agent: open(.page("welcome"))
+        case .project: run(.project)
+        case .thread: compose(nil)
+        }
     }
 
     private func bar(_ ids: Set<String>) -> some View {
         HStack {
             Text(ids.isEmpty ? "Choose threads" : "\(ids.count) chosen").foregroundStyle(Tone.muted)
             Spacer()
+            Button("Done") { chosen = nil }.frame(minHeight: 36)
             Menu("Put in a group", systemImage: "folder") {
                 ForEach(model.groups, id: \.self) { group in Button(group) { join(Array(ids), group) } }
                 Button("New group…", systemImage: "plus") {
@@ -110,20 +170,11 @@ struct ThreadsView: View {
     }
 
     @ViewBuilder private func ground(on: Bool) -> some View {
-        if selected == nil {
+        if !side {
             Tone.card
         } else {
             RoundedRectangle(cornerRadius: 14).fill(on ? Tone.message : Color.clear)
         }
-    }
-
-    private func place(_ spot: Spot, _ name: String, _ symbol: String, on selected: Spot) -> some View {
-        Button { open(spot) } label: {
-            Label(name, systemImage: symbol).frame(maxWidth: .infinity, alignment: .leading).contentShape(.rect)
-        }
-        .foregroundStyle(Tone.fg)
-        .listRowBackground(ground(on: selected == spot))
-        .accessibilityAddTraits(selected == spot ? .isSelected : [])
     }
 
     private func shown(_ part: ListPart) -> Binding<Bool> {
@@ -148,10 +199,10 @@ struct ThreadsView: View {
     }
 
     private func rows(_ part: ListPart, inset: CGFloat = 0) -> some View {
-        ForEach(part.threads, id: \.id) { row($0, group: part.kind == .group ? nil : $0.group).padding(.leading, inset) }
+        ForEach(part.threads, id: \.id) { row($0, group: part.kind == .group ? nil : $0.group, line: part.kind == .control).padding(.leading, inset) }
     }
 
-    private func row(_ thread: Thread, group: String?) -> some View {
+    private func row(_ thread: Thread, group: String?, line: Bool) -> some View {
         let on = selected == .thread(thread.id)
         return Button { press(thread) } label: {
             HStack(spacing: 10) {
@@ -159,8 +210,9 @@ struct ThreadsView: View {
                     Image(systemName: chosen.contains(thread.id) ? "checkmark.circle.fill" : "circle")
                         .foregroundStyle(chosen.contains(thread.id) ? Tone.info : Tone.faint)
                 }
-                ThreadRow(thread: thread, repos: model.repos(of: thread), group: group)
+                if line { ControlRow(thread: thread) } else { ThreadRow(thread: thread, repos: model.repos(of: thread), group: group) }
             }
+            .opacity(model.link == .unpaired ? 0.45 : 1)
         }
         .listRowBackground(ground(on: on))
         .listRowInsets(EdgeInsets(top: 9, leading: 14, bottom: 9, trailing: 14))
@@ -382,8 +434,14 @@ struct ThreadMenu: View {
         Button("Continue on another computer", systemImage: "desktopcomputer.and.arrow.down") { open("move/\(thread.id)") }
         Button("Rename", systemImage: "pencil", action: rename)
         Button("Write a new title", systemImage: "sparkles") { model.tell(.thread(.retitle(thread: thread.id))) }
+        Button("Report a problem", systemImage: "exclamationmark.bubble") { open("report/\(thread.id)/\(version)") }
         Divider()
         Button("Delete", systemImage: "trash", role: .destructive, action: delete)
+    }
+
+    private var version: String {
+        let told = { Bundle.main.object(forInfoDictionaryKey: $0) as? String ?? "" }
+        return "\(UIDevice.current.model) \(told("CFBundleShortVersionString")) (\(told("CFBundleVersion")))"
     }
 
     private var control: some View {

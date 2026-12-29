@@ -96,10 +96,9 @@ impl Workspace {
         window.on_window_should_close(cx, Self::closing(cx));
         this.look_kept(cx);
         this.connect(window, cx);
-        if this.thread_id(cx).is_some() {
-            this.spread(&News::Entered, window, cx);
-        } else {
-            #[cfg(feature = "shots")]
+        this.spread(&News::Entered, window, cx);
+        #[cfg(feature = "shots")]
+        if this.here.read(cx).alone.is_none() {
             super::shots::run(window, cx);
         }
         this.focus_again(window, cx);
@@ -168,7 +167,7 @@ impl Workspace {
         if synced.relinked && self.here.read(cx).link == Link::Online {
             hurry(cx);
         }
-        if let Some(view) = self.here.read(cx).gone() {
+        if let Some(view) = self.here.update(cx, |here, _| here.instead()) {
             if self.here.read(cx).alone.is_some() {
                 self.close(window, cx);
                 return;
@@ -318,9 +317,18 @@ impl Workspace {
         }
         self.spread(&News::Leaving, window, cx);
         self.here.update(cx, |here, _| here.enter(view));
+        self.keep_last(cx);
         self.spread(&News::Entered, window, cx);
         self.focus_again(window, cx);
         self.fetch(window, cx);
+    }
+
+    fn keep_last(&self, cx: &mut Context<Self>) {
+        let here = self.here.read(cx);
+        let last = here.thread_id().filter(|_| here.alone.is_none()).map(str::to_owned);
+        if last.is_some() && last != here.prefs.last {
+            self.set_prefs(|p| p.last = last, cx);
+        }
     }
 
     fn fetch(&self, window: &mut Window, cx: &mut Context<Self>) {

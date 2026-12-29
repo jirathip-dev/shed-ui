@@ -141,6 +141,22 @@ impl Hub {
         done
     }
 
+    /// Send a report to the control thread it was made for, one time, however often the person taps.
+    pub fn report_to(self: &Arc<Self>, to: &str, report: &str, text: String) -> Result<(), Error> {
+        let prompt = Held::report(report, text);
+        let name = prompt.once.clone().unwrap_or_default();
+        let _mine = self.doing.alone(&name);
+        if self.taker(&name).is_some() {
+            return Ok(());
+        }
+        self.accept_itself(to, prompt, |world| {
+            if world.control_thread().is_some_and(|t| t.id == to) {
+                return Ok(());
+            }
+            fail("Another thread is in control now. Open the report again")
+        })
+    }
+
     fn act_once(self: &Arc<Self>, command: Command, device: &str, name: &str) -> Result<Reply, Error> {
         match command {
             Command::Thread(ThreadCall::Send {

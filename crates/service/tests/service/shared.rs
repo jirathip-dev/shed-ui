@@ -225,12 +225,9 @@ fn moves_on(stage: &serde_json::Value, why: &str, elsewhere: bool) {
         panic!()
     };
     assert_ne!(moved.cwd, thread.cwd);
-    rig.call(ThreadCall::Send {
-        thread: thread.id.clone(),
-        text: "Go on".into(),
-        files: Vec::new(),
-        now: false,
-    });
+    assert_eq!(rig.detail(&thread.id).queued, ["Fix the login page"]);
+    let thread_id = thread.id.clone();
+    rig.call(ThreadCall::Resume { thread: thread_id });
     let sent = until("the prompt", || {
         let now = rig.hub.world().thread(&thread.id).unwrap().clone();
         assert_ne!(now.status, Status::Failed, "{:?}", now.error);

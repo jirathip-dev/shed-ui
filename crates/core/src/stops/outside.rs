@@ -1,7 +1,7 @@
 use crate::page::{Glyph, Part, Stop};
 
 pub(super) const STOP: (u16, Stop) = (
-    210,
+    60,
     Stop::new("Computers", "Devices and other apps", Glyph::Phone, "outside")
         .about("What may use this computer from elsewhere, and what your phone is told")
         .parts(&[

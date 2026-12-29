@@ -177,15 +177,12 @@ nonisolated final class WorkspaceTests: XCTestCase {
 
     @MainActor
     private func pages() {
-        shoot("9-home")
-        tap(app.buttons["Threads"].firstMatch)
+        XCTAssertFalse(app.tabBars.firstMatch.exists)
         shoot("9b-threads")
         app.buttons.containing(contains("Change the greeting")).firstMatch.press(forDuration: 1)
         XCTAssertTrue(app.buttons["Copy link"].waitForExistence(timeout: 5))
         shoot("9c-held")
         app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.05)).tap()
-        tap(app.buttons["Machines"].firstMatch)
-        shoot("9d-machines")
         visit("Pull requests")
         tap(app.buttons.containing(contains("Greet by name")).firstMatch)
         XCTAssertTrue(app.staticTexts["Looks good"].waitForExistence(timeout: 10))
@@ -212,8 +209,13 @@ nonisolated final class WorkspaceTests: XCTestCase {
 
     @MainActor
     private func settings() {
+        tap(app.buttons["Menu"].firstMatch)
+        shoot("12b-menu")
         tap(app.buttons["Settings"].firstMatch)
         shoot("13-settings")
+        open("Machines")
+        shoot("13b-machines")
+        back()
         tap(app.segmentedControls.buttons["Dark"])
         open("Projects")
         shoot("14-Projects")

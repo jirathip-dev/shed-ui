@@ -8,12 +8,14 @@ use shed_ui_core::place::parted;
 use shed_ui_core::shared::FILE;
 use shed_ui_core::{Access, Body, Project, Reply, Status, Thread, fmt};
 
+use super::branch::both;
 use super::launch::{Begun, By};
 use crate::bridge::THREAD;
 use crate::control::Ledger;
 use crate::db::{Held, Record};
 use crate::hub::{Hub, Live, SOURCE, Seat, World};
 use crate::repos::{beside, of_project};
+use crate::uploads::Unsent;
 use crate::{Error, fail, now};
 use shed_ui_forge::git;
 
@@ -329,10 +331,9 @@ impl Hub {
         let shed = self.shed();
         let late = self.is_late(id);
         if let Some(name) = self.running(id)?.filter(|_| !late) {
-            if let Some(session) = shed.get(&name)?.session {
-                self.keep_mode(id, &name, &session)?;
-            }
-            return self.give(id, &name, (prompt, begun), None);
+            let carry = self.at_hand(id, &name, begun.item)?;
+            self.may_begin(id, turn)?;
+            return self.give(id, &name, (prompt, begun), carry);
         }
         let record = self.world().live(id)?.record.clone();
         let (thread, name) = (record.thread.clone(), record.terminal.clone());
@@ -360,20 +361,19 @@ impl Hub {
             ..RunParams::default()
         };
         self.without_skills(&mut run, record.thread.project.as_deref())?;
-        let beside = record.thread.session.is_none().then(|| self.told_beside(id)).flatten();
+        let beside = self.first_told(&record);
         self.current(id, turn)?;
-        let (session, carry) = self.seated(record, &run, begun.item)?;
-        let carry = [carry, beside]
-            .into_iter()
-            .flatten()
-            .reduce(|a, b| format!("{b}\n\n{a}"));
+        let (session, carry) = self.seated(&record, &run, begun.item)?;
         self.keep_mode(id, &name, &session)?;
         if let Err(stopped) = self.may_begin(id, turn) {
             shed.close(&name).ok();
             return Err(stopped);
         }
-        self.give(id, &name, (prompt, begun), carry)?;
-        self.edit(id, |r| (r.carry, r.tip) = (None, None)).map(drop)
+        self.give(id, &name, (prompt, begun), both(carry, beside))
+    }
+
+    pub(super) fn first_told(&self, record: &Record) -> Option<String> {
+        record.untold.then(|| self.told_beside(&record.thread.id)).flatten()
     }
 
     fn give(
@@ -392,19 +392,26 @@ impl Hub {
             let mut world = self.world();
             let brief = session.and_then(|session| world.control_brief(id, &session));
             let (mark, part) = brief.unzip();
+            let carry = carry.filter(|_| world.live(id).is_ok_and(|l| l.record.owing()));
             for carry in [views, part, carry].into_iter().flatten() {
                 whole.text = format!("{carry}\n\n{}", whole.text);
             }
             world.fold(id)?.sent = Some(whole.text.clone());
             let hands = |ledger: &mut Ledger| ledger.hands_over(id, &whole.text, prompt, mark);
-            let change = |r: &mut Record| {
-                if let Some(out) = r.out.as_mut().filter(|o| o.item == begun.item) {
-                    out.text = Some(whole.text.clone());
-                }
-            };
-            world.keep_with(id, change, hands)?;
+            world.keep_with(id, |r| r.sends(begun.item, &whole.text), hands)?;
         }
-        self.hand_over(name, &whole, || self.may_begin(id, begun.turn))?;
+        let given = self.hand_over(name, &whole, || {
+            self.may_begin(id, begun.turn)?;
+            self.world().may_hear(id, prompt)
+        });
+        if let Err(Unsent::Unsure(_)) = &given {
+            self.world().note(id, |r| {
+                if let Some(ours) = r.out.as_mut().filter(|o| o.item == begun.item) {
+                    ours.unsure = true;
+                }
+            })?;
+        }
+        given?;
         self.arrived(id, begun.item)?;
         self.catch_exit(id);
         Ok(())
@@ -418,10 +425,6 @@ impl Hub {
             live.record.clone()
         };
         let mode = asking(record.thread.access, record.mode.as_ref(), &session.modes);
-        let chosen = mode.filter(|_| record.mode.is_none()).map(str::to_owned);
-        if record.asks_in != chosen {
-            self.world().keep(id, |r| r.asks_in = chosen)?;
-        }
         if let Some(mode) = mode
             && session.mode.as_deref() != Some(mode)
         {

@@ -3,10 +3,10 @@ use std::sync::{Arc, PoisonError};
 use std::time::{Duration, Instant};
 
 use shed_client::Calls as _;
-use shed_client::proto::{AcpSession, Policy, RunParams};
+use shed_client::proto::{AcpSession, RunParams, TerminalInfo};
 use shed_ui_core::call::StartThread;
 use shed_ui_core::crew::TOOK_OVER;
-use shed_ui_core::{Body, Event, Item, Reply, Thread, fmt};
+use shed_ui_core::{Access, Body, Event, Item, Reply, Thread, fmt};
 
 use crate::db::{Carry, Record, Tip};
 use crate::hub::{Hub, Live, Seat, World};
@@ -103,6 +103,19 @@ fn tip(thread: &str, items: &[Item]) -> Option<Tip> {
     })
 }
 
+fn moded(record: &Record) -> bool {
+    record.mode.is_some() || record.thread.access == Access::Ask
+}
+
+fn is_fork(info: &TerminalInfo) -> bool {
+    info.labels.get("lineage.kind").is_some_and(|k| k == "fork")
+}
+
+pub(super) fn both(carry: Option<String>, beside: Option<String>) -> Option<String> {
+    let all = [carry, beside].into_iter().flatten();
+    all.reduce(|a, b| format!("{b}\n\n{a}"))
+}
+
 impl Hub {
     fn session_at(&self, at: &Tip) -> Option<String> {
         let mut world = self.world();
@@ -134,34 +147,62 @@ impl Hub {
 
     pub(super) fn seated(
         &self,
-        record: Record,
+        record: &Record,
         run: &RunParams,
         item: u64,
     ) -> Result<(AcpSession, Option<String>), Error> {
         let shed = self.shed();
         let name = &record.terminal;
-        let moded = record.mode.is_some() || run.policy == Some(Policy::Ask);
-        if let Some(session) = record.tip.and_then(|t| self.session_at(&t)) {
+        let moded = moded(record);
+        if let Some(session) = record.tip.as_ref().and_then(|t| self.session_at(t)) {
             let branch = RunParams {
                 fork: Some(session),
                 replace: false,
                 ..run.clone()
             };
             if let Ok(info) = shed.run(&branch)
-                && info.labels.get("lineage.kind").is_some_and(|k| k == "fork")
+                && is_fork(&info)
                 && let Ok(session) = self.settled(name, moded)
             {
-                return Ok((session, record.thread.parent.map(|_| SIDE.to_owned())));
+                return Ok((session, self.carried(record, &info, item)?));
             }
         }
-        shed.run(run)?;
+        let info = shed.run(run)?;
         let session = self.settled(name, moded)?;
-        let carry = record.carry.map(|c| self.recalled(&record.thread.id, c, item));
-        Ok((session, carry.transpose()?.flatten()))
+        Ok((session, self.carried(record, &info, item)?))
+    }
+
+    fn carried(&self, record: &Record, info: &TerminalInfo, item: u64) -> Result<Option<String>, Error> {
+        if record.carry.is_none() && record.tip.is_none() {
+            return Ok(None);
+        }
+        if is_fork(info) {
+            return Ok(record.thread.parent.as_ref().map(|_| SIDE.to_owned()));
+        }
+        let carry = record.carry.clone().map(|c| self.recalled(&record.thread.id, c, item));
+        Ok(carry.transpose()?.flatten())
+    }
+
+    pub(super) fn at_hand(&self, id: &str, name: &str, item: u64) -> Result<Option<String>, Error> {
+        let record = self.world().live(id)?.record.clone();
+        let info = self.shed().get(name)?;
+        let moded = moded(&record);
+        let session = match info.session.clone() {
+            Some(session) => self.known(name, session, moded)?,
+            None => self
+                .settled(name, moded)
+                .inspect_err(|_| drop(self.shed().close(name)))?,
+        };
+        self.keep_mode(id, name, &session)?;
+        Ok(both(self.carried(&record, &info, item)?, self.first_told(&record)))
     }
 
     pub(super) fn settled(&self, name: &str, moded: bool) -> Result<AcpSession, Error> {
         let session = self.shed().ready(name, READY_SECS)?;
+        self.known(name, session, moded)
+    }
+
+    fn known(&self, name: &str, session: AcpSession, moded: bool) -> Result<AcpSession, Error> {
         if !moded {
             return Ok(session);
         }
@@ -292,7 +333,8 @@ impl Hub {
             },
         )?;
         let clear = |r: &mut Record| {
-            (r.carry, r.tip, r.thread.session) = (None, None, None);
+            r.owes(None, None);
+            r.thread.session = None;
             (r.thread.used, r.thread.window) = (0, 0);
         };
         let thread = world.edit(id, &emit, clear)?;
@@ -317,8 +359,8 @@ impl Hub {
         let text = format!("{TOOK_OVER}{}", fmt::agent_name(&agent));
         world.say(id, &emit, Body::Note { text })?;
         let thread = world.edit(id, &emit, |r| {
-            (r.carry, r.tip, r.mode, r.thread.session) = (Some(Carry::Talk), None, None, None);
-            r.asks_in = None;
+            r.owes(Some(Carry::Talk), None);
+            (r.mode, r.thread.session) = (None, None);
             (r.thread.agent, r.thread.model, r.thread.effort) = (agent, model, None);
             (r.thread.used, r.thread.window) = (0, 0);
             (r.thread.limit, r.thread.error) = (None, None);

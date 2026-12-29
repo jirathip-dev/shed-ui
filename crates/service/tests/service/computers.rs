@@ -236,7 +236,7 @@ fn an_agent_asks_for_a_link_and_hears_of_it() {
             .store()
             .thread(&id)
             .filter(|t| t.status == Status::Idle)
-            .map(|_| ())
+            .map(|t| assert_eq!(t.asks, None, "nobody waits for the answer"))
     });
     let code = code(&there);
     let args = [

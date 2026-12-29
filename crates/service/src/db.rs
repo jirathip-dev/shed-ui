@@ -12,7 +12,7 @@ use rusqlite::{Connection, Transaction, params};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use shed_ui_core::shelf::group_name;
-use shed_ui_core::{Approval, Body, Item, Project, Stand, Status, Thread, WorkedIn};
+use shed_ui_core::{Approval, Body, Item, Limit, Project, Stand, Status, Thread, WorkedIn};
 
 use crate::calls::owner;
 use crate::early::{ROOM, Start};
@@ -20,27 +20,12 @@ use crate::far::{Entry, Errand, Trip, Way, Word};
 use crate::watch::Watch;
 use crate::{Error, fail, now};
 use held::LAST;
-pub use held::{Held, News, new_key};
-
-/// A prompt on its way to the agent, with its entry in the timeline.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Out {
-    pub prompt: Held,
-    pub item: u64,
-    /// Its place among those that waited, when it did.
-    #[serde(default)]
-    pub from: Option<usize>,
-    /// The whole text as the agent gets it, once that is known.
-    #[serde(default)]
-    pub text: Option<String>,
-    /// The agent has it, but did not start on it yet.
-    #[serde(default)]
-    pub handed: bool,
-}
+pub use held::{Held, News, Out, astray, new_key};
 
 /// A message that went into the running turn, until shed says what became of it.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
+#[expect(clippy::struct_excessive_bools, reason = "each flag is set on its own")]
 pub struct Joining {
     pub item: u64,
     pub prompt: Held,
@@ -52,6 +37,10 @@ pub struct Joining {
     pub handed: bool,
     /// It was too late and begins the next turn.
     pub next: bool,
+    /// An older message begins its turn before it.
+    pub passed: bool,
+    /// Its text brings what the agent had to hear first.
+    pub brings: bool,
 }
 
 /// The mark that a stop leaves on a thread at the tap. It goes when shed refuses that stop or the turn it is for is over.
@@ -116,14 +105,14 @@ pub struct Record {
     pub held: Vec<Held>,
     /// The agent mode the user picked, which wins over the one [`shed_ui_core::Access`] asks for.
     pub mode: Option<String>,
-    /// The mode the service itself chose for an agent that asks first.
-    pub asks_in: Option<String>,
     /// The repository a worktree belongs to.
     pub repo: Option<String>,
     /// What a new session has to hear first: all that stands here, or a text from elsewhere.
     pub carry: Option<Carry>,
     /// Where it branched off, until its own session starts.
     pub tip: Option<Tip>,
+    /// Its agent got no message since its session is new, so it was not told of the folders beside its own.
+    pub untold: bool,
     /// What its agent waits for the user to approve.
     pub approval: Option<Approval>,
     /// How often it went on by itself since a usage limit stopped it.
@@ -244,26 +233,27 @@ impl Record {
         }
     }
 
-    /// Note that a turn begins, so nothing of the one before it is open.
-    pub fn begins(&mut self) {
-        (self.out, self.end, self.resets, self.why) = (None, None, None, None);
-    }
-
-    /// Have messages wait again that the agent may not have got, until the person sends them. Whoever asked to send one before does not find it any more.
-    pub fn wait_again(&mut self, lost: Vec<Joining>) {
-        let by_hand = |j: Joining| Held {
-            key: new_key(),
-            by_hand: true,
-            ..j.prompt
-        };
-        self.held.splice(0..0, lost.into_iter().map(by_hand));
-    }
-
     /// Have a prompt wait again that was on its way when the service stopped.
     pub fn recovered(&mut self) -> Option<Out> {
+        if let Some(passed) = self.turned_back(None) {
+            if let Some(end) = self.end.take_if(|_| self.joining.is_empty()) {
+                let limit = end.limited.then(|| Limit {
+                    since: now(),
+                    resets: self.resets,
+                    ..Limit::default()
+                });
+                self.thread.limit = limit.or(self.thread.limit.take());
+                self.ends(if end.failed { Status::Failed } else { Status::Idle }, false);
+            }
+            return Some(passed);
+        }
         self.out.take_if(|_| self.thread.status != Status::Starting);
         let out = self.out.take_if(|o| !o.handed)?;
-        self.doubt = Some(out.clone()).filter(|o| o.text.is_some());
+        let first = Out {
+            from: Some(0),
+            ..out.clone()
+        };
+        self.doubt = Some(first).filter(|o| o.text.is_some());
         if out.prompt.news.is_some() {
             if self.thread.status == Status::Starting {
                 self.ends(Status::Idle, false);
@@ -317,6 +307,9 @@ impl Record {
         self.thread.unsent = waits.then(|| was.unsent.unwrap_or(now));
         let works = self.thread.status == Status::Working;
         self.thread.doing.take_if(|_| !works);
+        let own = || self.approval.as_ref().map(|card| card.heading().to_owned());
+        let asks = self.thread.status == Status::Approval;
+        self.thread.asks = own().or(self.thread.asks.take()).filter(|_| asks);
         self.thread.sign_on();
         self.thread.stay_in_control();
     }

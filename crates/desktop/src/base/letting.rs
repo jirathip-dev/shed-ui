@@ -6,7 +6,7 @@ pub enum Letting {
     Never,
 }
 
-const RETURN: [&str; 30] = [
+const RETURN: [&str; 29] = [
     "around::Back",
     "around::Forward",
     "around::LastThread",
@@ -20,7 +20,6 @@ const RETURN: [&str; 30] = [
     "composer::PickModel",
     "far::MoveThread",
     "glass::ShowDevices",
-    "home::OpenHome",
     "linked::LinkItem",
     "projects::AddProject",
     "projects::PickFolder",

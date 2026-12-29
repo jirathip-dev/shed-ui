@@ -240,7 +240,8 @@ impl Hub {
         (to, code): (&Computer, Option<Code>),
     ) -> Result<Moved, Lost> {
         let thread = &record.thread;
-        let items = recent(self.world().fold(&thread.id)?.items.clone());
+        let items = self.world().fold(&thread.id)?.items.clone();
+        let items = recent(items.into_iter().map(crate::gone::as_text).collect());
         let files = self.attached(&items);
         let mut load = Load {
             key: thread.id.clone(),

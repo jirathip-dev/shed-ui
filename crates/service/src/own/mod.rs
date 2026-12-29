@@ -5,7 +5,6 @@ mod computers;
 mod control;
 mod devices;
 mod guides;
-mod home;
 mod issues;
 mod linked;
 mod mcp;
@@ -14,7 +13,6 @@ mod secret;
 mod sketches;
 mod tasks;
 mod threads;
-mod widgets;
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -27,7 +25,6 @@ pub use browser::Asked;
 pub use computers::{CARD, MOVE};
 pub use mcp::{answer, lacking, serve, talk};
 pub use threads::{change_when, changes, pick, state, stopped};
-pub use widgets::{listed as cards, made, takes as card_takes};
 
 use crate::auth::hash;
 use crate::hub::Hub;
@@ -80,7 +77,7 @@ pub const GROUPS: &[Group] = &[
     Group {
         id: CONTROL,
         name: "Control thread",
-        about: "Keep a note and choose its news. Only the control thread gets these",
+        about: "Keep a note, choose its news and see what is open. Only the control thread gets these",
         tools: control::TOOLS,
     },
     Group {
@@ -94,12 +91,6 @@ pub const GROUPS: &[Group] = &[
         name: "Review guides",
         about: "Write and read the guides of pull requests",
         tools: guides::TOOLS,
-    },
-    Group {
-        id: "home",
-        name: "Home",
-        about: "Write the headline of Home, a few words under a thread, and entries for other work",
-        tools: home::TOOLS,
     },
     Group {
         id: "issues",
@@ -148,12 +139,6 @@ pub const GROUPS: &[Group] = &[
         name: "Views from servers",
         about: "Show what an MCP server draws for its tools",
         tools: &[],
-    },
-    Group {
-        id: "widgets",
-        name: "Cards",
-        about: "Make cards for Home, which also go on your phone's Home Screen",
-        tools: widgets::TOOLS,
     },
 ];
 

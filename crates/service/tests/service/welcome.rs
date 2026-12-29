@@ -1,7 +1,8 @@
-use crate::rig::{rig, rows};
+use crate::rig::{rig, rows, until};
 use serde_json::json;
 use shed_client::proto::flow::account::State;
 use shed_client::proto::{Method, Provider};
+use shed_ui_core::Progress;
 
 #[test]
 fn a_new_computer_is_led_from_an_agent_to_a_project() {
@@ -59,4 +60,14 @@ fn an_agent_without_an_account_asks_to_sign_in() {
         ("Sign in", "account.login")
     );
     assert_eq!(page.actions[0].name, "Start without an agent");
+    let says = |want: &str| {
+        until(want, || {
+            let steps = rig.session.store().first_steps().unwrap().steps;
+            (steps[0].about == want).then_some(steps[0].progress)
+        })
+    };
+    assert_eq!(says("Claude is not signed in"), Progress::Open);
+    rig.shed.answer(Method::AccountLs, json!([]));
+    rig.page("welcome");
+    assert_eq!(says("Claude is ready"), Progress::Done);
 }

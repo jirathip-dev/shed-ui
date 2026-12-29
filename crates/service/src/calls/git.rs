@@ -177,10 +177,10 @@ impl Hub {
         }
         world.fold(id)?;
         world.catch_up()?;
-        world.show_missed(id)?;
         let mut record = world.live(id)?.record.clone();
         let old = record.thread.session.take();
-        (record.approval, record.carry, record.tip) = (None, Some(Carry::Talk), None);
+        record.approval = None;
+        record.owes(Some(Carry::Talk), None);
         (record.thread.used, record.thread.window) = (0, 0);
         world.hide(old)?;
         let items = world.fold(id)?.items.iter().map(|i| i.id);

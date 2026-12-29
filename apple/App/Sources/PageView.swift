@@ -183,6 +183,7 @@ struct PageView: View {
 
     private func take(_ outcome: Outcome) {
         if let link = safeLink(outcome.link) { openURL(link) }
+        if let text = outcome.copy { UIPasteboard.general.string = text }
         if let ask = outcome.ask {
             asking = Asked(action: ask, note: outcome.text)
         } else if let text = outcome.text {

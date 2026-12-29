@@ -1,21 +1,27 @@
 use shed_client::proto::AcpSession;
 use shed_ui_core::{Event, Named};
 
-use crate::hub::{Live, World};
-
-impl World {
-    /// Note that nothing is heard from shed, so nobody knows any more in which mode an agent runs.
-    pub fn lose_touch(&mut self) {
-        self.hears = false;
-        self.threads.values_mut().for_each(|l| l.moded = false);
-    }
-}
+use crate::hub::Live;
 
 impl Live {
+    pub fn asked(&self, id: &str) -> Event {
+        Event::Approval {
+            thread: id.to_owned(),
+            approval: self.waiting(),
+        }
+    }
+
+    pub fn waits(&self, id: &str) -> Event {
+        Event::Queue {
+            thread: id.to_owned(),
+            queued: self.record.queued(),
+            keys: self.record.keys(),
+        }
+    }
+
     /// Forget what the agent offered, before another one takes its place.
     pub fn forget_offers(&mut self) {
         (self.modes, self.mode, self.commands) = (Vec::new(), None, Vec::new());
-        self.moded = false;
     }
 
     pub fn offers(&self, id: &str) -> Event {
@@ -52,10 +58,9 @@ impl Live {
         self.hear_mode(s.mode.as_deref());
     }
 
-    /// Take over the mode that shed names. Without a name the last one stays for show, but nobody knows it any more.
+    /// Take over the mode that shed names. Without a name the last one stays for show.
     pub fn hear_mode(&mut self, mode: Option<&str>) {
         let named = mode.filter(|m| !m.is_empty()).map(str::to_owned);
-        self.moded = named.is_some();
         self.mode = named.or(self.mode.take());
     }
 }

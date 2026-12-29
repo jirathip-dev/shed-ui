@@ -171,10 +171,6 @@ impl Chat {
             Row::Sketch { id, sketch } => self.drawn(id, Drawn::Sketch(sketch), window, cx),
             Row::Applet { id, applet } => self.drawn(id, Drawn::Applet(applet), window, cx),
             Row::Chart { id, chart } => chart_card(&id.to_string(), &chart, cx),
-            Row::Board { id, board } => {
-                let slot = Slot::Board(id.to_string(), board, String::new());
-                div().children(fill(&self.here, &slot, window, cx)).into_any_element()
-            }
             Row::Note { text, .. } => {
                 let t = Theme::of(cx);
                 div()

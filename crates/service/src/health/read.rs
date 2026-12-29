@@ -5,6 +5,7 @@ use shed_ui_forge::fit::Unfit;
 use shed_ui_forge::git;
 
 const LEAST_DISK: u64 = 5_000_000_000;
+const SPARE: u64 = 1_000_000_000;
 const CRITICAL: u32 = 4;
 const LEAST_MEMORY: f64 = 5.;
 const MOST_LOAD: f64 = 4.;
@@ -24,6 +25,25 @@ pub struct Reading {
     pub processors: Option<f64>,
     /// Why its git cannot be used.
     pub git: Option<Unfit>,
+}
+
+const ROUNDS: u32 = 10;
+
+/// Whether the git here can be used, looked at again every few minutes: somebody may repair it, or break it.
+#[derive(Debug, Default)]
+pub struct Fit {
+    rounds: u32,
+    pub git: Option<Unfit>,
+}
+
+impl Fit {
+    /// Let a round pass, and look when it is time.
+    pub fn round(&mut self, look: impl FnOnce() -> Option<Unfit>) {
+        if self.rounds == 0 {
+            self.git = look();
+        }
+        self.rounds = (self.rounds + 1) % ROUNDS;
+    }
 }
 
 fn said(program: &str, args: &[&str]) -> String {
@@ -83,6 +103,11 @@ fn linux(meminfo: &str, loadavg: &str, processors: f64) -> Reading {
     }
 }
 
+/// Whether a disk with so much free space is almost full. One that was needs a bit more to be fine again.
+pub const fn almost_full(free: u64, was: bool) -> bool {
+    free < LEAST_DISK + if was { SPARE } else { 0 }
+}
+
 impl Reading {
     /// Ask the system.
     pub fn now(data: &Path) -> Self {
@@ -118,6 +143,12 @@ impl Reading {
         }
     }
 
+    /// The work waiting for each processor, when it is more than the computer can do at once.
+    #[must_use]
+    pub fn too_much(&self) -> Option<f64> {
+        self.load.filter(|l| *l > MOST_LOAD)
+    }
+
     /// What the person should know about. A computer that is only busy says nothing.
     #[must_use]
     pub fn strains(&self) -> Vec<Strain> {
@@ -134,25 +165,18 @@ impl Reading {
                 format!("{free}Agents may be slow or be ended"),
             )
         });
-        let disk = self.disk.filter(|free| *free < LEAST_DISK).map(|free| {
+        let disk = self.disk.filter(|free| almost_full(*free, false)).map(|free| {
             strain(
                 "disk",
                 "Almost out of disk space",
                 format!("{} left where threads and worktrees are kept", fmt::size(free)),
             )
         });
-        let load = self.load.filter(|l| *l > MOST_LOAD).map(|l| {
-            strain(
-                "load",
-                "The computer is overloaded",
-                format!("{l:.0} tasks wait for each processor"),
-            )
-        });
         let git = self
             .git
             .clone()
             .map(|unfit| strain("git", "Git does not work here", unfit.why));
-        [memory, disk, load, git].into_iter().flatten().collect()
+        [memory, disk, git].into_iter().flatten().collect()
     }
 }
 
@@ -186,6 +210,7 @@ mod tests {
             load: Some(MOST_LOAD),
             ..Reading::default()
         };
+        assert_eq!(calm.too_much(), None);
         assert!(calm.strains().is_empty() && Reading::default().strains().is_empty());
         let bad = Reading {
             pressed: true,
@@ -197,9 +222,35 @@ mod tests {
         let all = bad.strains();
         assert_eq!(
             all.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(),
-            ["memory", "disk", "load", "git"]
+            ["memory", "disk", "git"]
         );
+        assert_eq!(bad.too_much(), Some(9.));
         assert_eq!(all[1].about, "1.0 GB left where threads and worktrees are kept");
+    }
+
+    #[test]
+    fn a_disk_that_was_almost_full_needs_a_bit_more_space_to_be_fine_again() {
+        let full = |free, was| almost_full(free, was);
+        assert!(full(LEAST_DISK - 1, false) && !full(LEAST_DISK, false));
+        assert!(full(LEAST_DISK, true) && !full(LEAST_DISK + SPARE, true));
+    }
+
+    #[test]
+    fn git_is_looked_at_again_so_that_a_repair_and_a_new_fault_are_seen() {
+        let mut fit = Fit::default();
+        let mut look = |found: Option<Unfit>| {
+            let mut asked = 0;
+            for _ in 0..ROUNDS {
+                fit.round(|| {
+                    asked += 1;
+                    found.clone()
+                });
+            }
+            (asked, fit.git.is_some())
+        };
+        assert_eq!(look(Some(Unfit::default())), (1, true));
+        assert_eq!(look(None), (1, false));
+        assert_eq!(look(Some(Unfit::default())), (1, true));
     }
 
     #[test]

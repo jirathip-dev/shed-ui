@@ -153,7 +153,12 @@ impl Hub {
 
     pub(super) fn brief(&self, prompt: &Held) -> Result<Held, Error> {
         let mut lines = Vec::new();
-        for id in threads_in(&prompt.text) {
+        let named = if prompt.reports() {
+            Vec::new()
+        } else {
+            threads_in(&prompt.text)
+        };
+        for id in named {
             if self.world().thread(&id).is_err() {
                 continue;
             }

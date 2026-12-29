@@ -1,7 +1,7 @@
 pub mod aim;
 pub mod applet;
-pub mod board;
 pub mod call;
+pub mod card;
 pub mod checks;
 pub mod control;
 pub mod crew;
@@ -9,6 +9,7 @@ pub mod deed;
 pub mod diff;
 pub mod face;
 pub mod film;
+pub mod first;
 pub mod fleet;
 pub mod fmt;
 pub mod folders;
@@ -17,7 +18,6 @@ pub mod glass;
 pub mod graph;
 pub mod helpers;
 pub mod highlight;
-pub mod home;
 pub mod job;
 pub mod keys;
 pub mod linked;
@@ -45,25 +45,27 @@ pub mod store;
 pub mod strain;
 pub mod tex;
 pub mod timeline;
+pub mod warning;
 pub mod web;
+pub mod why;
 
 /// The protocol a request asks for to become a connection to a server on the service's computer.
 pub const TUNNEL: &str = "shed-ui-tunnel";
 
 pub use applet::Applet;
-pub use board::{Board, Poke, Push, Slab};
 pub use call::{
-    AppletCall, BoardCall, BrowserCall, Command, DeviceCall, Dir, FilesCall, Found, GitCall, GlassCall, Inside,
-    LimitCall, PageCall, ProjectCall, Reply, ShelfCall, TerminalCall, ThreadCall, WriteCall,
+    AppletCall, BrowserCall, Command, DeviceCall, Dir, FilesCall, Found, GitCall, GlassCall, Inside, LimitCall,
+    PageCall, ProjectCall, Reply, ShelfCall, TerminalCall, ThreadCall, WriteCall,
 };
+pub use card::{Card, Push, Slab};
 pub use crew::Hand;
 pub use deed::{Before, Deed, Doing, Stand};
+pub use first::{Beginning, FirstStep, FirstSteps, Progress};
 pub use fleet::{Fleet, Moved};
 pub use git::*;
 pub use glass::{Glass, Touch};
 pub use graph::Graph;
 pub use helpers::{Helper, Team, Worker};
-pub use home::Home;
 pub use job::{Did, Job, Work};
 pub use linked::{Linked, Pull, Pulls, Tie};
 pub use mention::{Offer, OfferKind};
@@ -80,3 +82,5 @@ pub use sketch::Sketch;
 pub use speech::{Speech, Uttered};
 pub use store::Store;
 pub use strain::Strain;
+pub use warning::Warning;
+pub use why::Why;

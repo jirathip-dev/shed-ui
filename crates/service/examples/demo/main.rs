@@ -312,6 +312,7 @@ async fn computer(at: &Path, name: Option<&str>, wanted: u16, full: bool) -> Res
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn Error>> {
     let full = std::env::args().nth(2).is_some_and(|word| word == "full");
+    let warns = std::env::args().nth(3).is_some_and(|word| word == "warn");
     let port: u16 = std::env::args().nth(1).map_or(Ok(7797), |p| p.parse())?;
     let dir = tempfile::tempdir()?;
     let repo = repository(dir.path(), "hello")?;
@@ -331,6 +332,9 @@ async fn main() -> Result<(), Box<dyn Error>> {
         let at = dir.path().to_owned();
         let filled = tokio::task::spawn_blocking(move || {
             let done = scenes::fill(&here, &at).and_then(|()| studio::fill(&here, &there.0, there.1, &at));
+            if done.is_ok() && warns {
+                studio::fills_up(&here, &there.0);
+            }
             done.map_err(|e| e.to_string())
         });
         filled.await??;

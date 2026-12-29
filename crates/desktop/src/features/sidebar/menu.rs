@@ -288,6 +288,12 @@ impl Sidebar {
             ),
             item("rename", Some(Icon::Edit), "Rename…", false, cx).on_click(rename),
             Self::retitle(thread, cx),
+            page(
+                "report",
+                Icon::Alert,
+                "Report a problem…",
+                format!("report/{}/Mac {}", thread.id, env!("CARGO_PKG_VERSION")),
+            ),
         ]
     }
 

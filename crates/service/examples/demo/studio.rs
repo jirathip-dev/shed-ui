@@ -8,13 +8,23 @@ use serde_json::{Value, json};
 use shed_client::proto::RunParams;
 use shed_ui_core::page::Block;
 use shed_ui_core::{Arg, PageCall, ProjectCall, Reply, Stand, Status};
-use shed_ui_service::Hub;
+use shed_ui_service::{Hub, Reading};
 
 use crate::scenes::{Act, CLAUDE, Outcome, Work, acts, started, wait};
 
 const PROJECT: &str = "harbour";
 
 static DOORS: Mutex<BTreeMap<String, (String, String)>> = Mutex::new(BTreeMap::new());
+
+pub(crate) fn fills_up(hub: &Arc<Hub>, there: &Arc<Hub>) {
+    there.feel(Reading {
+        disk: Some(4_200_000_000),
+        ..Reading::default()
+    });
+    for computer in hub.snapshot().fleet.computers {
+        hub.ask_how(&computer.id);
+    }
+}
 
 /// Remember where the agent of a thread finds the tools of shed-ui.
 pub fn learn(params: &RunParams) {

@@ -1,8 +1,8 @@
-use crate::rig::{rig, texts, until};
+use crate::rig::{Rig, kept, rig, serve, texts, until};
 use serde_json::json;
 use shed_client::proto::Method;
 use shed_ui_core::call::StartThread;
-use shed_ui_core::{Reply, ThreadCall};
+use shed_ui_core::{Reply, Status, ThreadCall};
 
 #[test]
 fn a_side_chat_knows_the_conversation_and_goes_with_its_thread() {
@@ -239,4 +239,89 @@ fn a_helper_of_a_side_chat_goes_and_comes_back_with_the_thread_at_the_top() {
     });
     let left: Vec<String> = rig.hub.snapshot().threads.into_iter().map(|t| t.id).collect();
     assert_eq!(left, [other]);
+}
+
+fn aside(rig: &Rig, id: &str) -> String {
+    let start = StartThread {
+        text: "Which label?".into(),
+        beside: Some(id.into()),
+        ..StartThread::default()
+    };
+    let Reply::Thread { thread } = rig.call(ThreadCall::Start(start)) else {
+        panic!()
+    };
+    thread.id
+}
+
+fn on(id: &str, text: &str) -> ThreadCall {
+    ThreadCall::Send {
+        thread: id.into(),
+        text: text.into(),
+        files: Vec::new(),
+        now: false,
+    }
+}
+
+#[test]
+fn a_side_chat_hears_what_it_is_once_whether_its_agent_forks_or_not() {
+    for forks in [false, true] {
+        let rig = rig();
+        let id = rig.start(&rig.project(false), false).id;
+        rig.finish(&id, "Fix the login page", "It needs a label");
+        rig.shed.with(|w| {
+            let session = w.terminal(&format!("ui-{id}")).unwrap().session.as_mut().unwrap();
+            session.capabilities.fork = Some(forks);
+        });
+        let aside = aside(&rig, &id);
+        let whole = until("its prompt", || {
+            rig.prompts().into_iter().find(|p| p.contains("Which label?"))
+        });
+        assert_eq!(
+            (whole.contains("side question"), whole.contains("It needs")),
+            (true, !forks)
+        );
+        rig.turn(&aside, &whole, "The first");
+        until("the end", || {
+            (!rig.hub.world().thread(&aside).unwrap().status.busy()).then_some(())
+        });
+        rig.call(on(&aside, "And the second?"));
+        let next = until("the next prompt", || {
+            rig.prompts().into_iter().find(|p| p.contains("And the second?"))
+        });
+        assert!(!next.contains("side question"), "{next}");
+    }
+}
+
+#[test]
+fn a_conversation_goes_along_until_the_agent_is_known_to_have_it() {
+    for known in [false, true] {
+        let rig = rig();
+        let id = rig.start(&rig.project(false), false).id;
+        rig.finish(&id, "Fix the login page", "It needs a label");
+        rig.shed.hold(Method::Send, None);
+        let aside = aside(&rig, &id);
+        let whole = until("the handover", || {
+            let out = rig.hub.world().live(&aside).unwrap().record.out.clone();
+            out.and_then(|o| o.text)
+        });
+        let data = kept(&rig);
+        rig.shed.release(Method::Send, None);
+        let receipt = until("the receipt", || {
+            let record = rig.hub.world().live(&aside).unwrap().record.clone();
+            record.out.as_ref().is_some_and(|o| o.handed).then_some(record)
+        });
+        assert_eq!((receipt.carry, receipt.untold), (None, false));
+        let (hub, _url, session, _runtime) = serve(&rig.shed, &data);
+        if known {
+            rig.turn(&aside, &whole, "The first");
+            until("the answer", || {
+                (hub.world().thread(&aside).unwrap().status == Status::Idle).then_some(())
+            });
+        }
+        assert_eq!(hub.world().live(&aside).unwrap().record.carry.is_none(), known);
+        let before = rig.prompts().len();
+        session.call(on(&aside, "And the second?")).unwrap();
+        let next = until("the next prompt", || rig.prompts().get(before).cloned());
+        assert_eq!(next.contains("It needs a label"), !known);
+    }
 }

@@ -3,7 +3,6 @@ use std::collections::BTreeSet;
 use serde::{Deserialize, Serialize};
 
 use crate::applet::Applet;
-use crate::board::Board;
 use crate::fmt;
 use crate::graph::Graph;
 use crate::model::{Body, Item, Step, Tool};
@@ -65,10 +64,6 @@ pub enum Row {
         id: u64,
         chart: Graph,
     },
-    Board {
-        id: u64,
-        board: Board,
-    },
 }
 
 impl Row {
@@ -84,8 +79,7 @@ impl Row {
             | Self::Note { id, .. }
             | Self::Sketch { id, .. }
             | Self::Applet { id, .. }
-            | Self::Chart { id, .. }
-            | Self::Board { id, .. } => *id,
+            | Self::Chart { id, .. } => *id,
         }
     }
 }
@@ -156,7 +150,7 @@ fn single(item: &Item) -> Option<Row> {
         Body::Sketch(sketch) => Row::Sketch { id, sketch },
         Body::Applet(applet) => Row::Applet { id, applet },
         Body::Chart(chart) => Row::Chart { id, chart },
-        Body::Board(board) => Row::Board { id, board },
+        Body::Card(card) => Row::Note { id, text: card.text() },
         Body::Tool(_) | Body::TurnEnd { .. } => return None,
     })
 }
@@ -279,7 +273,7 @@ pub fn rows(items: &[Item], open: &BTreeSet<u64>, noise: Noise) -> Vec<Row> {
             let shown = |i: &&Item| {
                 matches!(
                     i.body,
-                    Body::Applet(_) | Body::Board(_) | Body::Chart(_) | Body::Sketch(_)
+                    Body::Applet(_) | Body::Card(_) | Body::Chart(_) | Body::Sketch(_)
                 )
             };
             let shown = done.iter().filter(shown).cloned();

@@ -11,7 +11,7 @@ use shed_ui_core::{Access, Outcome, Reply, fmt};
 use shed_ui_forge::{git, text};
 
 use super::room::{Room, Weight, best};
-use super::{Computer, SLOW, client, repository};
+use super::{Computer, Heard, SLOW, client, repository};
 use crate::hub::Hub;
 use crate::outside::{Level, MOST, SILENT};
 use crate::{Error, fail};
@@ -220,7 +220,11 @@ impl Hub {
                 "access": if start.access == Access::Full { "full" } else { "ask" },
             });
             match computer.begin(needs.most, "thread_start", &given) {
-                Ok(told) => new.push(text(&told.map_err(no)?, "/structuredContent/thread")),
+                Ok(told) => {
+                    let thread = text(&told.map_err(no)?, "/structuredContent/thread");
+                    self.told_there(computer, &thread, Heard::Works(&start.text));
+                    new.push(thread);
+                }
                 Err(lost) if goal.repeats && once.is_some() => return Err(Error::open(&lost.0)),
                 Err(_) => return Err(unsure(&computer.name)),
             }

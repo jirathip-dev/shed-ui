@@ -1,5 +1,5 @@
 use serde::{Deserialize, Serialize};
-use shed_ui_core::{BoardCall, Command, ThreadCall};
+use shed_ui_core::{Command, ThreadCall};
 
 /// A file that goes with a message: already sent, or its bytes.
 #[derive(Debug, Clone)]
@@ -73,7 +73,6 @@ impl Letter {
     pub(crate) fn touches(&self) -> Touches<'_> {
         match &self.command {
             Command::Thread(ThreadCall::Start(start)) => start.beside.as_deref().map_or(Touches::New, Touches::Thread),
-            Command::Board(BoardCall::Poke { board, .. }) => Touches::Card(board),
             _ => self.thread().map_or(Touches::Anything, Touches::Thread),
         }
     }
@@ -91,7 +90,6 @@ impl Letter {
 pub(crate) enum Touches<'a> {
     New,
     Thread(&'a str),
-    Card(&'a str),
     Anything,
 }
 

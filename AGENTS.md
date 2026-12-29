@@ -44,7 +44,7 @@ cargo run -p shed-ui-service --example demo 7811
 SHED_UI_PORT=7811 SHED_UI_DATA=<the folder the demo prints> cargo run -p shed-ui-desktop
 ```
 
-The demo has its own project, a pretend agent and a pretend `gh`. With `full` after the port it has threads in every state too, and a second computer, "Studio", with agents that work for one of them. It needs no account and prints an address and a pairing
+The demo has its own project, a pretend agent and a pretend `gh`. With `full` after the port it has threads in every state too, and a second computer, "Studio", with agents that work for one of them. With `full warn` the disk of Studio is almost full, for the warning at the top. It needs no account and prints an address and a pairing
 code for the iPhone app. With `--features shots` and `SHED_UI_SHOTS=<file>` the macOS app plays a script and saves what the
 window draws: `crates/desktop/src/window/shots.rs` lists the steps.
 

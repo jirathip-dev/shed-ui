@@ -1,13 +1,12 @@
 use serde::{Deserialize, Serialize};
 
 use crate::applet::Applet;
-use crate::board::Board;
+use crate::card::Card;
 use crate::crew::Hand;
 use crate::deed::Doing;
 use crate::fleet::{Fleet, Moved};
 use crate::graph::Graph;
 use crate::helpers::Helper;
-use crate::home::Home;
 use crate::job::Job;
 use crate::linked::Linked;
 use crate::mention;
@@ -16,6 +15,8 @@ use crate::screen::Screen;
 use crate::shared::{Extent, Script, Shared};
 use crate::sketch::Sketch;
 use crate::strain::Strain;
+use crate::warning::Warning;
+use crate::why::Why;
 
 /// A folder threads run in.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -124,6 +125,12 @@ pub struct Thread {
     pub unread: bool,
     #[serde(skip_serializing_if = "unset")]
     pub error: Option<String>,
+    /// What its agent asks the person, while it waits for the answer.
+    #[serde(skip_serializing_if = "unset")]
+    pub asks: Option<String>,
+    /// Why it needs the person. A list of an app fills this in; the service does not send it.
+    #[serde(skip)]
+    pub why: Option<Why>,
     /// The agent's own session, kept so a stopped thread can resume.
     #[serde(skip_serializing_if = "unset")]
     pub session: Option<String>,
@@ -250,7 +257,8 @@ pub enum Body {
     Chart(Graph),
     Sketch(Sketch),
     Applet(Applet),
-    Board(Board),
+    #[serde(rename = "board")]
+    Card(Card),
     TurnEnd {
         secs: u64,
         reason: String,
@@ -383,6 +391,9 @@ pub struct Agent {
     /// Its own modes, as its last session told them.
     #[serde(default)]
     pub modes: Vec<Named>,
+    /// None of its accounts is signed in, as far as the service knows.
+    #[serde(default)]
+    pub signed_out: bool,
 }
 
 /// A paired client.
@@ -421,9 +432,9 @@ pub struct Snapshot {
     pub strains: Vec<Strain>,
     #[serde(default)]
     pub fleet: Fleet,
-    /// The first screen; none from an older service.
-    #[serde(default, deserialize_with = "crate::home::lenient")]
-    pub home: Option<Home>,
+    /// What went wrong beside the threads, as long as it lasts.
+    #[serde(default)]
+    pub warnings: Vec<Warning>,
 }
 
 /// One entry of a folder.
@@ -499,8 +510,8 @@ pub enum Event {
     Strains {
         strains: Vec<Strain>,
     },
-    Home {
-        home: Box<Home>,
+    Warnings {
+        warnings: Vec<Warning>,
     },
 }
 

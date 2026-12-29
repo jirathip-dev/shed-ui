@@ -22,6 +22,7 @@ struct ShedUIApp: App {
             .environment(model)
             .tint(Tone.primary)
             .preferredColorScheme(look.scheme)
+            .task { Common.tidy() }
             .onChange(of: phase) {
                 if phase == .active {
                     model.rest(false)
@@ -29,7 +30,6 @@ struct ShedUIApp: App {
                     Pushes.follow()
                     Task {
                         await model.collect()
-                        await model.tile()
                         await model.measure()
                     }
                 }

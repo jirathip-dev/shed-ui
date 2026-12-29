@@ -2,7 +2,7 @@ use shed_client::Calls as _;
 use shed_client::proto::{Account, AgentInfo, AgentsInstall, Method};
 use shed_ui_core::{Action, Block, Glyph, Outcome, Page, Row, Tone, fmt};
 
-use super::accounts::signed_in;
+use super::accounts::signed_out;
 use super::agents::install;
 use super::{Args, Doors, done, empty, go, line, section, unknown};
 use crate::hub::Hub;
@@ -31,11 +31,7 @@ fn lacks(agent: &AgentInfo, accounts: &[Account], installing: bool) -> Lacks {
     if agent.installed.is_none() {
         return Lacks::Program;
     }
-    let Some(provider) = &agent.provider else {
-        return Lacks::Nothing;
-    };
-    let mut own = accounts.iter().filter(|a| a.provider == provider.agent).peekable();
-    if own.peek().is_some() && own.all(|a| !signed_in(a)) {
+    if signed_out(agent, accounts) {
         Lacks::Account
     } else {
         Lacks::Nothing
@@ -75,6 +71,12 @@ impl Hub {
         Ok(agents.into_iter().map(known).collect())
     }
 
+    fn outdated(&self, steps: &[(AgentInfo, Lacks)]) -> bool {
+        let known = &self.world().agents;
+        let usable = |id: &str| known.iter().any(|a| a.id == id && a.installed && !a.signed_out);
+        steps.iter().any(|(a, l)| usable(&a.id) != (*l == Lacks::Nothing))
+    }
+
     fn first_projects(&self) -> Vec<Block> {
         let add = Action::new("Add a folder", "welcome.folder").input(line("path", "Folder").hint("~/code/app"));
         let count = self.world().projects.len();
@@ -102,6 +104,9 @@ impl Hub {
         let steps = self.steps();
         let steps = steps.as_deref().unwrap_or_default();
         let ready = steps.iter().any(|(_, l)| *l == Lacks::Nothing);
+        if self.outdated(steps) {
+            self.refresh_agents().ok();
+        }
         let missing = steps.iter().filter(|(_, l)| *l == Lacks::Program).count();
         let mut blocks = vec![section("1. An agent", "One is enough to start")];
         blocks.extend(steps.iter().map(|(a, l)| step(a, *l).into()));

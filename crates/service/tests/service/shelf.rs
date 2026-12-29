@@ -1,4 +1,4 @@
-use crate::rig::{Rig, rig, until};
+use crate::rig::{Rig, kept, opened, rig, until};
 use shed_ui_core::call::StartThread;
 use shed_ui_core::{Reply, ShelfCall, Thread, ThreadCall};
 
@@ -167,4 +167,54 @@ fn what_was_said_is_found_in_every_thread_but_the_archived() {
         archived: true,
     });
     assert_eq!((seek("logout").len(), seek("login").len()), (0, 2));
+}
+
+#[test]
+fn a_side_chat_whose_thread_is_gone_or_put_away_stands_for_itself() {
+    for way in ["delete", "archive", "rule", "restart"] {
+        let rig = rig();
+        let id = ready(&rig).remove(0);
+        let start = StartThread {
+            text: "Why?".into(),
+            beside: Some(id.clone()),
+            ..StartThread::default()
+        };
+        let Reply::Thread { thread: aside } = rig.call(ThreadCall::Start(start)) else {
+            panic!()
+        };
+        rig.finish(&aside.id, "Why?", "So");
+        let away = |archived| ThreadCall::Archive {
+            thread: id.clone(),
+            archived,
+        };
+        if way == "rule" {
+            let rules = [("settle_days", "0"), ("archive_days", "3"), ("clean_days", "0")];
+            rig.act("threads.rules", &rules).unwrap();
+            let (thread, settled) = (id.clone(), true);
+            rig.call(ThreadCall::Settle { thread, settled });
+            rig.hub.tidy(shed_ui_service::now() + 4 * 86_400);
+            assert!(now(&rig, &id).archived);
+        } else if way == "restart" {
+            rig.hub.archive(&id, true).unwrap();
+            let again = opened(&rig.shed, &kept(&rig), 1).unwrap();
+            let threads = again.snapshot().threads;
+            let own = threads.iter().find(|t| t.id == aside.id).unwrap();
+            assert!(own.parent.is_none() && !own.archived);
+            continue;
+        } else {
+            rig.call(away(true));
+            rig.call(away(false));
+            assert_eq!(now(&rig, &aside.id).parent.as_ref(), Some(&id));
+            rig.call(away(true));
+        }
+        if way == "delete" {
+            rig.act("threads.delete", &[("id", &id)]).unwrap();
+        }
+        if way != "rule" {
+            assert!(!open(&rig).contains(&aside.id));
+            rig.act("threads.restore", &[("id", &aside.id)]).unwrap();
+        }
+        assert_eq!(now(&rig, &aside.id).parent, None);
+        assert!(open(&rig).contains(&aside.id), "{way}");
+    }
 }

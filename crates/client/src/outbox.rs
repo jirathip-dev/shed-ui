@@ -24,12 +24,16 @@ struct Seen {
 
 static BEGAN: LazyLock<Instant> = LazyLock::new(Instant::now);
 
+pub(crate) fn clock() -> Duration {
+    SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default()
+}
+
 pub(crate) fn passed() -> Duration {
     BEGAN.elapsed()
 }
 
 pub(crate) fn new_id() -> String {
-    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
+    let now = clock();
     format!("{:x}", now.as_nanos())
 }
 
@@ -275,7 +279,7 @@ impl Shared {
         let Some(seen) = lock(&self.kept).seen(thread) else {
             return false;
         };
-        store.details.insert(thread.to_owned(), Detail { at: 0, ..seen });
+        store.recall(thread, Detail { at: 0, ..seen });
         true
     }
 }

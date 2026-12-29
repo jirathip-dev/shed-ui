@@ -199,7 +199,7 @@ fn it_hears_nothing_of_its_own_helpers_and_reading_takes_nothing_off_the_list() 
         .unwrap();
     fails(&rig, &two);
     stays_quiet(&rig, &id, now(), "it does not rest yet");
-    for (tool, given) in [("thread_read", json!({"thread": one})), ("home", json!({}))] {
+    for (tool, given) in [("thread_read", json!({"thread": one})), ("open_now", json!({}))] {
         assert!(call(&rig, &id, tool, &given).0);
     }
     let said = hears(&rig, &id, now() + LATER);
@@ -234,6 +234,33 @@ fn the_person_and_the_thread_choose_the_news_and_nothing_old_comes_after() {
     assert!(rows(&page).iter().any(|r| r.about.contains("nothing of 1 thread")));
     let three = done(&rig);
     assert!(hears(&rig, &id, at).contains(&three));
+}
+
+#[test]
+fn it_reads_what_is_open_and_writes_nothing_for_the_person_to_see() {
+    let rig = rig();
+    let id = control(&rig);
+    let (one, two) = (done(&rig), done(&rig));
+    fails(&rig, &one);
+    let (fine, said) = call(&rig, &id, "open_now", &json!({}));
+    let link = |id: &str| format!("Fix the login page (thread {id})");
+    let want = format!(
+        "Needs the person:\n- Failed: {}: The disk is full\n\nDone today:\n- Done: {}",
+        link(&one),
+        link(&two)
+    );
+    assert_eq!((fine, said), (true, want));
+    for gone in [
+        "home",
+        "home_write",
+        "home_take_back",
+        "widget_save",
+        "widgets",
+        "widget_remove",
+    ] {
+        let (fine, said) = call(&rig, &id, gone, &json!({"headline": "Calm"}));
+        assert!(!fine && said.contains("no such tool"), "{gone}: {said}");
+    }
 }
 
 #[test]
@@ -508,9 +535,10 @@ fn it_may_do_no_more_than_before_and_other_threads_do_not_get_its_tools() {
     let rig = rig();
     let id = control(&rig);
     let other = done(&rig);
-    let note = json!({"note": "Mine"});
-    let (fine, said) = call(&rig, &other, "control_note", &note);
-    assert!(!fine && said.contains("no such tool"), "{said}");
+    for (tool, given) in [("control_note", json!({"note": "Mine"})), ("open_now", json!({}))] {
+        let (fine, said) = call(&rig, &other, tool, &given);
+        assert!(!fine && said.contains("no such tool"), "{said}");
+    }
     rig.hub.edit(&other, |r| r.thread.access = Access::Full).unwrap();
     for (tool, given) in [
         ("thread_send", json!({"thread": other, "text": "Delete it"})),

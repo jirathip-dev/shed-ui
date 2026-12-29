@@ -22,23 +22,6 @@ struct SettingsView: View {
     var body: some View {
         NavigationStack(path: $path) {
             Form {
-                if fits("appearance look dark light system") {
-                    Section("Appearance") {
-                        Picker("Appearance", selection: $look) {
-                            ForEach(Look.allCases, id: \.self) { Text($0.rawValue.capitalized).tag($0) }
-                        }
-                        .pickerStyle(.segmented)
-                    }
-                }
-                if fits("changes colours green red blue orange white space diff") {
-                    Section("Changes") {
-                        Picker("Colours", selection: $blue) {
-                            Text("Green and red").tag(false)
-                            Text("Blue and orange").tag(true)
-                        }
-                        Toggle("Hide changes of white space", isOn: $calm).tint(Tone.ok)
-                    }
-                }
                 if !seek.isEmpty {
                     ForEach(findStops(query: seek), id: \.place) { stop in
                         NavigationLink(value: stop.place) { StopRow(stop: stop, found: true) }
@@ -60,6 +43,23 @@ struct SettingsView: View {
                         Text(pushed ? "Your computer tells this phone at once, also while the app is closed."
                             : "While the app is closed, iOS decides how often it may look, so these can come late. Set up Phone notifications "
                             + "above and your computer tells this phone at once.")
+                    }
+                }
+                if fits("appearance look dark light system") {
+                    Section("Appearance") {
+                        Picker("Appearance", selection: $look) {
+                            ForEach(Look.allCases, id: \.self) { Text($0.rawValue.capitalized).tag($0) }
+                        }
+                        .pickerStyle(.segmented)
+                    }
+                }
+                if fits("changes colours green red blue orange white space diff") {
+                    Section("Changes") {
+                        Picker("Colours", selection: $blue) {
+                            Text("Green and red").tag(false)
+                            Text("Blue and orange").tag(true)
+                        }
+                        Toggle("Hide changes of white space", isOn: $calm).tint(Tone.ok)
                     }
                 }
                 if fits("chat messages steer queue send") {

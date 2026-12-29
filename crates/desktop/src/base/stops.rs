@@ -8,13 +8,9 @@ use crate::base::feature::{Feature, pages};
 pub(crate) const OVERVIEW: &str = "app/settings";
 pub(crate) const NOTICES: &str = "app/notifications";
 
-pub(crate) fn of_machines(place: &str) -> bool {
-    SETTINGS.iter().any(|s| s.place == "machines" && s.covers(place))
-}
-
-/// Whether a page belongs to the settings. The machines are listed there too, but have a place of their own.
+/// Whether a page belongs to the settings.
 pub fn inside(place: &str) -> bool {
-    !of_machines(place) && (place.starts_with("app/") || SETTINGS.iter().any(|s| s.covers(place)))
+    place.starts_with("app/") || SETTINGS.iter().any(|s| s.covers(place))
 }
 
 pub(crate) fn up(place: &str) -> Option<&'static str> {
@@ -88,6 +84,10 @@ mod tests {
             "account/claude",
             "project/shop",
             "more",
+            "machines",
+            "machine/m1",
+            "computer/c1",
+            "far/c1/t1",
         ] {
             assert!(inside(place), "{place}");
         }
@@ -97,16 +97,22 @@ mod tests {
     }
 
     #[test]
-    fn the_machines_and_the_pages_below_them_keep_a_place_of_their_own() {
-        for place in ["machines", "machine/m1", "computer/c1", "far/c1/t1"] {
-            assert!(of_machines(place) && !inside(place), "{place}");
-        }
-        assert!(!of_machines("account/claude"));
+    fn every_setting_leads_back_to_the_overview() {
+        assert_eq!((up("agents"), up("app/chat")), (Some(OVERVIEW), Some(OVERVIEW)));
+        assert_eq!(
+            (up(OVERVIEW), up("machines"), up("pulls")),
+            (None, Some(OVERVIEW), None)
+        );
     }
 
     #[test]
-    fn every_setting_leads_back_to_the_overview() {
-        assert_eq!((up("agents"), up("app/chat")), (Some(OVERVIEW), Some(OVERVIEW)));
-        assert_eq!((up(OVERVIEW), up("machines"), up("pulls")), (None, None, None));
+    fn the_machines_come_first_and_every_group_of_the_overview_is_known() {
+        let first = listed(&[], "Computers");
+        assert_eq!(first.first().map(|s| s.place), Some("machines"));
+        assert!(
+            SETTINGS
+                .iter()
+                .all(|s| ["Computers", "Work", "Seldom needed"].contains(&s.group))
+        );
     }
 }

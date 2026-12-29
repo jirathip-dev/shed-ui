@@ -6,7 +6,7 @@ use shed_ui_core::{Action, Block, Glyph, Input, Outcome, Page, Row, Tone, fmt};
 use shed_ui_forge::text as at;
 
 use super::{Args, Doors, details, done, empty, go, joined, line, long, section, sure, text, unknown};
-use crate::far::{Computer, Weight, repository};
+use crate::far::{Computer, Heard, Weight, repository};
 use crate::hub::Hub;
 use crate::outside::Level;
 use crate::own::CARD;
@@ -71,7 +71,8 @@ impl Hub {
         let row = |c: &Computer| {
             let tone = if c.level == Level::Full { Tone::Info } else { Tone::Good };
             let row = Row::new(Glyph::Machine, &c.name);
-            row.tag(c.level.name(), tone).to(format!("computer/{}", c.id)).into()
+            let row = row.tag(c.level.name(), tone).to(format!("computer/{}", c.id));
+            self.marked(row, &c.id).into()
         };
         let link = Row::new(Glyph::Machine, "Another computer with shed-ui")
             .about("Agents here can then start and follow threads there, and you see them here")
@@ -150,7 +151,7 @@ impl Hub {
             let ask = "This restarts shed-ui there. Agents at work go on.";
             actions.insert(0, renew.input(build()).confirm(ask));
         }
-        let mut blocks: Vec<Block> = Vec::new();
+        let mut blocks = self.wrong_with(&computer.id);
         match computer.call(computer.level, "threads", &json!({})) {
             Err(e) => blocks.push(empty(e.0)),
             Ok(told) => {
@@ -183,8 +184,9 @@ impl Hub {
                     .take(MANY)
                     .map(|t| thread_row(&computer, t).into());
                 blocks.push(section("Threads", ""));
+                let before = blocks.len();
                 blocks.extend(rows);
-                if blocks.len() == 1 {
+                if blocks.len() == before {
                     blocks.push(empty("No open thread there"));
                 }
             }
@@ -336,18 +338,22 @@ impl Hub {
                 let given = json!({"prompt": args.need("text")?, "project": args.get("project"),
                     "worktree": args.on("worktree"), "access": if full { "full" } else { "ask" }});
                 let new = at(&call("thread_start", given)?, "/structuredContent/thread");
+                self.told_there(&computer, &new, Heard::Works(args.need("text")?));
                 Ok(go(format!("far/{}/{new}", computer.id)))
             }
             "send" => {
                 self.send_there(None, (&computer, computer.level), thread, args.need("text")?)?;
+                self.told_there(&computer, thread, Heard::Works(args.need("text")?));
                 Ok(done("Sent"))
             }
             "stop" => {
                 call("thread_stop", json!({"thread": thread}))?;
+                self.told_there(&computer, thread, Heard::Over);
                 Ok(done("Stopped"))
             }
             "settle" => {
                 call("thread_settle", json!({"thread": thread}))?;
+                self.told_there(&computer, thread, Heard::Took);
                 Ok(go(format!("computer/{}", computer.id)))
             }
             _ => unknown(),

@@ -7,6 +7,7 @@ use serde_json::{Value, json};
 use shed_ui_core::{Body, Reply, Status, Thread};
 use shed_ui_forge::{Forge, many, number_in, text, time};
 
+use crate::calls::in_reach;
 use crate::db::Held;
 use crate::hub::{Hub, World};
 use crate::{Error, fail};
@@ -132,6 +133,10 @@ fn message(link: &str, lines: &[String]) -> String {
     )
 }
 
+fn hears(thread: &Thread, link: &str) -> bool {
+    watches(thread, link) && in_reach(thread) && thread.status != Status::Failed
+}
+
 fn watches(thread: &Thread, link: &str) -> bool {
     thread.watched && thread.pull_request.as_deref() == Some(link)
 }
@@ -203,10 +208,11 @@ impl Hub {
             misses: 0,
             chatter,
         };
+        let prompt = woke.then(|| Held::new(message(link, &news.lines), Vec::new()));
         let note = |world: &mut World| {
             let live = world.live(id)?;
             let (held_back, record) = (live.held_back(), &live.record);
-            if held_back || record.watch != *was || !watches(&record.thread, link) {
+            if held_back || record.watch != *was || !hears(&record.thread, link) {
                 return fail("It hears of it later, or no longer");
             }
             if kept != *was {
@@ -214,19 +220,20 @@ impl Hub {
                     r.watch = kept;
                     r.thread.watched = over.is_none();
                     r.thread.pull_state = over.or(r.thread.pull_state.take());
+                    r.due |= prompt.is_some() && !r.thread.status.busy();
+                    r.held.extend(prompt);
                 })?;
+                self.emit(world.live(id)?.waits(id));
             }
             Ok(())
         };
+        if note(&mut self.world()).is_err() {
+            return;
+        }
         if woke {
-            let prompt = Held::new(message(link, &news.lines), Vec::new());
-            if self.accept_itself(id, prompt, note).is_err() {
-                return;
-            }
+            self.send_quiet(id).ok();
             let more = [("link", json!(link)), ("lines", json!(news.lines))];
             self.tell_of("pr.watch_wake", id, &more);
-        } else if note(&mut self.world()).is_err() {
-            return;
         }
         if chatter >= CHATTER {
             self.unwatch(

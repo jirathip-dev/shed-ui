@@ -1,11 +1,10 @@
 mod applet;
-mod board;
 mod browser;
 mod device;
 mod files;
+mod first;
 mod git;
 mod glass;
-mod home;
 mod limit;
 mod page;
 mod project;
@@ -18,15 +17,14 @@ mod write;
 use shed_ui_client::Link;
 use shed_ui_core::aim::Aimed;
 use shed_ui_core::{
-    Agent, AppletCall, BoardCall, BrowserCall, Command, Defaults, DeviceCall, FilesCall, Fleet, GitCall, GlassCall,
-    Home, LimitCall, Named, PageCall, Project, ProjectCall, ShelfCall, Snapshot, Strain, TerminalCall, Thread,
-    ThreadCall, WriteCall,
+    Agent, AppletCall, BrowserCall, Command, Defaults, DeviceCall, FilesCall, Fleet, GitCall, GlassCall, LimitCall,
+    Named, PageCall, Project, ProjectCall, ShelfCall, Snapshot, Strain, TerminalCall, Thread, ThreadCall, Warning,
+    WriteCall,
 };
 
 #[uniffi::remote(Enum)]
 pub enum Command {
     Applet(AppletCall),
-    Board(BoardCall),
     Browser(BrowserCall),
     Device(DeviceCall),
     Files(FilesCall),
@@ -60,7 +58,7 @@ pub struct Snapshot {
     pub defaults: Defaults,
     pub strains: Vec<Strain>,
     pub fleet: Fleet,
-    pub home: Option<Home>,
+    pub warnings: Vec<Warning>,
 }
 
 #[uniffi::remote(Record)]
@@ -77,6 +75,14 @@ pub struct Strain {
 }
 
 #[uniffi::remote(Record)]
+pub struct Warning {
+    pub id: String,
+    pub text: String,
+    pub about: String,
+    pub place: String,
+}
+
+#[uniffi::remote(Record)]
 pub struct Agent {
     pub id: String,
     pub name: String,
@@ -84,6 +90,7 @@ pub struct Agent {
     pub models: Vec<Named>,
     pub efforts: Vec<String>,
     pub modes: Vec<Named>,
+    pub signed_out: bool,
 }
 
 #[uniffi::remote(Record)]

@@ -267,6 +267,9 @@ impl Pages {
         if let Some(link) = outcome.link.filter(|l| safe(l)) {
             cx.open_url(&link);
         }
+        if let Some(text) = outcome.copy {
+            cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+        }
         if let Some(thread) = outcome.thread {
             self.show(View::Thread(thread), cx);
         } else if outcome.place.as_deref() == Some("new") {

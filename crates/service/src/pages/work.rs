@@ -249,7 +249,7 @@ impl Hub {
                 Ok(done("Saved"))
             }
             "restore" => self
-                .archive(args.need("id")?, false)
+                .unarchive(args.need("id")?)
                 .map(|_| done("It is back in the sidebar")),
             "wake" => self
                 .edit(args.need("id")?, |r| r.thread.snoozed = None)

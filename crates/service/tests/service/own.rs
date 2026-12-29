@@ -94,10 +94,11 @@ fn an_agent_gets_a_secret_in_a_private_file_and_nobody_else_can_ask() {
     assert!(refused.0.contains("401"), "{}", refused.0);
 
     let wants = json!({"title": "Staging token", "reason": "To deploy", "names": ["USER", "../TOKEN"]});
-    let given = std::thread::scope(|scope| {
+    let (given, asks) = std::thread::scope(|scope| {
         let waiting = scope.spawn(|| agent.call("ask_secret", &wants));
         let ask = card(&rig, &id);
-        assert_eq!(rig.detail(&id).thread.status, Status::Approval);
+        let thread = rig.detail(&id).thread;
+        assert_eq!(thread.status, Status::Approval);
         let answer = ThreadCall::Answer {
             thread: id.clone(),
             approval: ask.clone(),
@@ -116,8 +117,9 @@ fn an_agent_gets_a_secret_in_a_private_file_and_nobody_else_can_ask() {
         ];
         assert!(rig.act(&form.act, &sent).is_ok());
         assert!(rig.act(&form.act, &sent).is_err());
-        waiting.join().unwrap()
+        (waiting.join().unwrap(), thread.asks)
     });
+    assert_eq!(asks.as_deref(), Some("Staging token"));
     let path = given.1.lines().find_map(|l| l.strip_prefix("TOKEN: ")).unwrap();
     let path = PathBuf::from(path);
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "s3cret");

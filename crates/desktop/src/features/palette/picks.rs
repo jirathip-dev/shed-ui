@@ -240,7 +240,7 @@ mod tests {
         let row = |pick| Row::new("", Icon::Plus, "", pick);
         let new = start("  sign in ").unwrap();
         assert_eq!(new.name, "Start a thread about “sign in”");
-        assert!(new.open() && new.starts() && row(Pick::Show(View::Home)).open());
+        assert!(new.open() && new.starts() && row(Pick::Show(View::Draft(None))).open());
         assert!(!row(Pick::Said("a".into(), 1)).open() && !row(Pick::Run("deploy".into())).open());
         assert!(start("  ").is_none());
     }

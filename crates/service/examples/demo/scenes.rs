@@ -4,13 +4,13 @@ use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use serde_json::{Value, json};
+use serde_json::json;
 use shed_client::fake::Shared;
 use shed_ui_core::call::StartThread;
 use shed_ui_core::{
-    Arg, Board, GitCall, PageCall, ProjectCall, Reply, ShelfCall, Slab, Status, Thread, ThreadCall, Tone,
+    Arg, Body, Card, GitCall, PageCall, ProjectCall, Reply, ShelfCall, Slab, Status, Thread, ThreadCall, Tone,
 };
-use shed_ui_service::{By, Hub, now};
+use shed_ui_service::{Hub, now};
 
 use crate::{call, end, repository, say};
 
@@ -321,7 +321,7 @@ fn appoint(hub: &Arc<Hub>, control: &str) -> Outcome<()> {
 
 fn write(hub: &Arc<Hub>, ids: &[(&str, String)]) -> Outcome<()> {
     let of = |title: &str| ids.iter().find(|(t, _)| *t == title).map(|(_, id)| id.clone());
-    let control = started(hub, None, "Control", CLAUDE, Act::End("One thing went wrong"))?;
+    let control = started(hub, None, "Control", CLAUDE, Act::End("Import old recipes failed"))?;
     wait(hub, &control, |t| t.finished.is_some())?;
     hub.call(
         ThreadCall::Seen {
@@ -329,25 +329,10 @@ fn write(hub: &Arc<Hub>, ids: &[(&str, String)]) -> Outcome<()> {
         },
         "local",
     )?;
-    let mut said: Vec<Value> = vec![
-        json!({"entry": {"went": "done", "project": "orchard", "title": "Version 1.4",
-        "word": "Released", "line": "in every shop", "link": "https://example.com/orchard"}}),
-    ];
-    let lines = [
-        ("Dark mode for charts", "212 of 616"),
-        ("Import old recipes", "the agent stopped twice"),
-        ("New sign-in page", "one question"),
-    ];
-    for (title, line) in lines {
-        said.push(json!({"thread": of(title), "line": line}));
-    }
-    said.push(json!({"headline": "One thing went wrong"}));
-    for given in said {
-        hub.write_home(By::Thread(&control), &given)?;
-    }
     appoint(hub, &control)?;
     let album = of("Album page").ok_or("no thread for the card")?;
-    let card = Board {
+    let card = Card {
+        id: "album-launch".into(),
         title: "Album launch".into(),
         thread: album.clone(),
         written: now(),
@@ -357,9 +342,8 @@ fn write(hub: &Arc<Hub>, ids: &[(&str, String)]) -> Outcome<()> {
             about: "38 of 50".into(),
             tone: Tone::Plain,
         }],
-        ..Board::default()
     };
-    hub.save_board(card, By::Thread(&album))?;
+    hub.world().say(&album, &|e| hub.emit(e), Body::Card(card))?;
     let search = of("Faster search").ok_or("no thread to settle")?;
     hub.call(ThreadCall::Seen { thread: search.clone() }, "local")?;
     let (thread, settled) = (search, true);
@@ -367,7 +351,7 @@ fn write(hub: &Arc<Hub>, ids: &[(&str, String)]) -> Outcome<()> {
     Ok(())
 }
 
-/// Fill the demo with threads in every state, two groups, their pull requests, a headline and a card.
+/// Fill the demo with threads in every state, two groups, their pull requests and an old card.
 pub fn fill(hub: &Arc<Hub>, dir: &Path) -> Outcome<()> {
     let mut projects: Vec<(&str, String)> = Vec::new();
     for name in [

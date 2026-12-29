@@ -1,11 +1,9 @@
 use crate::outbox::{away, back, free, packed, prompted, quiet, send, through};
-use crate::own::Agent;
 use crate::rig::{Rig, allow, rig, until};
-use serde_json::json;
 use shed_ui_client::{Error, Link, Session};
 use shed_ui_core::Moved;
+use shed_ui_core::ThreadCall;
 use shed_ui_core::call::StartThread;
-use shed_ui_core::{BoardCall, Poke, Slab, ThreadCall};
 
 fn kept_files(rig: &Rig) -> usize {
     std::fs::read_dir(rig.dir.path().join("data/uploads")).map_or(0, Iterator::count)
@@ -225,39 +223,26 @@ fn what_was_done_counts_as_done_when_only_the_rest_of_it_was_not_saved() {
     let ran = rig.hub.run_task(&fresh, 1, Some("Look again".into())).unwrap();
     assert!(ran.thread.is_some() && ran.error.is_none(), "{ran:?}");
     allow(&disk);
-
-    let disk = rig.refuse("INSERT ON items WHEN NEW.json LIKE '%Bags%'");
-    let wants = json!({"title": "Trip", "parts": [{"part": "count", "name": "Bags", "count": 2}]});
-    let (fine, said) = Agent::of(&rig, &one).call("widget_save", &wants);
-    assert!(fine, "{said}");
-    assert_eq!(rig.hub.world().boards().unwrap().len(), 1);
-    allow(&disk);
 }
 
 #[test]
 fn what_touches_the_same_thing_goes_in_the_order_it_was_asked_for() {
     let rig = rig();
     let thread = quiet(&rig);
-    let wants = json!({"title": "Trip", "parts": [{"part": "check", "name": "Passport"}]});
-    assert!(Agent::of(&rig, &thread).call("widget_save", &wants).0);
+    let second = rig.start(&rig.project(false), false).id;
     let (_between, phone) = through(&rig);
-    let card = || rig.hub.world().boards().unwrap().remove(0);
-    let tick = |on: bool| {
-        let poke = BoardCall::Poke {
-            board: card().id,
-            at: 0,
-            name: "Passport".into(),
-            poke: Poke::Tick(on),
-        };
-        rig.runtime.block_on(phone.post(poke.into(), Vec::new())).unwrap()
+    let settle = |settled: bool| {
+        let thread = thread.clone();
+        let sent = phone.post(ThreadCall::Settle { thread, settled }.into(), Vec::new());
+        rig.runtime.block_on(sent).unwrap()
     };
-    let disk = rig.refuse("INSERT ON kv WHEN NEW.key = 'boards'");
-    assert_eq!(tick(true), None);
+    let disk = rig.refuse("INSERT ON threads WHEN NEW.json LIKE '%\"settled\":true%'");
+    assert_eq!(settle(true), None);
     allow(&disk);
-    assert_eq!(tick(false), None);
-    let other = phone.post(send(&thread, "Not held up").into(), Vec::new());
+    assert_eq!(settle(false), None);
+    let other = phone.post(send(&second, "Not held up").into(), Vec::new());
     assert!(rig.runtime.block_on(other).unwrap().is_some());
     assert_eq!(phone.letters().len(), 2);
     until("nothing that waits", || phone.letters().is_empty().then_some(()));
-    assert!(matches!(card().parts[0], Slab::Check { on: false, .. }), "{:?}", card());
+    assert!(!rig.hub.world().thread(&thread).unwrap().settled);
 }

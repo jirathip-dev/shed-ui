@@ -7,7 +7,6 @@ struct Widgets: WidgetBundle {
         ActivityWidget()
         LimitsWidget()
         EffortWidget()
-        TileWidget()
     }
 }
 

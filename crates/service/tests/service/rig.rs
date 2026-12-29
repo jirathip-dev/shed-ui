@@ -1,6 +1,6 @@
 use serde_json::{Value, json};
 use shed_client::fake::{Server, World};
-use shed_client::proto::{ErrorCode, EventKind, Input, Method, RpcError, RunParams, unframe};
+use shed_client::proto::{ErrorCode, EventKind, Input, Method, RpcError, RunParams, TerminalInfo, unframe};
 use shed_ui_client::{Link, Session};
 use shed_ui_core::call::StartThread;
 use shed_ui_core::{
@@ -57,8 +57,6 @@ pub fn until<T>(what: &str, mut check: impl FnMut() -> Option<T>) -> T {
 }
 
 pub fn run(w: &mut World, p: Value) -> Result<Value, RpcError> {
-    let session = json!({"id": "s1", "models": [["m1", "Model"]], "mode": "auto", "effort": "default",
-        "modes": [["default", "Manual", ""], ["auto", "Auto", ""]], "commands": []});
     let mut params: RunParams = serde_json::from_value(p).unwrap();
     if params.fork.is_some() {
         assert!(!params.replace && params.resume.is_none());
@@ -71,15 +69,20 @@ pub fn run(w: &mut World, p: Value) -> Result<Value, RpcError> {
         ));
     }
     let name = w.run(params)?.name;
-    w.write(&name, "ACP session ready\n");
-    let info = w.terminal(&name)?;
+    Ok(json!(ready(w, &name)))
+}
+
+/// The agent of a terminal is ready now, and shed names its session.
+pub fn ready(w: &mut World, name: &str) -> TerminalInfo {
+    let session = json!({"id": "s1", "models": [["m1", "Model"]], "mode": "auto", "effort": "default",
+        "modes": [["default", "Manual", ""], ["auto", "Auto", ""]], "commands": []});
+    w.write(name, "ACP session ready\n");
+    let info = w.terminal(name).unwrap();
     info.session = Some(serde_json::from_value(session.clone()).unwrap());
     let info = info.clone();
-    w.emit(
-        &name,
-        serde_json::from_value(merge(json!({"event": "session"}), &session)).unwrap(),
-    );
-    Ok(json!(info))
+    let kind = merge(json!({"event": "session"}), &session);
+    w.emit(name, serde_json::from_value(kind).unwrap());
+    info
 }
 
 pub fn fake() -> Server {

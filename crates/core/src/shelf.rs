@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
-use crate::home::plain;
+use crate::fmt::plain;
 use crate::model::Thread;
 use crate::needs::{sort, standing, step};
 
@@ -47,6 +47,11 @@ impl Thread {
     #[must_use]
     pub const fn is_shelved(&self) -> bool {
         !self.settled && !self.archived && self.snoozed.is_none() && self.parent.is_none()
+    }
+
+    /// Be a thread of the lists, and no side chat or helper any more.
+    pub fn stand_alone(&mut self) {
+        (self.parent, self.task) = (None, false);
     }
 
     /// Go to the top of the list, unless a person gave it a place that lasts.

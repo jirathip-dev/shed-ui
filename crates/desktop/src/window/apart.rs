@@ -152,9 +152,12 @@ impl Workspace {
             let Some(known) = here.snap.threads.iter().find(|t| t.id == thread) else {
                 return;
             };
-            let (title, project) = (known.title.clone(), known.project.clone());
+            let title = known.title.clone();
             if here.thread_id() == Some(&thread) {
-                self.enter(View::Draft(project), window, cx);
+                let apart = |view: &View| matches!(view, View::Thread(id) if own_window(id, cx).is_some());
+                let behind = Some(here.behind()).filter(|view| !apart(view));
+                let view = behind.unwrap_or_else(|| here.new_thread());
+                self.enter(view, window, cx);
             }
             cx.defer(move |cx| open_alone(thread, title, cx));
         }

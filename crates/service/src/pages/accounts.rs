@@ -1,6 +1,6 @@
 use shed_client::Calls as _;
 use shed_client::proto::flow::account::State;
-use shed_client::proto::{Account, AccountAdd, AccountAnswer, AccountLogin, AccountSet, LoginAnswer};
+use shed_client::proto::{Account, AccountAdd, AccountAnswer, AccountLogin, AccountSet, AgentInfo, LoginAnswer};
 use shed_ui_core::{Action, Block, Glyph, Outcome, Page, Row, Tone, fmt};
 
 use super::{Args, Doors, details, done, empty, fact, go, halves, line, long, section, sure, unknown};
@@ -24,9 +24,17 @@ fn state(account: &Account) -> (&'static str, Tone) {
     }
 }
 
-/// Whether an account can be used. One that was never looked at counts.
-pub fn signed_in(account: &Account) -> bool {
+fn signed_in(account: &Account) -> bool {
     account.flow.as_ref().is_none_or(|f| f.state != State::SignedOut)
+}
+
+/// Whether an agent has accounts and none of them can be used. One that was never looked at counts as signed in.
+pub fn signed_out(agent: &AgentInfo, accounts: &[Account]) -> bool {
+    let Some(provider) = &agent.provider else {
+        return false;
+    };
+    let mut own = accounts.iter().filter(|a| a.provider == provider.agent).peekable();
+    own.peek().is_some() && own.all(|a| !signed_in(a))
 }
 
 fn title(account: &Account) -> String {

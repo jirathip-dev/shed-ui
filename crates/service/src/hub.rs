@@ -10,8 +10,9 @@ use tokio::sync::broadcast;
 
 use crate::auth::{LOCAL, Pairing, hash, local_token};
 use crate::config::Config;
-use crate::db::{DATABASE, Db, End, Held, Joining, Record, new_key};
+use crate::db::{DATABASE, Db, End, Joining, Record, astray, new_key};
 use crate::fold::{self, Change, Fold};
+use crate::health::{BUSY, Health};
 use crate::own::{Ask, Asked};
 use crate::terminals::App;
 use crate::{Error, moment, now};
@@ -37,8 +38,6 @@ pub struct Live {
     pub sites: BTreeSet<String>,
     pub modes: Vec<Named>,
     pub mode: Option<String>,
-    /// shed named the mode its agent runs in, since that agent started.
-    pub moded: bool,
     pub commands: Vec<Named>,
     /// The skills its agent does without.
     pub hidden: BTreeSet<String>,
@@ -103,6 +102,8 @@ pub struct World {
     pub ledger: crate::control::Ledger,
     /// Whether that still has to be saved.
     pub unwritten: bool,
+    /// What is wrong with the computers.
+    pub troubles: crate::trouble::Troubles,
 }
 
 /// The service's state and its stream to every client.
@@ -120,7 +121,7 @@ pub struct Hub {
     pub(crate) lines: crate::relay::Lines,
     pub(crate) desk: crate::oauth::Desk,
     pub(crate) looks: crate::review::Looks,
-    pub(crate) health: crate::health::Health,
+    pub(crate) health: Health,
     pub(crate) spent: crate::spent::Ledger,
     pub(crate) vault: crate::vault::Vault,
     pub(crate) gate: crate::outside::Gate,
@@ -129,8 +130,8 @@ pub struct Hub {
     pub(crate) films: crate::device::Films,
     pub(crate) pushes: crate::push::Desk,
     pub(crate) doing: crate::calls::Doing,
-    pub(crate) home: crate::home::Desk,
     pub(crate) crew: crate::far::Desk,
+    pub(crate) rounds: crate::far::Rounds,
     pub(crate) moving: crate::repos::Moving,
     pub(crate) control: Mutex<crate::control::Desk>,
 }
@@ -144,13 +145,15 @@ impl Hub {
         crate::gone::clear(&db)?;
         let local = hash(&local_token(&config.data.join("token"))?);
         let threads = Live::all(&mut db)?;
-        let ledger = crate::control::Ledger::read_from(&db)?;
+        let health = Health::new(&config.data, db.get(BUSY)?.unwrap_or_default());
+        let ledger = crate::control::Ledger::read_from(&db, &health.journal)?;
         let mut projects = db.projects()?;
         folders::line_up(&mut projects);
         let mut world = World {
             projects,
             defaults: db.get("defaults")?.unwrap_or_default(),
             seq: db.get("seq")?.unwrap_or(0),
+            troubles: db.get(crate::trouble::KEY)?.unwrap_or_default(),
             db,
             threads,
             agents: Vec::new(),
@@ -168,7 +171,7 @@ impl Hub {
         world.hide_skills();
         let (events, _) = broadcast::channel(4_096);
         Ok(Arc::new(Self {
-            health: crate::health::Health::new(&config.data),
+            health,
             spent: crate::spent::Ledger::new(&config.data)?,
             config,
             pairing: Pairing::default(),
@@ -190,8 +193,8 @@ impl Hub {
             films: crate::device::Films::default(),
             pushes: crate::push::Desk::default(),
             doing: crate::calls::Doing::default(),
-            home: crate::home::Desk::default(),
             crew: crate::far::Desk::default(),
+            rounds: crate::far::Rounds::default(),
             moving: crate::repos::Moving::default(),
             control: Mutex::default(),
         }))
@@ -273,7 +276,7 @@ impl Hub {
             defaults: world.defaults.clone(),
             strains: self.health.strains(),
             fleet: crate::far::fleet(&world),
-            home: world.home(now()),
+            warnings: world.warnings(),
         }
     }
 
@@ -348,48 +351,25 @@ impl Live {
         self.coming() || (self.buried && (status == Status::Starting || !status.busy()))
     }
 
-    /// Show a prompt as sent after all, when the agent speaks of one that nobody knew to have arrived.
-    pub fn recognise(&mut self, id: &str, prompt: &str, items: &mut Vec<Item>, emit: &mut dyn FnMut(Event)) {
-        let same = |text: Option<&String>| text.is_some_and(|t| t.trim() == prompt.trim());
-        let Some(fold) = self.fold.as_mut().filter(|f| !same(f.sent.as_ref())) else {
-            return;
-        };
-        let record = &mut self.record;
-        let Some(out) = record.doubt.take_if(|o| same(o.text.as_ref())) else {
-            return;
-        };
-        let Held { text, files, .. } = match record.held.iter().position(|h| h.is(&out.prompt)) {
-            Some(at) => record.held.remove(at),
-            None if out.prompt.news.is_some() => {
-                record.quiet = true;
-                out.prompt
-            }
-            None => return,
-        };
-        items.extend(fold.pause());
-        let Change::Item(item) = fold.add(now(), Body::User { text, files }) else {
-            return;
-        };
-        fold.sent = Some(prompt.to_owned());
-        record.thread.status = Status::Starting;
-        items.push(item.clone());
-        emit(Event::Item {
-            thread: id.to_owned(),
-            item,
-        });
-        emit(self.waits(id));
-    }
-
     /// Note that the agent is gone: what it did not answer waits again, for the person to send it.
     pub fn lose(&mut self, id: &str, items: &mut Vec<Item>, emit: &mut dyn FnMut(Event)) {
         self.record.loading = false;
         let lost = std::mem::take(&mut self.record.joining);
-        let unsure = lost.iter().map(|j| {
+        let control = self.record.thread.control;
+        let unsure = lost.iter().filter(|j| j.prompt.news.is_none()).map(|j| {
+            if j.prompt.reports() && !control {
+                return astray(!j.text.is_empty()).to_owned();
+            }
             let short = fold::short(&j.prompt.text);
             format!("The agent may not have got \u{201c}{short}\u{201d}. It waits here until you send it again")
         });
         let why = self.why.take().filter(|_| !lost.is_empty()).map(str::to_owned);
         let notes: Vec<String> = why.into_iter().chain(unsure).collect();
+        self.turn += u64::from(lost.iter().any(|j| (j.next || j.passed) && !j.handed));
+        if lost.iter().any(|j| !j.handed) {
+            self.record.strays += 1;
+            self.record.terminal = format!("ui-{id}-{}", self.record.strays);
+        }
         let Some(fold) = self.fold.as_mut().filter(|_| !notes.is_empty()) else {
             return;
         };
@@ -405,10 +385,6 @@ impl Live {
             });
         }
         if !lost.is_empty() {
-            if lost.iter().any(|j| !j.handed) {
-                self.record.strays += 1;
-                self.record.terminal = format!("ui-{id}-{}", self.record.strays);
-            }
             self.record.wait_again(lost);
             emit(self.waits(id));
         }
@@ -476,9 +452,10 @@ impl Live {
     }
 
     fn works(&mut self) {
-        let late = self.record.joining.iter().position(|j| j.next);
-        late.map(|at| self.record.joining.remove(at));
         self.record.begins();
+        if let (Some(fold), Some(next)) = (&mut self.fold, self.record.joining.iter().find(|j| j.next)) {
+            fold.sent = Some(next.text.clone());
+        }
         let thread = &mut self.record.thread;
         if thread.status != Status::Starting {
             self.record.began = new_key();
@@ -577,21 +554,6 @@ impl Live {
         let silent = self.fold.as_ref().is_some_and(Fold::silent);
         if silent && thread.status == Status::Idle && (thread.control || !kept) {
             (thread.settled, thread.unread) = (!thread.control, false);
-        }
-    }
-
-    pub fn asked(&self, id: &str) -> Event {
-        Event::Approval {
-            thread: id.to_owned(),
-            approval: self.waiting(),
-        }
-    }
-
-    pub fn waits(&self, id: &str) -> Event {
-        Event::Queue {
-            thread: id.to_owned(),
-            queued: self.record.queued(),
-            keys: self.record.keys(),
         }
     }
 }

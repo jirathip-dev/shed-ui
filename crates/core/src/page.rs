@@ -330,6 +330,8 @@ pub struct Outcome {
     pub place: Option<String>,
     pub thread: Option<String>,
     pub link: Option<String>,
+    /// What the app puts on the clipboard.
+    pub copy: Option<String>,
     /// What to ask next.
     pub ask: Option<Action>,
 }

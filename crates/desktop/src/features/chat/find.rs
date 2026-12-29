@@ -24,7 +24,6 @@ fn count(row: &Row, word: &str) -> usize {
         Row::Sketch { sketch, .. } => matches(&sketch.title, word).len() + matches(&sketch.words, word).len(),
         Row::Applet { applet, .. } => matches(&applet.title, word).len(),
         Row::Chart { chart, .. } => matches(&chart.title, word).len(),
-        Row::Board { board, .. } => matches(&board.title, word).len(),
         Row::Worked { .. } | Row::Tools { .. } => 0,
     }
 }

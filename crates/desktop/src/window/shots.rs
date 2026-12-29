@@ -15,10 +15,9 @@ use crate::base::spots::Spots;
 const TOUR: &str = "size 1280 820
 wait 2500
 look dark
-home
-save {}/home-dark.png
+save {}/opened-dark.png
 look light
-save {}/home-light.png
+save {}/opened-light.png
 thread New sign-in page
 wait 800
 save {}/rows-light.png
@@ -91,17 +90,16 @@ look dark
 save {}/list-state-dark.png
 menu order
 save {}/list-order-dark.png
-click 60 237
+key escape
+do sidebar::ByProject
 wait 400
 save {}/list-project-dark.png
 look light
 save {}/list-project-light.png
-menu order
-click 60 265
+do sidebar::NewestFirst
 wait 400
 save {}/list-newest-light.png
-menu order
-click 60 209
+do sidebar::ByState
 wait 400
 menu group-Autumn launch
 save {}/list-group-menu-light.png
@@ -166,6 +164,12 @@ save {}/control-taken-dark.png
 go control
 wait 800
 save {}/control-page-dark.png
+go app/settings
+wait 400
+save {}/settings-dark.png
+go machines
+wait 800
+save {}/machines-dark.png
 quit";
 
 fn whole(script: &str) -> String {
@@ -257,7 +261,6 @@ fn place(this: &Workspace, verb: &str, rest: &str, cx: &mut Context<Workspace>) 
     };
     match verb {
         "go" => this.go(rest, cx),
-        "home" => this.show(View::Home, cx),
         "menu" => this.toggle_menu(rest, cx),
         "row" => {
             if let Some(id) = named(this, cx) {
@@ -289,20 +292,26 @@ fn play_alone(step: &'static str, cx: &mut gpui::App) {
     }
 }
 
+fn press(verb: &str, rest: &'static str, window: &mut Window, cx: &mut gpui::App) {
+    if verb == "do" {
+        if let Ok(action) = cx.build_action(rest, None) {
+            window.dispatch_action(action, cx);
+        }
+        return;
+    }
+    let Ok(keystroke) = Keystroke::parse(rest) else { return };
+    if verb == "key" {
+        window.dispatch_keystroke(keystroke, cx);
+    } else {
+        window.dispatch_event(PlatformInput::KeyUp(KeyUpEvent { keystroke }), cx);
+    }
+}
+
 fn play(step: &'static str, window: &mut Window, cx: &mut gpui::App) {
     let (verb, rest) = step.split_once(' ').unwrap_or((step, ""));
     let mut words = rest.split_whitespace();
     match verb {
-        "key" => {
-            if let Ok(key) = Keystroke::parse(rest) {
-                window.dispatch_keystroke(key, cx);
-            }
-        }
-        "free" => {
-            if let Ok(keystroke) = Keystroke::parse(rest) {
-                window.dispatch_event(PlatformInput::KeyUp(KeyUpEvent { keystroke }), cx);
-            }
-        }
+        "key" | "free" | "do" => press(verb, rest, window, cx),
         "reveal" => {
             let name = rest.strip_prefix("group-").unwrap_or(rest);
             cx.default_global::<Spots>().wanted = Some(name.to_owned());
@@ -319,7 +328,7 @@ fn play(step: &'static str, window: &mut Window, cx: &mut gpui::App) {
             };
             window.dispatch_event(PlatformInput::Scroll(event), cx);
         }
-        "go" | "home" | "menu" | "row" | "thread" | "sidebar" => {
+        "go" | "menu" | "row" | "thread" | "sidebar" => {
             if let Some(this) = window.root::<Workspace>().flatten() {
                 this.update(cx, |this, cx| place(this, verb, rest, cx));
             }

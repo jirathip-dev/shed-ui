@@ -35,6 +35,7 @@ pub struct Road {
     pub gate: Mutex<()>,
     pub waits: AtomicBool,
     pub answered: AtomicBool,
+    pub only_first: AtomicBool,
 }
 
 fn without(bytes: &[u8], word: &str) -> Vec<u8> {
@@ -63,6 +64,9 @@ fn request(from: &mut TcpStream) -> Vec<u8> {
 impl Road {
     fn wait(&self, answer: Option<&TcpStream>) {
         if self.answered.load(Ordering::SeqCst) != answer.is_some() {
+            return;
+        }
+        if self.only_first.load(Ordering::SeqCst) && self.waits.load(Ordering::SeqCst) {
             return;
         }
         answer.map(|far| far.peek(&mut [0]).unwrap());
@@ -109,7 +113,7 @@ impl Road {
             far.write_all(&last).unwrap();
             let mut answer = Vec::new();
             far.read_to_end(&mut answer).unwrap();
-            let newer = ["repeats", "turn\":", "\"read\":", "\"last\":"];
+            let newer = ["\"disk\":", "\"ours\":", "repeats", "turn\":", "\"read\":", "\"last\":"];
             let answer = newer.iter().fold(answer, |a, word| without(&a, word));
             near.write_all(&answer).unwrap();
             return;

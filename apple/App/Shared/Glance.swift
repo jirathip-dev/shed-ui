@@ -3,6 +3,12 @@ import Foundation
 nonisolated enum Common {
     static let group = "group.com.jirathip.shedui"
     static var folder: URL? { FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: group) }
+
+    static func tidy() {
+        for old in ["tiles.json", "taps"] {
+            if let old = folder?.appending(path: old) { try? FileManager.default.removeItem(at: old) }
+        }
+    }
 }
 
 nonisolated struct Glance: Codable, Equatable {

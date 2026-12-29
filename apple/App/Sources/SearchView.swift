@@ -33,7 +33,7 @@ struct SearchView: View {
                     Section("In messages") {
                         ForEach(hits, id: \.thread) { hit in
                             Button {
-                                model.goal = hit.item
+                                model.goal = Goal(thread: hit.thread, item: hit.item)
                                 open(.thread(hit.thread))
                             } label: {
                                 HitRow(hit: hit)
@@ -77,12 +77,16 @@ struct SearchView: View {
 struct StopRow: View {
     let stop: Stop
     var found = false
+    @Environment(Model.self) private var model
 
     var body: some View {
         Label {
             VStack(alignment: .leading, spacing: 2) {
                 Text(stop.name)
                 if found, !stop.group.isEmpty { Text(stop.group).font(.caption).foregroundStyle(Tone.muted) }
+                if let wrong = warningBelow(place: stop.place, warnings: model.snapshot?.warnings ?? []) {
+                    Text(wrong).font(.caption).foregroundStyle(Tone.need)
+                }
             }
         } icon: {
             Image(systemName: stop.glyph.symbol ?? "circle")

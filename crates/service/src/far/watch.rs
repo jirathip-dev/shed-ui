@@ -131,7 +131,7 @@ impl Computer {
 }
 
 impl World {
-    fn still_links(&self, asked: &Computer) -> bool {
+    pub fn still_links(&self, asked: &Computer) -> bool {
         let all: Option<Vec<Computer>> = self.db.get(PLACE).ok().flatten();
         let same = |c: &Computer| c.id == asked.id && c.token == asked.token;
         all.is_some_and(|all| all.iter().any(same))

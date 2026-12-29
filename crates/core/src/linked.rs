@@ -94,7 +94,9 @@ pub fn same_item(one: &str, other: &str) -> bool {
     bare(one).eq_ignore_ascii_case(bare(other))
 }
 
-pub(crate) fn item(link: &str) -> String {
+/// What two addresses of the same pull request or issue have in common.
+#[must_use]
+pub fn item(link: &str) -> String {
     bare(link).to_ascii_lowercase()
 }
 

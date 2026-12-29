@@ -95,7 +95,8 @@ impl Hub {
         world.hide(old)?;
         world.say(id, &emit, Body::Note { text })?;
         let thread = world.edit(id, &emit, |r| {
-            (r.repo, r.carry, r.tip) = (None, Some(Carry::Talk), None);
+            r.repo = None;
+            r.owes(Some(Carry::Talk), None);
             (r.unready, r.unmade) = (false, false);
             r.pulls.clear();
             r.trees.clear();

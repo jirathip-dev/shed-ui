@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::path::Path;
 use std::sync::Arc;
@@ -217,7 +218,14 @@ fn project<'a>(all: &'a [Project], wanted: &str) -> Result<&'a Project, Error> {
     found.ok_or_else(|| Error("There is no such project. Call threads to see them".into()))
 }
 
-fn list(hub: &Arc<Hub>, _: &Outsider, given: &Value) -> Result<Said, Error> {
+fn ours(world: &World, who: &Outsider) -> BTreeMap<String, String> {
+    let own = |r: &&Record| who.computer.is_some() && r.by == who.computer;
+    let threads = world.threads.values().map(|l| &l.record).filter(own);
+    let works = threads.filter(|r| r.thread.status.busy() && !r.thread.archived);
+    works.map(|r| (r.thread.id.clone(), r.thread.title.clone())).collect()
+}
+
+fn list(hub: &Arc<Hub>, who: &Outsider, given: &Value) -> Result<Said, Error> {
     let world = hub.world();
     let query = text(given, "query").to_lowercase();
     let only = match text(given, "project") {
@@ -258,12 +266,15 @@ fn list(hub: &Arc<Hub>, _: &Outsider, given: &Value) -> Result<Said, Error> {
         "agents": agents.collect::<Vec<_>>(),
         "threads": threads.into_iter().map(told).collect::<Vec<_>>(),
     });
+    let ours = ours(&world, who);
     drop(world);
     if flag(given, "room") == Some(true)
         && let Some(data) = data.as_object_mut()
     {
         data.insert("room".into(), json!(hub.room()));
         data.insert("repeats".into(), json!(true));
+        data.insert("disk".into(), json!(hub.free_disk()));
+        data.insert("ours".into(), json!(ours));
     }
     Ok(Said { text: out, data })
 }

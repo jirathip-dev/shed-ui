@@ -10,7 +10,6 @@ pub mod going;
 pub mod guides;
 pub mod health;
 pub mod helpers;
-pub mod home;
 pub mod hooks;
 pub mod issues;
 pub mod linked;
@@ -28,6 +27,7 @@ pub mod projects;
 pub mod publish;
 pub mod pulls;
 pub mod push;
+pub mod report;
 pub mod schedules;
 pub mod scratch;
 pub mod scripts;
@@ -42,7 +42,6 @@ pub mod usage;
 pub mod vault;
 pub mod views;
 pub mod welcome;
-pub mod widgets;
 pub mod work;
 pub mod writing;
 
@@ -59,7 +58,6 @@ pub(crate) const ENTRIES: &[Doors] = &[
     guides::ENTRY,
     health::ENTRY,
     helpers::ENTRY,
-    home::ENTRY,
     hooks::ENTRY,
     issues::ENTRY,
     linked::ENTRY,
@@ -74,6 +72,7 @@ pub(crate) const ENTRIES: &[Doors] = &[
     projects::ENTRY,
     pulls::ENTRY,
     push::ENTRY,
+    report::ENTRY,
     schedules::ENTRY,
     scratch::ENTRY,
     several::ENTRY,
@@ -87,7 +86,6 @@ pub(crate) const ENTRIES: &[Doors] = &[
     vault::ENTRY,
     views::ENTRY,
     welcome::ENTRY,
-    widgets::ENTRY,
     work::ENTRY,
     writing::ENTRY,
 ];

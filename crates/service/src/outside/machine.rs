@@ -2,7 +2,7 @@ use serde_json::{Value, json};
 use shed_ui_core::{Arg, Block, Command, Outcome, Page, PageCall, Reply};
 use shed_ui_forge::text as field;
 
-use super::cli::{Door, Line, say};
+use super::cli::{Door, Line, UNANSWERED, say};
 use crate::{Error, fail};
 
 impl Door {
@@ -23,7 +23,7 @@ impl Door {
     fn page(&self, place: &str) -> Result<Page, Error> {
         match self.ask(PageCall::Show { place: place.into() })? {
             Reply::Page { page } => Ok(*page),
-            _ => fail("The service did not answer. Is it another version?"),
+            _ => fail(UNANSWERED),
         }
     }
 

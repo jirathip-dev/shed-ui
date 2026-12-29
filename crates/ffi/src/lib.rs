@@ -6,8 +6,8 @@ mod leaf;
 mod shapes;
 mod sheet;
 mod spoken;
-mod strains;
 mod waiting;
+mod warnings;
 mod webview;
 mod work;
 
@@ -27,12 +27,11 @@ use shed_ui_core::highlight::{self, Token};
 use shed_ui_core::keys;
 use shed_ui_core::markdown::{self, Block, Span};
 use shed_ui_core::mention::{self, Said};
-use shed_ui_core::store::Sections;
 use shed_ui_core::tex::{self, Math};
 use shed_ui_core::timeline::{self, Noise, Row};
 use shed_ui_core::{
-    Approval, Board, Cell, Choice, Command, Device, Entry, Found, Git, Glass, Hit, Inside, Named, Offer, Outcome, Port,
-    Project, Reply, Snapshot, Team, Thread, fmt as text, web,
+    Approval, Cell, Choice, Command, Device, Entry, Found, Git, Glass, Hit, Inside, Named, Offer, Outcome, Port,
+    Project, Reply, Team, Thread, fmt as text, web,
 };
 
 pub use leaf::{FileRuns, LineRun, action_on_file, action_on_line};
@@ -79,7 +78,6 @@ impl From<shed_ui_client::Error> for Trouble {
 #[expect(clippy::large_enum_variant, reason = "Swift gets this shape, and answers are few")]
 pub enum Answer {
     Applet { told: Told },
-    Boards { boards: Vec<Board> },
     Code { code: String, expires: u64 },
     Commits { commits: Vec<Commit> },
     Devices { devices: Vec<Device> },
@@ -106,7 +104,6 @@ impl From<Reply> for Answer {
     fn from(reply: Reply) -> Self {
         match reply {
             Reply::Applet { told } => Self::Applet { told },
-            Reply::Boards { boards } => Self::Boards { boards },
             Reply::Code { code, expires } => Self::Code { code, expires },
             Reply::Commits { commits } => Self::Commits { commits },
             Reply::Devices { devices } => Self::Devices { devices },
@@ -135,6 +132,10 @@ impl From<Reply> for Answer {
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct Conversation {
     pub thread: Thread,
+    /// What [`Connection::thread_turn`] said when this was read.
+    pub turn: u64,
+    /// Whether the service itself gave it. Otherwise it is what was kept, and newer messages may be missing.
+    pub live: bool,
     pub rows: Vec<Row>,
     pub approval: Option<Approval>,
     pub modes: Vec<Named>,
@@ -242,17 +243,13 @@ impl Connection {
         self.session.link()
     }
 
+    /// When the service last said anything, also only that it is there. It counts from when everything was loaded.
+    pub fn heard(&self) -> Option<u64> {
+        self.session.heard()
+    }
+
     pub fn retry(&self) {
         self.session.retry();
-    }
-
-    pub fn snapshot(&self) -> Snapshot {
-        self.session.store().snapshot.clone()
-    }
-
-    #[expect(clippy::needless_pass_by_value, reason = "Swift hands over what it passes")]
-    pub fn sections(&self, query: &str, project: Option<String>) -> Sections {
-        self.session.store().sections(query, project.as_deref())
     }
 
     /// The groups that a thread can join.
@@ -270,21 +267,39 @@ impl Connection {
         self.session.store().team(thread)
     }
 
+    /// Is another number whenever [`Self::board`] changed by what the service said.
+    pub fn list_turn(&self) -> u64 {
+        self.session.store().list_turn()
+    }
+
+    /// Is another number whenever [`Self::thread`] changed; nothing when that thread is not here.
+    pub fn thread_turn(&self, id: &str) -> Option<u64> {
+        self.session.store().thread_turn(id)
+    }
+
     /// The thread, once `OpenThread` has loaded it. `unfolded` holds the ids of the rows the reader opened.
     pub fn thread(&self, id: &str, unfolded: Vec<u64>, noise: Noise) -> Option<Conversation> {
-        let store = self.session.store();
-        let detail = store.details.get(id)?;
+        let (detail, turn, live) = {
+            let store = self.session.store();
+            (
+                store.details.get(id)?.clone(),
+                store.thread_turn(id)?,
+                store.is_live(id),
+            )
+        };
         let unfolded: BTreeSet<u64> = unfolded.into_iter().collect();
         Some(Conversation {
-            thread: detail.thread.clone(),
             rows: timeline::rows(&detail.items, &unfolded, noise),
-            approval: detail.approval.clone(),
-            modes: detail.modes.clone(),
-            mode: detail.mode.clone(),
-            commands: detail.commands.clone(),
-            terminals: detail.terminals.clone(),
-            queued: detail.queued.clone(),
-            keys: detail.keys.clone(),
+            turn,
+            live,
+            thread: detail.thread,
+            approval: detail.approval,
+            modes: detail.modes,
+            mode: detail.mode,
+            commands: detail.commands,
+            terminals: detail.terminals,
+            queued: detail.queued,
+            keys: detail.keys,
         })
     }
 

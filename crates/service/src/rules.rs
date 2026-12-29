@@ -100,7 +100,6 @@ impl Hub {
         self.mind_limits(now());
         self.mind_control(now());
         self.mind_deeds(now());
-        self.show_home(now());
         self.mind_open(now(), up);
         self.run_due(now());
         self.drop_old_secrets();
@@ -123,10 +122,12 @@ impl Hub {
             }
         });
         std::thread::spawn(move || {
-            let git = shed_ui_forge::fit::unfit();
+            let mut fit = crate::health::Fit::default();
             loop {
+                fit.round(shed_ui_forge::fit::unfit);
                 nurse.mark_online(now()).ok();
-                nurse.feel(Reading::now(&nurse.config.data).with_git(&git));
+                nurse.feel(Reading::now(&nurse.config.data).with_git(&fit.git));
+                nurse.mind_computers(now());
                 std::thread::sleep(Duration::from_secs(30));
             }
         });
@@ -152,6 +153,7 @@ impl Hub {
             loop {
                 std::thread::sleep(Duration::from_mins(2));
                 watcher.mind_pulls();
+                watcher.send_kept();
             }
         });
         std::thread::spawn(move || {
@@ -171,6 +173,7 @@ impl Hub {
             .filter_map(|t| Some((t.id.clone(), due(t, &rules, now)?)))
             .collect();
         drop(world);
+        let mut away = Vec::new();
         for (id, due) in moves {
             match due {
                 Due::Wake => drop(self.edit(&id, |r| {
@@ -178,8 +181,25 @@ impl Hub {
                     r.thread.rise(moment());
                 })),
                 Due::Settle => drop(self.edit(&id, |r| r.thread.settled = true)),
-                Due::Archive => drop(self.archive(&id, true)),
+                Due::Archive => {
+                    if self.archive(&id, true).is_ok() {
+                        away.push(id);
+                    }
+                }
             }
+        }
+        self.free_below(&away);
+    }
+
+    fn free_below(&self, away: &[String]) {
+        let left = |t: &&Thread| !t.archived && t.parent.as_ref().is_some_and(|p| away.contains(p));
+        let left: Vec<String> = {
+            let world = self.world();
+            let threads = world.threads.values().map(|l| &l.record.thread);
+            threads.filter(left).map(|t| t.id.clone()).collect()
+        };
+        for id in left {
+            self.edit(&id, |r| r.thread.stand_alone()).ok();
         }
     }
 
@@ -212,6 +232,20 @@ impl Hub {
             self.take_down(&record, Wish::Rule).ok();
         }
         Ok(reply)
+    }
+
+    /// Bring one back that the person chose. When the thread above it is gone or put away, no list would show it, so it stands for itself from now on.
+    pub fn unarchive(&self, id: &str) -> Result<shed_ui_core::Reply, Error> {
+        let alone = {
+            let world = self.world();
+            world.is_left(world.thread(id)?)
+        };
+        self.edit(id, |r| {
+            (r.thread.archived, r.thread.settled, r.thread.snoozed) = (false, false, None);
+            if alone {
+                r.thread.stand_alone();
+            }
+        })
     }
 
     /// Learn which threads have a pull request, and how it stands.

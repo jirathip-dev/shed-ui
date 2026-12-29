@@ -82,20 +82,26 @@ impl Hub {
             ThreadCall::Snooze { thread, until } => self.snooze(&thread, until, None),
             ThreadCall::SnoozeTill { thread, when } => self.snooze_till(&thread, &when, None),
             ThreadCall::Relocate { thread, project } => self.relocate(&thread, project.as_deref()),
-            ThreadCall::Archive { thread, archived } => {
-                if archived && self.world().thread(&thread)?.status.busy() {
-                    return fail("Stop the agent first, then archive the thread");
-                }
-                for aside in self.asides(&thread) {
-                    self.archive(&aside, archived)?;
-                }
-                self.archive(&thread, archived)
-            }
+            ThreadCall::Archive { thread, archived } => self.archive_call(&thread, archived),
             ThreadCall::Delete {
                 thread,
                 remove_worktree,
             } => self.delete_call(&thread, remove_worktree),
             ThreadCall::SetDefaults { defaults } => self.set_defaults(defaults),
+        }
+    }
+
+    fn archive_call(&self, id: &str, archived: bool) -> Result<Reply, Error> {
+        if archived && self.world().thread(id)?.status.busy() {
+            return fail("Stop the agent first, then archive the thread");
+        }
+        for aside in self.asides(id) {
+            self.archive(&aside, archived)?;
+        }
+        if archived {
+            self.archive(id, true)
+        } else {
+            self.unarchive(id)
         }
     }
 
@@ -245,6 +251,14 @@ impl Hub {
             self.take_down(&record, Wish::Person(""))?;
         }
         self.drop_thread(id, &marks)?;
+        let world = self.world();
+        let under = world.threads.values().map(|l| &l.record.thread);
+        let under = under.filter(|t| !t.archived && t.parent.as_deref() == Some(id));
+        let under: Vec<String> = under.map(|t| t.id.clone()).collect();
+        drop(world);
+        for id in under {
+            self.edit(&id, |r| r.thread.stand_alone())?;
+        }
         Ok(Reply::Done)
     }
 

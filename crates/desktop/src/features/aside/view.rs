@@ -179,14 +179,6 @@ impl Aside {
             Row::Sketch { id, sketch } => self.drawn(id, Drawn::Sketch(sketch), window, cx),
             Row::Applet { id, applet } => self.drawn(id, Drawn::Applet(applet), window, cx),
             Row::Chart { id, chart } => chart_card(&format!("aside-{id}"), &chart, cx),
-            Row::Board { id, board } => div()
-                .children(fill(
-                    &self.here,
-                    &Slot::Board(format!("aside-{id}"), board, String::new()),
-                    window,
-                    cx,
-                ))
-                .into_any_element(),
             Row::Plan { id, steps } => {
                 let done = steps.iter().filter(|s| s.status == "completed").count();
                 Self::quiet(id, format!("Plan: {done} of {} done", steps.len()), cx)

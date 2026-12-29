@@ -26,7 +26,8 @@ pub struct Silence {
     lasted: u64,
 }
 
-pub(super) fn never_went(e: &shed_client::Error) -> bool {
+/// Whether shed surely did not get what was sent.
+pub fn never_went(e: &shed_client::Error) -> bool {
     match e {
         shed_client::Error::Io { source, .. } => {
             matches!(source.kind(), ErrorKind::NotFound | ErrorKind::ConnectionRefused)

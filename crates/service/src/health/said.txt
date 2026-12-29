@@ -1,0 +1,502 @@
+applet: …
+browser: …
+device: …
+files: …
+git: …
+glass: …
+limit: …
+page: …
+project: …
+shelf: …
+terminal: …
+thread: …
+write: …
+The disk is full
+Low on memory
+Low on memory: …
+…% is free. Agents may be slow or be ended
+Agents may be slow or be ended
+Almost out of disk space
+Almost out of disk space: …
+… left where threads and worktrees are kept
+Git does not work here
+Git does not work here: …
+Git cannot be started. Install it, on a Mac with the command xcode-select --install
+Git … is too old. Install … or newer
+A thread failed: …
+A held web hook call failed: …
+Phone notifications: …
+No longer: …
+No copy of the files in … was kept: …
+The web hook addresses on … changed
+What was kept for the control thread could not be read
+The computer is overloaded…
+The computer was overloaded…
+…No space left on device…
+…database is locked…
+…disk I/O error…
+…database disk image is malformed…
+…attempt to write a readonly database…
+…Permission denied…
+…Operation not permitted…
+…No such file or directory…
+…Too many open files…
+…Resource temporarily unavailable…
+…Connection refused…
+…Connection reset by peer…
+…connection closed…
+…Broken pipe…
+…Network is unreachable…
+…timed out…
+…Could not resolve host…
+…dns error…
+…certificate…
+…Authentication failed…
+…could not read Username…
+…Repository not found…
+…not a git repository…
+…index.lock…
+…CONFLICT…
+…non-fast-forward…
+…detected dubious ownership…
+…no such terminal…
+…is not installed…
+…rate limit…
+…Rate limit…
+…usage limit…
+…Overloaded…
+…overloaded…
+…API Error: 401…
+…API Error: 403…
+…API Error: 429…
+…API Error: 500…
+…API Error: 502…
+…API Error: 503…
+…API Error: 529…
+…Internal server error…
+…context window…
+…prompt is too long…
+…expected value at line…
+…missing field…
+…unknown variant…
+…panicked at…
+1 of … is merged. Then: …
+A group needs a name
+A merge or a rebase is not finished in this folder. Finish it first
+A message came in meanwhile, so the thread stays here
+A message started the agent again, so nothing went back
+A project has that folder already
+A side chat stays with its thread
+A thread needs a title
+A worktree needs a git repository
+A worktree needs a project
+A … has no such state here
+An agent works in that folder
+An issue is only closed or opened again: say close or reopen
+Another server answered. Start again in shed-ui
+Another thread took that folder just now. Try again
+Anvil cannot do that
+Anvil has no owners. Give the name alone
+Ask for a review on Azure DevOps itself
+Azure DevOps asks for no such yes
+Azure DevOps does not update a branch. Ask the thread to do it
+Bitbucket asks for no such yes
+Bitbucket cannot open a declined pull request again
+Bitbucket cannot wait for the checks. Merge when they pass
+Bitbucket does not update a branch. Ask the thread to do it
+Check out a branch before pushing
+Check out a branch first
+Claude does not have that server any more
+Closed …. These stayed open. …
+Commit something on a branch first
+Cursor Origin asks for no such yes
+Cursor Origin does not move a pull request to another branch
+Cursor Origin does not say who could review it
+Cursor Origin does not update a branch. Ask the thread to do it
+Git cannot read …, so nothing went back
+GitCafe asks for no such yes
+GitCafe blocked the new repository. Look at it there
+GitCafe does not know the newest commits yet. Try again in a moment
+GitCafe does not move a pull request to another branch
+GitCafe does not update a branch. Ask the thread to do it
+GitCafe has no way to merge this pull request
+GitCafe is still making the repository. Look at it there
+GitCafe knows no reviewer called … here
+GitHub did not return a link
+GitHub gave no list
+GitLab asks for no such yes
+GitLab has no such verdict
+GitLab knows nobody called …
+Install Claude or Codex first, under Settings, Agents and accounts. Others cannot be kept to reading
+Install an agent first, under Settings, Agents and accounts
+Install unzip on this computer first
+It builds on #…, and merging it would merge both. Merge #… first
+It does not go on by itself now
+It hears of it later, or no longer
+It is merged, but its branch is still there: …
+It waits for your answer, so it cannot be snoozed
+It was not a worktree
+It was to stay here after all
+Its agent was not told yet what became of its agents on other computers. Wait until it was
+Its branch is in use elsewhere
+Its moment has passed. Edit it to run again
+Its thread is archived. Bring it back, and settle it to have it out of the way
+Its thread is still working
+Its thread moved to …. Make this task there
+Let the workflows run on the site itself
+New commits were pushed to #…. Look at them first
+No code was made
+No computer is linked that may start work. computer_link asks the person to link one
+No copy of the files was kept for that message
+No linked computer is called …
+No linked computer is called …. Call computers to see them
+No page is open. Use browser_open first
+No pairing code is open. Make a new one on your computer
+No workflow waits for a yes
+Nobody in this workspace is called …
+Nobody knows whether it stopped
+Not everything could be stopped. Look on …
+Nothing answers at …
+Nothing changed yet
+Nothing was asked in this thread yet
+Notifications are only sent over https, or to this computer
+Only a linked computer can do that
+Only a project that is a git repository can move with its thread
+Only a server with an address has a sign-in
+Only a simulator can do that
+Only a thread of the list can be the control thread
+Only folders in the home folder of that computer can be opened here
+Only the main thread can watch a pull request
+Only the worktree has these files, which git ignores: …. The Worktrees page can remove it with them
+Only … of them started. …
+Reading the file failed
+Repositories on Cursor Origin are private and reached over HTTPS
+Send a message first, then change the mode
+Several models need a git repository, so each gets a worktree of its own
+Several models need a project, so each gets a worktree of its own
+Several programs listen on port …, and it is not clear which one to end. End it where it was started
+Signing in failed
+Signing in needs an https address, and … is not one
+Simulators and phones are off. The person turns them on under Settings, More, Simulators and phones
+Somebody changed it meanwhile. Copy what you wrote, then open Edit again
+Something came up
+Something changed in the worktree just now, so it was left alone. Try again
+Something else reads the database now. Try again in a moment
+Stop its agents first, then change the folder
+Stop the agent first
+Stop the agent first, then archive the thread
+Stop the agent first, then move the thread
+TanStack Source does not move a pull request to another branch
+TanStack Source does not show this change
+TanStack Source is reached over HTTPS only
+That account is gone
+That agent is not installed
+That attachment is not known
+That base branch name is not valid
+That branch has no usable name
+That branch is gone
+That branch is in use elsewhere
+That call is no longer kept
+That code is not right
+That comment is gone
+That computer is gone
+That computer is there already
+That conversation is not known
+That device is no longer open
+That did not work
+That folder cannot be read
+That folder is a project. Remove the project first
+That folder is gone
+That folder is inside a git repository. Choose one outside
+That folder is not there
+That guide is gone
+That is installed already
+That is no computer with shed-ui
+That is no pull request
+That is no thread
+That is not JSON: …
+That is not a commit
+That is not a folder
+That is not a folder, or the project is gone
+That is not a repository address
+That is not an SSH address
+That is not an address
+That is not an app or an address
+That is not the whole address
+That is this computer itself
+That is this thread
+That issue belongs to another project
+That link belongs to no project here
+That message is no longer waiting
+That moment has passed
+That name is taken by the service's own tools
+That page is closed
+That path is outside the thread's folder
+That program is gone already
+That project is gone
+That pull request is in another repository than this thread
+That pull request is no longer open
+That repository is there already, or gone from the project
+That script is gone
+That server is gone
+That server is gone already
+That site is gone from the settings
+That task is gone
+That terminal is closed
+That thread acts without asking, and this app may only use threads that ask first
+That thread is gone
+That thread may act without asking and this one may not, so only the person can direct it
+That turn is over
+That view is empty
+That view is not a page
+That view is not in this thread
+That workspace file is not plain JSON. Remove its comments, or add the folders one by one
+That worktree is gone
+The GitHub command line is not signed in with that account
+The agent did not answer with a guide. Try again, or pick another agent
+The agent did not answer with a title. Try again, or pick another model
+The agent did not confirm when it asks for approval, so it got no prompt. Try again
+The agent did not say when its limit resets
+The agent does not offer that
+The agent does not wait for this any more
+The agent found nothing to stop at. Try again, or pick another agent
+The agent is not running now. Send it a message to use this view again
+The agent is still loading the conversation. You can go on waiting, or press Stop
+The agent must restart to change this
+The agent stopped before it answered
+The agent stopped: …
+The agent took too long
+The branch … of … is in use elsewhere
+The branch … there has commits that this one does not. Bring them together first
+The browser could not be fetched: …
+The browser could not be unpacked: …
+The browser for agents did not start: …
+The browser for agents ended
+The browser is closed
+The browser opens web pages only
+The commands changed since you read them. Look at them again
+The commits of this pull request are gone
+The control thread keeps its session
+The control thread stays in the list. Take that part from it first
+The device gave no picture
+The device has no such setting
+The device is chosen already. Leave out what chooses one, and use the device tools for the rest
+The device took too long
+The files did not arrive whole
+The files in … changed just now. Try again
+The files in … changed meanwhile. What they were is kept as …
+The folder could not become a project
+The folder of this thread is still being prepared
+The folder … is gone
+The folder … is gone…. Bring it back, or move the thread to a project or a new folder from its menu
+The home folder of that computer cannot be found
+The key is needed too
+The link to … is only for reading
+The link to … only allows threads that ask first
+The look there failed
+The message is empty
+The network is not available
+The page did not open: …
+The page gave no picture
+The page has no such key
+The page is too large. Use fewer or smaller pictures
+The page took too long
+The page went to another site meanwhile. Look at it again
+The person changed what this thread may do. Try again
+The person did not allow that phone
+The person did not allow that site
+The person did not give it. Go on without it, or ask in the chat what to do instead
+The person stopped this turn
+The phone has no such key
+The picture failed
+The project is there, but not on GitHub. …
+The project was not added
+The project's command to remove a worktree failed: …
+The project's own repository is not in it
+The project's worktree command failed. What it made has changes, so it stays at …: …
+The project's worktree command failed: …
+The pull request changed meanwhile. Look at that line again
+The pull request does not change that file any more
+The push server cannot be reached: …
+The rebase left nothing
+The repository is there now, but pushing to it failed. …
+The repository this worktree belongs to is gone. Remove the folder by hand
+The saved token has characters no token has
+The server cannot be reached: …
+The server does not say how to sign in
+The server says it is …, which is another address
+The server took too long
+The server's way of signing in is too old to be safe
+The service did not answer. Is it another version?
+The service does not know that action
+The service does not know that kind of site
+The service does not know that kind of speech service
+The service does not know that kind of writer
+The service does not know where its program is
+The service failed on that command
+The service has no address
+The simulator has no such key
+The site did not answer
+The site does not say where the other copy of this repository is
+The site does not say who this token belongs to
+The speech service answered without a text
+The stack changed since you opened it. Look at it, then do this again
+The stack changed. Look at it again
+The submodule … has a commit that was not pushed
+The submodule … has changes. Commit and push them there first
+The thread did not arrive on …. Try again
+The thread did not arrive whole
+The thread did not start
+The upload failed
+The web address starts with https://
+The worktree of that thread is not there, so nothing can work beside it
+The worktree of this thread is not whole: …
+The worktree of this thread was not made
+The worktree of this thread was not made. Send this message in a new thread
+The worktree still has files of its own
+The worktree still has files that are not committed, or commits that are on no branch
+There are no servers in that JSON
+There are no such tools
+There is a link at …
+There is a link at …, so nothing was removed
+There is already a server called …
+There is another program at …
+There is no browser for this system
+There is no control thread now. Ask again
+There is no device called …
+There is no finished reply to go on from
+There is no git repository here
+There is no git repository outside the project's folder
+There is no shed-ui at …, or an older one
+There is no such agent or model. Call threads to see them
+There is no such computer
+There is no such group. Call threads to see them
+There is no such page
+There is no such picture
+There is no such project. Call threads to see them
+There is no such pull request
+There is no such task
+There is no … to start a worktree from
+There is something at … already, and it was left alone
+There is something else at …
+There is something else in its place
+There was nothing to take over: no question in them got an answer
+This agent cannot be kept to reading. Pick Claude or Codex
+This agent keeps no logs that can be counted
+This app asks in a way shed-ui does not know
+This app is not known here. Add the server to it again
+This app may only start threads that ask first
+This app sent no proof that the answer is for it
+This app wants to go back to an address it did not name before
+This archive cannot be opened here
+This branch follows no branch on the remote yet
+This computer could not sign with that key
+This computer does not know … yet. Run ssh … once in a terminal and check its key
+This computer does not tell which programs run here, so their ports are not known
+This computer is not reached over SSH
+This computer may only read on …
+This file changed on disk since you opened it
+This file is not text
+This file is too large to show here
+This folder became a repository. Add it as a project first
+This folder has more than 10,000 files, so it cannot move
+This folder is not a git repository
+This folder is not a git repository, so no copy of its files is kept
+This link may not add projects. Add the project there first
+This move is too old to arrive. Start it again
+This move was given up before it arrived
+This project has no kind of work item that shed-ui can make
+This project has no remote repository
+This project has no remote repository, so … cannot have it
+This project's remote is on no site that shed-ui knows. Add it under Settings, Projects, Sites
+This pull request changes nothing
+This pull request is in no stack any more
+This repository does not merge that way. It allows: …
+This repository does not wait for the checks. Turn that on in its settings there
+This repository has an origin already
+This repository has no commit yet. Commit first
+This repository has no remote, so the other computer cannot have it
+This server has no sign-in. If it needs a key, set its Authorization header
+This server lets agents in without signing in
+This service needs an API key
+This sign-in is not expected any more. Start it again in shed-ui
+This site cannot take a pull request back. Ask a thread to do it
+This site takes no new repositories
+This site takes no replies
+This thread already works with that agent
+This thread belongs to no project
+This thread goes on on …
+This thread has no pull request yet
+This thread has no such link. Give its whole address
+This thread is gone
+This thread is in no project
+This thread is linked to … already
+This thread is not waiting for a usage limit
+This thread's worktree does not have … yet
+This turn was stopped
+This view cannot call that tool
+Too many wrong codes. Make a new one on your computer
+Turn the phone off by hand
+Wait for the turn to end, then change this
+Wait until its agent is done
+What was not pushed is larger than 50 MB. Push the branch first
+With this link that computer only changes threads it started itself
+git could not write …
+shed and the service cannot be ended here
+shed did not say to the end what happened meanwhile
+shed does not know that agent
+shed is not installed on …. Install it there first
+shed keeps this one itself and cannot read 1Password. Give it the value
+shed-ui did not start there
+shed-ui did not start there: …
+shed-ui does not know that request
+shed-ui has not run on this computer yet
+shed-ui is not running at …
+shed-ui itself may run in …, so it is not ended here. End it where it was started
+shed-ui keeps its data inside a git repository, so a thread needs a project here
+the site has not taken in the new commits of #… yet
+“…” is the control thread now
+… agents already work for one thread. Wait for one first
+… answered with nothing. Try another model
+… cannot be reached, so nothing went back. Bring it back, or take it out of the project
+… cannot be reached: …
+… cannot get commits that were not pushed. Push the branch first
+… cannot say whether this started there already. Look there, and start it again if it did not
+… did not answer as an API
+… did not let you in without a password. Set up an SSH key for it first
+… did not take …. …
+… does not answer
+… does not delete the branch. Merge without that
+… does not exist
+… does not have this project, and the link may not add it. Add … there first
+… does not have this project. Add it on its page, under Settings, Machines
+… does not merge by …
+… ended, but port … is still open. Another program listens on it
+… gave no list
+… has a branch … already
+… has an older shed-ui. Update it first
+… has no branch …
+… has no copy of its files for that message, so nothing went back
+… has no such project. It has: …
+… has work that was not pushed. Commit and push it first
+… is another repository now
+… is kept with Git LFS and is new here. Commit and push it first
+… is not a JSON object: …
+… is not a folder
+… is not a picture
+… is not an address
+… is not in this project any more
+… is not installed on …
+… is not on the origin
+… is not there
+… is not where its submodule belongs
+… is outside this thread's folder, which needs full access
+… is too large
+… is what others branch from. Make a branch for this first
+… keeps no issues
+… made it, but gave no address
+… makes this project's worktrees with a command. Allow it under Settings, Projects
+… no longer lets this computer do that
+… of … are merged. Then: …
+… was asked to end, but still runs
+… …, so this folder cannot move

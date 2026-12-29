@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use serde_json::{Value, json};
 use shed_client::proto::Method;
-use shed_ui_core::{Approval, Status};
+use shed_ui_core::{Approval, Body, Item, Status};
 use shed_ui_service::{Hub, now};
 
 use crate::answers::{Answer, at_once, error};
@@ -109,6 +109,9 @@ fn on_its_way(rig: &Rig, id: &str, way: Way) -> Option<Service> {
         });
         rig.emit(id, json!({"event": "reply", "text": "", "stop_reason": "end_turn"}));
         until("the end", || (!busy(hub, id)).then_some(()));
+        let is_news = |i: &&Item| matches!(&i.body, Body::User { text, .. } if text.contains("News of the threads:"));
+        let shown = hub.world().fold(id).unwrap().items.iter().filter(is_news).count();
+        assert_eq!(shown, 1, "{way:?}");
     }
     again
 }

@@ -2,7 +2,7 @@ use shed_ui_core::call::{Picked, StartThread};
 use shed_ui_core::store::Sections;
 use shed_ui_core::{
     Access, Action, Approval, Before, Choice, Deed, Defaults, Doing, Hand, Helper, Limit, Linked, Moved, Pull, Pulls,
-    Stand, Status, Team, Thread, ThreadCall, Tie, WorkedIn, Worker,
+    Stand, Status, Team, Thread, ThreadCall, Tie, Why, WorkedIn, Worker,
 };
 
 #[uniffi::remote(Enum)]
@@ -176,6 +176,8 @@ pub struct Thread {
     pub control: bool,
     pub unread: bool,
     pub error: Option<String>,
+    pub asks: Option<String>,
+    pub why: Option<Why>,
     pub session: Option<String>,
     pub used: u64,
     pub window: u64,
@@ -203,6 +205,12 @@ pub struct Thread {
     pub helpers: Vec<Helper>,
     pub at_work: Vec<Hand>,
     pub repos: Vec<WorkedIn>,
+}
+
+#[uniffi::remote(Record)]
+pub struct Why {
+    pub text: String,
+    pub resets: Option<u64>,
 }
 
 #[uniffi::remote(Record)]

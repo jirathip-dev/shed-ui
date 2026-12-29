@@ -30,7 +30,12 @@ pub fn key(part: &ListPart) -> String {
 pub const fn folds(kind: ListKind) -> bool {
     matches!(
         kind,
-        ListKind::Group | ListKind::Project | ListKind::Quiet | ListKind::Snoozed | ListKind::Settled
+        ListKind::Group
+            | ListKind::Project
+            | ListKind::Unseen
+            | ListKind::Quiet
+            | ListKind::Snoozed
+            | ListKind::Settled
     )
 }
 
@@ -64,10 +69,12 @@ pub fn lines(parts: &[ListPart], own: &Folds, here: Option<&str>) -> Vec<Line> {
                 what: What::Title(title),
             });
         }
-        out.push(Line {
-            key: key(part),
-            what: What::Head(at),
-        });
+        if part.kind != ListKind::Control {
+            out.push(Line {
+                key: key(part),
+                what: What::Head(at),
+            });
+        }
         let open = is_open(part, own);
         let shown = part.threads.iter().enumerate();
         let shown = shown.filter(|(_, t)| open || here == Some(t.id.as_str()));
@@ -371,7 +378,7 @@ mod tests {
         assert_eq!(placeable(&all[1..]).len(), 0);
         let parts = parts(all.to_vec(), ListOrder::State);
         let first = lines(&parts, &Folds::new(), None);
-        assert_eq!(keys(&first)[..2], ["Control/Control thread", "thread/c"]);
+        assert_eq!(keys(&first)[..2], ["thread/c", "title/My groups"]);
     }
 
     #[test]

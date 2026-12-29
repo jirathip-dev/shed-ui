@@ -1,17 +1,21 @@
-use shed_ui_core::{GitCall, Linked, Status, Thread, ThreadCall, Tie};
+use shed_client::proto::{ErrorCode, Method, RpcError};
+use shed_ui_core::{GitCall, Limit, Linked, Status, Thread, ThreadCall, Tie};
 
 use crate::answers::{Answer::Refused, given};
 use crate::late::handed;
 use crate::own::Agent;
-use crate::rig::{Rig, rig, rows, until};
+use crate::rig::{Rig, allow, kept, plain, rig, rows, serve, until};
 use crate::sites::{PULL, on_github};
 use crate::stops::asks;
+use crate::turns::Gate;
+
+fn answers(from: &str, to: &str) -> String {
+    let pull = PULL.replace(from, to);
+    format!("case \"$1 $2\" in 'pr view') echo '{pull}';; 'api --paginate') echo '[]';; esac")
+}
 
 fn stands(rig: &Rig, from: &str, to: &str) {
-    let pull = PULL.replace(from, to);
-    rig.gh(&format!(
-        "case \"$1 $2\" in 'pr view') echo '{pull}';; 'api --paginate') echo '[]';; esac"
-    ));
+    rig.gh(&answers(from, to));
 }
 
 fn thread(rig: &Rig, id: &str) -> Thread {
@@ -72,6 +76,140 @@ fn news_of_a_pull_request_waits_until_a_stop_is_settled() {
     until("the news", || {
         (given(&rig, "The check test failed.") == 1).then_some(())
     });
+}
+
+fn news(rig: &Rig) -> usize {
+    given(rig, "The check test failed.")
+}
+
+fn waiting(rig: &Rig, id: &str) -> usize {
+    rig.hub.world().live(id).unwrap().record.held.len()
+}
+
+fn fails_its_check(rig: &Rig) -> String {
+    let project = on_github(rig);
+    let id = rig.start(&project, false).id;
+    let link = serde_json::json!({"watch": true, "link": "https://github.com/o/r/pull/7"});
+    assert!(Agent::of(rig, &id).call("watch_pull_request", &link).0);
+    until("the prompt", || (rig.prompts().len() == 1).then_some(()));
+    rig.finish(&id, "Fix the login page", "Done");
+    stands(rig, "FAILURE", "");
+    rig.hub.mind_pulls();
+    stands(rig, "", "");
+    id
+}
+
+#[test]
+fn news_that_was_noted_as_the_service_stopped_arrives_once_after_all() {
+    let rig = rig();
+    let id = fails_its_check(&rig);
+    let disk = rig.refuse("INSERT ON items");
+    rig.hub.mind_pulls();
+    allow(&disk);
+    assert_eq!((news(&rig), waiting(&rig, &id)), (0, 1));
+    let data = kept(&rig);
+    rig.hub.edit(&id, |r| r.held.clear()).unwrap();
+    let (hub, ..) = serve(&rig.shed, &data);
+    until("the news", || (news(&rig) == 1).then_some(()));
+    let heard = rig.prompts().last().cloned().unwrap();
+    rig.turn(&id, &plain(&heard), "Seen");
+    until("idle", || {
+        (hub.world().thread(&id).unwrap().status == Status::Idle).then_some(())
+    });
+    hub.mind_pulls();
+    hub.send_left();
+    assert_eq!((news(&rig), hub.world().live(&id).unwrap().record.held.len()), (1, 0));
+}
+
+#[test]
+fn news_that_the_disk_did_not_take_goes_out_later_without_a_restart() {
+    let rig = rig();
+    let id = fails_its_check(&rig);
+    stands(&rig, "OPEN", "MERGED");
+    let disk = rig.refuse("INSERT ON items");
+    rig.hub.mind_pulls();
+    rig.hub.send_kept();
+    allow(&disk);
+    let merged = || given(&rig, "It is merged");
+    assert_eq!((merged(), waiting(&rig, &id)), (0, 1));
+    rig.hub.send_kept();
+    until("the news", || (merged() == 1).then_some(()));
+    rig.hub.send_kept();
+    assert_eq!((merged(), waiting(&rig, &id)), (1, 0));
+}
+
+#[test]
+fn news_that_the_disk_did_not_take_wakes_no_thread_that_was_put_away_since() {
+    let rig = rig();
+    let id = fails_its_check(&rig);
+    let disk = rig.refuse("INSERT ON items");
+    rig.hub.mind_pulls();
+    allow(&disk);
+    let settle = |settled| {
+        rig.call(ThreadCall::Settle {
+            thread: id.clone(),
+            settled,
+        })
+    };
+    settle(true);
+    rig.hub.send_kept();
+    assert_eq!((news(&rig), thread(&rig, &id).settled), (0, true));
+    settle(false);
+    rig.hub.send_kept();
+    until("the news", || (news(&rig) == 1).then_some(()));
+}
+
+#[test]
+fn news_does_not_wake_a_thread_that_reached_its_limit_or_was_put_away_meanwhile() {
+    for limit in [true, false] {
+        let rig = rig();
+        let id = fails_its_check(&rig);
+        let at = |name: &str| rig.dir.path().join(name);
+        let slow = format!(
+            "touch '{}'; until [ -e '{}' ]; do sleep 0.02; done",
+            at("asked").display(),
+            at("go").display()
+        );
+        rig.gh(&format!("{slow}\n{}", answers("", "")));
+        std::thread::scope(|scope| {
+            scope.spawn(|| rig.hub.mind_pulls());
+            let gate = Gate(at("go"));
+            until("the question", || at("asked").exists().then_some(()));
+            let reached = Limit::default();
+            rig.hub
+                .edit(&id, |r| {
+                    r.thread.settled = !limit;
+                    r.thread.limit = limit.then_some(reached);
+                })
+                .unwrap();
+            gate.open();
+        });
+        let now = rig.detail(&id);
+        assert_eq!((news(&rig), now.queued.len(), now.thread.status), (0, 0, Status::Idle));
+        assert_eq!((now.thread.settled, now.thread.limit.is_some()), (!limit, limit));
+    }
+}
+
+#[test]
+fn news_that_shed_did_not_take_waits_in_the_queue_and_is_not_told_twice() {
+    let rig = rig();
+    let id = fails_its_check(&rig);
+    let refused = RpcError::new(ErrorCode::SpawnFailed, "the agent is gone");
+    rig.shed.fail(Method::Send, refused);
+    stands(&rig, "OPEN", "MERGED");
+    rig.hub.mind_pulls();
+    until("the failure", || {
+        (thread(&rig, &id).status == Status::Failed).then_some(())
+    });
+    let queued = rig.hub.world().live(&id).unwrap().record.queued();
+    assert!(queued.len() == 1 && queued[0].contains("It is merged"));
+    assert!(!thread(&rig, &id).watched);
+    rig.hub.mind_pulls();
+    assert_eq!(waiting(&rig, &id), 1);
+    rig.shed.answer(Method::Send, serde_json::json!({}));
+    let before = given(&rig, "It is merged");
+    rig.call(ThreadCall::Resume { thread: id.clone() });
+    until("the news", || (given(&rig, "It is merged") == before + 1).then_some(()));
 }
 
 #[test]

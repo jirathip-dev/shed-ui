@@ -23,9 +23,15 @@ rows, text, charts, diffs and the actions with the fields they ask for. Each app
 screen is a file in `crates/service/src/pages` and no code in either app. Its `ENTRY` names the places it shows and the
 actions it does; a file in `crates/core/src/stops` puts it in a menu.
 
-**Home is worked out once.** `core::home` makes it from the threads, their pull requests and what agents wrote. The
-service keeps it in the `Snapshot` and sends an `Event::Home` when it changed, so an app only draws it and reads no
-conversation for it. A state always comes from the thread itself: words of an agent never hide a newer failure or question.
+**A row says why it needs you.** `core::why` makes one line of it: the question, the error, the usage limit with the time it
+resets, or the computer on which an agent of the thread asks. A list puts it into `Thread.why`, also for what a helper or a
+side chat needs, and `Thread::reason` says it. The service only sends the question, in `Thread.asks`. `Store::need_you`
+counts the threads for the row of the control thread, and `Store::first_steps` says what to do while there is no thread.
+
+**A warning is shown once.** What goes wrong beside the threads is a `Warning` in the `Snapshot`, as long as it lasts. Its id
+is a new one when it comes back. Each app shows it at the top for some seconds, counts only those in which it can be seen, and
+keeps the ids it showed; `core::warning` says which are new. The row of the settings that leads there says it in amber until it
+is over. `crates/service/src/trouble.rs` holds what is wrong with the computers; `docs/computers.md` says when.
 
 **One thread can watch the others.** The person makes a thread the control thread. It stands above every list. What
 happens to another thread is saved as a line of news with the change itself, and leaves that list only when the agent of the
@@ -113,8 +119,8 @@ app that started it. The key of a Chromium browser comes from the keychain, so m
 - A paired device can do what the user can do in the app, which includes running commands in a terminal. It cannot pair
   or remove devices.
 - A tunnel reaches loopback ports of the service's computer only, and needs a token like every other request.
-- What agents and other apps write on Home is shown as plain text, with who wrote it, and ends by itself. An app that may
-  only read cannot write there, and an app or a thread of a careful link changes only what it wrote itself.
+- The line that says why a row needs you may hold words of an agent. It is one line of plain text, never Markdown, without
+  signs that turn the direction of writing.
 - A site's access token is sent over https or loopback only, never to another host, and no page shows it.
 - Reading and writing files stays inside the thread's folder. Links in messages open only when they are web addresses.
 
@@ -127,6 +133,6 @@ text field, a menu, a dialog, a toast, a switch, a segment and a badge. Add one 
 ## Checking the look
 
 `cargo build -p shed-ui-desktop --features shots` adds a player that clicks through a script and saves what the window
-draws. `crates/desktop/src/window/shots.rs` lists its steps. The step `tour <folder>` saves Home, the rows and the
-details of a row, dark and light. Play it with the demo started as `demo 7811 full`, and once with the plain demo for a
-Home where nothing happens.
+draws. `crates/desktop/src/window/shots.rs` lists its steps. The step `tour <folder>` saves what the app opens on, the
+rows and the details of a row, dark and light. Play it with the demo started as `demo 7811 full`, and once with the plain demo
+for a list without threads.

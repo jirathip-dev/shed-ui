@@ -23,6 +23,7 @@ use gpui::{
     Window, actions, px,
 };
 use serde::{Deserialize, Serialize};
+use shed_ui_core::needs::NeedYou;
 use shed_ui_core::{ListOrder, ListPart, Thread};
 use shed_ui_kit::{Field, FieldEvent, Icon, Reel};
 
@@ -30,7 +31,7 @@ use crate::base::apart::own_window;
 use crate::base::carried::Carried;
 use crate::base::feature::{Feature, Key, Offer};
 use crate::base::here::{Here, News, View};
-use crate::base::part::{Asks, Part, Slot, fill, on, open};
+use crate::base::part::{Asks, Part, Slot, on, open};
 use groups::Renaming;
 use lines::{Folds, Line};
 use undo::Moved;
@@ -122,6 +123,7 @@ pub struct Sidebar {
     own: Own,
     parts: Vec<ListPart>,
     lines: Vec<Line>,
+    needs: Option<NeedYou>,
     reel: Reel,
     focus: FocusHandle,
     in_list: bool,
@@ -162,6 +164,7 @@ impl Part for Sidebar {
             pointing: None,
             parts: Vec::new(),
             lines: Vec::new(),
+            needs: None,
             reel: Reel::new(px(ROW)),
             focus: cx.focus_handle(),
             in_list: false,
@@ -183,8 +186,7 @@ impl Part for Sidebar {
         if cfg!(feature = "shots") {
             self.note_spots(cx);
         }
-        let foot = fill(&self.here, &Slot::SidebarFoot, window, cx);
-        Some(self.body(foot, cx).into_any_element())
+        Some(self.body(cx).into_any_element())
     }
 
     fn hear(&mut self, news: &News, window: &mut Window, cx: &mut Context<Self>) {
@@ -269,9 +271,11 @@ impl Sidebar {
         let here = self.here.read(cx);
         let parts = here.session.as_ref().map(|session| {
             let store = session.store();
-            store.parts(&query, here.filter.as_deref(), order)
+            let parts = store.parts(&query, here.filter.as_deref(), order);
+            (parts, store.need_you())
         });
-        self.parts = parts.unwrap_or_default();
+        let (parts, needs) = parts.unzip();
+        (self.parts, self.needs) = (parts.unwrap_or_default(), needs);
         self.relist(cx);
     }
 

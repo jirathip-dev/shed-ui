@@ -1,5 +1,4 @@
 mod applet;
-mod board;
 mod branch;
 mod browser;
 mod device;
@@ -23,10 +22,11 @@ mod turn;
 mod write;
 
 pub use branch::{BUSY, spoken};
+pub use launch::in_reach;
 pub use limit::free;
 pub use once::Reader;
 pub use project::expand;
-pub use queue::Silence;
+pub use queue::{Silence, never_went};
 pub use repeat::{Doing, owner};
 pub use stop::Since;
 
@@ -46,7 +46,6 @@ impl Hub {
     pub fn call(self: &Arc<Self>, command: impl Into<Command>, device: &str) -> Result<Reply, Error> {
         match command.into() {
             Command::Applet(call) => self.applet_call(call),
-            Command::Board(call) => self.board_call(call),
             Command::Browser(call) => self.browser_call(call),
             Command::Device(call) => self.device_call(call, device),
             Command::Files(call) => self.files_call(call),

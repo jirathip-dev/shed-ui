@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path, PathBuf};
 
-use shed_ui_core::home::plain;
+use shed_ui_core::fmt::plain;
 use shed_ui_core::repos::come_first;
 use shed_ui_core::shelf::top;
 use shed_ui_core::{Body, Deed, Event, Item, Project, Tool, WorkedIn};

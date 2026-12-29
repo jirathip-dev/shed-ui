@@ -1,11 +1,10 @@
 use gpui::prelude::*;
 use gpui::{AnyElement, App, Context, Div, SharedString, div, px};
-use shed_ui_client::Link;
 use shed_ui_kit::{Icon, Relief, Side, Theme, icon, icon_button, item, menu, popover, rule, segment, tip};
 
 use super::workspace::Workspace;
 use crate::base::feature::{Panel, panels};
-use crate::base::here::{Here, View, Wish};
+use crate::base::here::Wish;
 use crate::base::keys::keyed;
 use crate::base::part::Asks;
 
@@ -14,9 +13,6 @@ const MORE: &str = "thread-more";
 impl Workspace {
     pub(super) fn header_tools(&self, cx: &Context<Self>) -> Option<AnyElement> {
         let here = self.here.read(cx);
-        if *here.view() == View::Home {
-            return (here.link != Link::Connecting).then(|| Self::live(here, cx));
-        }
         here.place()?;
         let t = Theme::of(cx);
         let (open, beside) = (here.tab.is_some(), self.beside(cx));
@@ -37,26 +33,6 @@ impl Workspace {
             .children(panel)
             .children(more);
         Some(pill.into_any_element())
-    }
-
-    fn live(here: &Here, cx: &App) -> AnyElement {
-        let t = Theme::of(cx);
-        let live = here.link == Link::Online && here.snap.shed.is_some();
-        let (word, color) = if live { ("Live", t.ok) } else { ("Offline", t.bad) };
-        div()
-            .id("live")
-            .tooltip(tip(here.snap.host.clone()))
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap(px(6.))
-            .px(px(8.))
-            .text_size(px(12.))
-            .font_weight(gpui::FontWeight::MEDIUM)
-            .text_color(color)
-            .child(div().size(px(7.)).rounded_full().bg(color))
-            .child(word)
-            .into_any_element()
     }
 
     fn beside(&self, cx: &App) -> Option<&'static str> {

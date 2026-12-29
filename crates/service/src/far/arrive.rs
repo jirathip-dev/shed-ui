@@ -145,7 +145,7 @@ impl Hub {
             names.push((name.clone(), self.keep_upload(fmt::upload_name(name), bytes)?));
         }
         let mut items = std::mem::take(&mut load.items);
-        items.retain(|i| !matches!(i.body, Body::Applet(_) | Body::Board(_)));
+        items.retain(|i| !matches!(i.body, Body::Applet(_)));
         for item in &mut items {
             if let Body::User { files, .. } = &mut item.body {
                 let new = |f: &String| names.iter().find(|(old, _)| old == f).map(|(_, new)| new.clone());

@@ -49,6 +49,7 @@ struct Shared {
     app: String,
     eyes: watch::Eyes,
     gaps: AtomicU64,
+    heard: AtomicU64,
     tunnels: Mutex<BTreeMap<u16, u16>>,
     notice: Mutex<notice::Notice>,
     kept: Mutex<Kept>,
@@ -178,6 +179,7 @@ impl Session {
             app: outbox::new_id(),
             eyes: watch::Eyes::default(),
             gaps: AtomicU64::new(0),
+            heard: AtomicU64::new(0),
             tunnels: Mutex::default(),
             notice: Mutex::default(),
             wake: Notify::new(),
@@ -524,7 +526,7 @@ impl Shared {
         }
         let mut bytes = response.error_for_status()?.bytes_stream();
         let mut buffer: Vec<u8> = Vec::new();
-        let mut number = 0;
+        let (mut number, mut whole) = (0, false);
         loop {
             let next = tokio::select! {
                 next = tokio::time::timeout(QUIET_LIMIT, bytes.next()) => next,
@@ -550,11 +552,16 @@ impl Shared {
                 let resync = lock(&self.store).hear(number, event);
                 if resync {
                     self.load().await?;
+                    whole = true;
+                    self.hears();
                     self.say(Link::Online);
                     self.eyes.again();
                     tokio::spawn(Arc::clone(self).deliver());
                 }
                 dirty = true;
+            }
+            if whole {
+                self.hears();
             }
             if dirty {
                 (self.changed)();

@@ -2,7 +2,7 @@ use shed_ui_core::control::{ABOUT, CHOOSE, NAME, in_charge};
 use shed_ui_core::{Action, Block, Glyph, Outcome, Page, Row, Thread, Tone, fmt};
 
 use super::{Args, Doors, done, empty, line, pick, section, switch, text, unknown};
-use crate::control::{Charge, Kind, Ledger, NOTE, Wishes};
+use crate::control::{AGAIN, Charge, Kind, Ledger, NOTE, UNREADABLE, Wishes};
 use crate::hub::Hub;
 use crate::{Error, now};
 
@@ -23,6 +23,21 @@ fn chosen(thread: &Thread) -> Row {
     }
     row.thread = Some(thread.id.clone());
     row
+}
+
+fn quoted(said: &str, none: &str) -> Block {
+    Row::new(Glyph::None, if said.is_empty() { none } else { said }).into()
+}
+
+fn unreadable() -> Block {
+    let row = Row::new(Glyph::Alert, UNREADABLE).about(AGAIN).tone(Tone::Warn);
+    row.act(Action::new("Remove", "control.known")).into()
+}
+
+fn full() -> Block {
+    let row = Row::new(Glyph::Alert, "Its session is full, and it did not write its note")
+        .about("It goes on as it is. Start it over yourself when nothing in it is worth keeping");
+    row.tone(Tone::Warn).into()
 }
 
 fn hearing(wishes: &Wishes, charge: &Charge) -> Vec<Block> {
@@ -60,12 +75,17 @@ fn hearing_form(wishes: &Wishes) -> Action {
 
 impl Hub {
     fn control_page(&self) -> Page {
-        let (ledger, thread, others) = {
+        let (ledger, thread, others, lost) = {
             let world = self.world();
             let mut all: Vec<Thread> = world.threads.values().map(|l| l.record.thread.clone()).collect();
             all.retain(|t| t.is_shelved() && t.moved.is_none() && !t.status.busy() && !t.control);
             all.sort_by_key(|t| std::cmp::Reverse(t.updated));
-            (world.ledger.clone(), world.control_thread().cloned(), all)
+            (
+                world.ledger.clone(),
+                world.control_thread().cloned(),
+                all,
+                world.control_lost().is_some(),
+            )
         };
         let Ledger {
             wishes, charge, lines, ..
@@ -86,17 +106,12 @@ impl Hub {
         let orders = Action::new("Write what it does", "control.rules")
             .input(text("rules", "What you want of it").value(&wishes.rules));
         actions.extend([orders, hearing_form(&wishes)]);
-        let quoted =
-            |said: &str, none: &str| Block::from(Row::new(Glyph::None, if said.is_empty() { none } else { said }));
-        let mut blocks: Vec<Block> = thread.iter().map(|t| chosen(t).into()).collect();
+        let mut blocks: Vec<Block> = lost.then(unreadable).into_iter().collect();
+        blocks.extend(thread.iter().map(|t| Block::from(chosen(t))));
         if thread.is_none() {
             blocks.push(empty(CHOOSE));
         }
-        if charge.gave_up() {
-            let row = Row::new(Glyph::Alert, "Its session is full, and it did not write its note")
-                .about("It goes on as it is. Start it over yourself when nothing in it is worth keeping");
-            blocks.push(row.tone(Tone::Warn).into());
-        }
+        blocks.extend(charge.gave_up().then(full));
         blocks.push(section("What you want of it", ""));
         blocks.push(quoted(
             &wishes.rules,
@@ -147,6 +162,10 @@ impl Hub {
                 let news = on.map(|(kind, ..)| *kind).collect();
                 self.world().rule(|l| (l.wishes.news, l.wishes.every) = (news, every))?;
                 Ok(done("Saved"))
+            }
+            "known" => {
+                self.forget_lost()?;
+                Ok(Outcome::default())
             }
             "writing" => {
                 self.control_waits(args.need("thread")?, now());

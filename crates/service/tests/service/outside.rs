@@ -160,7 +160,7 @@ fn an_app_does_only_what_it_was_let_in_for() {
         all.as_array().unwrap().len()
     };
     let (read, ask) = (enter(&rig, "read"), enter(&rig, "ask"));
-    assert_eq!((names(&read), names(&ask)), (5, 14));
+    assert_eq!((names(&read), names(&ask)), (3, 8));
     let start = json!({"prompt": "Fix it", "project": project.name});
     assert!(
         call(&rig, &read, "thread_start", &start)

@@ -412,7 +412,7 @@ fn a_turn_that_fails_after_a_stop_without_an_answer_settles_it() {
     assert_eq!((record.first_free(), record.asked), (None, vec![]));
     rig.act("schedule.run", &[("id", &task)]).unwrap();
     until("the task", || (given(&rig, "Look for news") == 1).then_some(()));
-    assert_eq!((given(&rig, C), queued(&rig, &id)), (0, vec![C.into()]));
+    assert_eq!((given(&rig, C), queued(&rig, &id)), (0, vec![B.into(), C.into()]));
 }
 
 #[test]

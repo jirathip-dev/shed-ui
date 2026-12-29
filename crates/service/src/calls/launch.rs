@@ -1,10 +1,10 @@
 use std::sync::{Arc, PoisonError};
 
-use shed_ui_core::{Body, Event, Status};
+use shed_ui_core::{Body, Event, Item, Status, Thread};
 
 use super::stop::Since;
 use crate::control::Ledger;
-use crate::db::{Held, Out, Record, new_key};
+use crate::db::{Held, Out, Record, astray, new_key};
 use crate::early::Start;
 use crate::fold::Change;
 use crate::health::Level;
@@ -41,6 +41,11 @@ fn awaken(record: &mut Record, by: By) {
     (thread.snoozed, thread.archived, thread.next, thread.limit) = (None, false, None, None);
 }
 
+/// Whether what waits in a thread may go without a person: it is here, not put away, and at no limit.
+pub fn in_reach(thread: &Thread) -> bool {
+    thread.limit.is_none() && thread.moved.is_none() && !thread.settled && !thread.archived
+}
+
 impl Live {
     /// Whether nothing may start by itself: a stop is not settled, or a message still looks for its place.
     pub fn held_back(&self) -> bool {
@@ -58,6 +63,46 @@ impl Live {
         record.thread.status == Status::Starting && (waits || record.unready || record.landing.is_some())
     }
 
+    /// Show a prompt as sent after all, when the agent speaks of one that nobody knew to have arrived.
+    pub fn recognise(&mut self, id: &str, prompt: &str, items: &mut Vec<Item>, emit: &mut dyn FnMut(Event)) {
+        let same = |text: Option<&String>| text.is_some_and(|t| t.trim() == prompt.trim());
+        let Some(fold) = self.fold.as_mut().filter(|f| !same(f.sent.as_ref())) else {
+            let out = self.record.got(|o| o.stays() && same(o.text.as_ref()));
+            self.record.quiet |= out.is_some_and(|o| o.prompt.news.is_some());
+            return;
+        };
+        let record = &mut self.record;
+        let Some(out) = record.got(|o| same(o.text.as_ref())) else {
+            return;
+        };
+        record.passes();
+        if out.stays() {
+            fold.sent = Some(prompt.to_owned());
+            record.quiet |= out.prompt.news.is_some();
+            return;
+        }
+        let Held { text, files, .. } = match record.held.iter().position(|h| h.is(&out.prompt)) {
+            Some(at) => record.held.remove(at),
+            None if out.prompt.news.is_some() => {
+                record.quiet = true;
+                out.prompt
+            }
+            None => return,
+        };
+        items.extend(fold.pause());
+        let Change::Item(item) = fold.add(now(), Body::User { text, files }) else {
+            return;
+        };
+        fold.sent = Some(prompt.to_owned());
+        record.thread.status = Status::Starting;
+        items.push(item.clone());
+        emit(Event::Item {
+            thread: id.to_owned(),
+            item,
+        });
+        emit(self.waits(id));
+    }
+
     /// Whether its agent ended before its turn began, and nobody has looked at that yet.
     pub fn lost_early(&self) -> bool {
         self.missed.is_some() && self.record.thread.status == Status::Starting && !self.coming()
@@ -65,6 +110,10 @@ impl Live {
 }
 
 impl World {
+    pub(super) fn may_hear(&self, id: &str, prompt: &Held) -> Result<(), Error> {
+        if prompt.reports() { self.charged(id) } else { Ok(()) }
+    }
+
     pub(super) fn begin(
         &mut self,
         id: &str,
@@ -75,6 +124,7 @@ impl World {
         if let Some(moved) = &self.thread(id)?.moved {
             return fail(format!("This thread goes on on {}", moved.name));
         }
+        self.may_hear(id, prompt)?;
         let said = Body::User {
             text: prompt.text.clone(),
             files: prompt.files.clone(),
@@ -96,6 +146,8 @@ impl World {
             ..Out::default()
         });
         record.doubt.take_if(|o| o.prompt.is(prompt));
+        record.doubt.iter_mut().for_each(|o| o.past = o.stays());
+        record.untold |= record.thread.session.is_none();
         awaken(&mut record, by);
         record.quiet = prompt.news.is_some();
         let begins = |ledger: &mut Ledger| ledger.begins(id, prompt);
@@ -140,6 +192,10 @@ impl World {
             Some(at) => record.held.insert(at.min(record.held.len()), back.prompt),
             None => record.took.retain(|name| back.prompt.once.as_ref() != Some(name)),
         }
+        self.takes_back(id, record, item, emit).map(Some)
+    }
+
+    fn takes_back(&mut self, id: &str, record: Record, item: u64, emit: &dyn Fn(Event)) -> Result<bool, Error> {
         self.fold(id)?.take_out(item);
         let live = self.live(id)?;
         let before = live.record.thread.clone();
@@ -156,7 +212,7 @@ impl World {
         });
         emit(Event::Resync);
         self.note(id, |_| {})?;
-        Ok(Some(next))
+        Ok(next)
     }
 
     fn settle(&mut self, id: &str, record: Record, gone: Option<u64>) -> Result<(), Error> {
@@ -173,11 +229,17 @@ impl World {
         self.fold(id)?;
         let mut record = self.live(id)?.record.clone();
         let out = record.out.take().filter(|_| back);
-        let out = out.and_then(|o| Some((o.from?, o)));
-        let gone = out.map(|(at, out)| {
-            record.held.insert(at.min(record.held.len()), out.prompt);
+        record.doubt = out.clone().filter(|o| o.unsure).or(record.doubt.take());
+        let stays = out.as_ref().filter(|o| o.stays()).map(|o| (o.text.clone(), o.item));
+        let out = out.filter(|o| !o.stays() && o.prompt.news.is_none());
+        let gone = out.map(|out| {
+            let at = out.from.unwrap_or(0).min(record.held.len());
+            record.held.insert(at, out.prompt);
             out.item
         });
+        if !record.thread.control {
+            record.drop_reports();
+        }
         record.due = false;
         record.hold_all();
         let awaits = !self.live(id)?.flying.is_empty();
@@ -185,6 +247,9 @@ impl World {
         (record.thread.error, record.thread.updated) = (Some(why.to_owned()), now());
         let fold = self.fold(id)?;
         fold.drop_turn();
+        if let Some((text, item)) = stays {
+            fold.awaits(text, item);
+        }
         record.turns = Some(0);
         self.settle(id, record, gone)?;
         let live = self.live(id)?;
@@ -303,8 +368,17 @@ impl Hub {
 
     /// Go on with the first prompt that waits, when the last turn ended in a way that allows it.
     pub fn send_due(self: &Arc<Self>, id: &str) -> Result<bool, Error> {
+        self.send_next(id, |_| true)
+    }
+
+    /// The same for a thread that nobody put away and that nothing else holds.
+    pub fn send_quiet(self: &Arc<Self>, id: &str) -> Result<bool, Error> {
+        self.send_next(id, in_reach)
+    }
+
+    fn send_next(self: &Arc<Self>, id: &str, may: fn(&Thread) -> bool) -> Result<bool, Error> {
         let mut world = self.world();
-        if world.live(id)?.held_back() {
+        if world.live(id)?.held_back() || !may(world.thread(id)?) {
             return Ok(false);
         }
         let record = &world.live(id)?.record;
@@ -326,13 +400,20 @@ impl Hub {
         let world = self.world();
         let records = world.threads.values().map(|l| &l.record);
         let left = records.filter(|r| {
-            let quiet = !r.thread.status.busy() && r.thread.limit.is_none() && r.thread.moved.is_none();
+            let quiet = !r.thread.status.busy() && in_reach(&r.thread);
             quiet && r.goes_on().is_some()
         });
         let left: Vec<String> = left.map(|r| r.thread.id.clone()).collect();
         drop(world);
         for id in left {
-            self.send_due(&id).ok();
+            self.send_quiet(&id).ok();
+        }
+    }
+
+    /// The same while shed is there, for what the disk did not take at first.
+    pub fn send_kept(self: &Arc<Self>) {
+        if self.world().hears {
+            self.send_left();
         }
     }
 
@@ -350,10 +431,38 @@ impl Hub {
             };
             let _one = launching.lock().unwrap_or_else(PoisonError::into_inner);
             let done = before(&hub).and_then(|()| hub.deliver(&id, begun, &prompt));
-            if let Err(e) = done {
+            if let Err(e) = done
+                && !hub.waits_again(&id, begun.item, &e).unwrap_or(false)
+            {
                 hub.failed(&id, begun.turn, &e);
             }
         });
+    }
+
+    fn waits_again(self: &Arc<Self>, id: &str, item: u64, why: &Error) -> Result<bool, Error> {
+        let mut world = self.world();
+        world.fold(id)?;
+        let mut record = world.live(id)?.record.clone();
+        let Some(back) = record.turned_back(Some(item)) else {
+            return Ok(false);
+        };
+        let lost = back.prompt.reports() && !record.thread.control && record.drop_reports();
+        world.fold(id)?.sent.take_if(|sent| back.text.as_ref() == Some(sent));
+        let next = world.takes_back(id, record, item, &|e| self.emit(e))?;
+        if lost {
+            let text = astray(back.text.is_some()).into();
+            world.say(id, &|e| self.emit(e), Body::Note { text }).ok();
+        }
+        drop(world);
+        let what = if lost {
+            astray(back.text.is_some())
+        } else {
+            "A message did not go and waits again"
+        };
+        let text = format!("{what}: {}", why.0);
+        self.health.journal.write(Level::Bad, &text);
+        self.go_further(id, next);
+        Ok(true)
     }
 
     pub(crate) fn current(&self, id: &str, turn: u64) -> Result<(), Error> {
@@ -365,19 +474,15 @@ impl Hub {
 
     pub(super) fn arrived(&self, id: &str, item: u64) -> Result<(), Error> {
         let mut world = self.world();
-        let out = world.live(id)?.record.out.as_ref().filter(|o| o.item == item);
-        if let Some(text) = out.and_then(|o| o.text.clone()) {
+        let record = &world.live(id)?.record;
+        let out = record.out.as_ref().filter(|o| o.item == item);
+        let passed = record.joining.iter().find(|j| j.item == item && j.brings);
+        let text = out.and_then(|o| o.text.clone());
+        if let Some(text) = text.or_else(|| passed.map(|j| j.text.clone())) {
             world.takes_off(id, &text);
         }
         world.note(id, |r| {
-            r.out
-                .iter_mut()
-                .filter(|o| o.item == item)
-                .for_each(|o| o.handed = true);
-            r.joining
-                .iter_mut()
-                .filter(|j| j.item == item)
-                .for_each(|j| j.handed = true);
+            r.has(item);
         })
     }
 

@@ -2,7 +2,7 @@ use std::cmp::Reverse;
 
 use crate::crew::Hand;
 use crate::deed::Stand;
-use crate::needs::{copy, shown};
+use crate::needs::{Need, copy, shown};
 use crate::{Status, Thread};
 
 #[derive(Debug, Clone, Copy)]
@@ -10,6 +10,7 @@ pub(crate) struct Row<'a> {
     pub thread: &'a Thread,
     pub over: Option<(Status, u64)>,
     pub seats: &'a [Seat<'a>],
+    pub why: Option<Need<'a>>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -51,7 +52,7 @@ impl Row<'_> {
     }
 
     pub fn shown(&self) -> Thread {
-        shown(self.thread, self.over, self.seats)
+        shown(self.thread, self.over, self.seats, self.why.as_ref())
     }
 
     pub fn works(&self) -> bool {

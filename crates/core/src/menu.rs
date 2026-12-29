@@ -99,6 +99,12 @@ pub fn find(query: &str) -> Vec<Found> {
     all.flat_map(|s| s.found(query)).collect()
 }
 
+/// The entry of the settings, or below More, that opens with this page.
+#[must_use]
+pub fn stop(place: &str) -> Option<&'static Stop> {
+    SETTINGS.iter().chain(MORE.iter()).find(|s| s.place == place)
+}
+
 /// The pages that share an entry with this one, itself among them.
 #[must_use]
 pub fn beside(place: &str) -> &'static [Part] {
@@ -136,8 +142,9 @@ mod tests {
         assert_eq!(all.len(), STOPS.len());
         assert!(STOPS.iter().all(|(_, s)| all.contains(&s)));
         assert!(all.iter().all(|s| !s.about.is_empty()));
-        assert_eq!(groups(&SETTINGS), ["Work", "Computers", "Seldom needed"]);
+        assert_eq!(groups(&SETTINGS), ["Computers", "Work", "Seldom needed"]);
         assert_eq!(groups(&MORE), ["Pages", "Set up", "This app"]);
+        assert_eq!(SETTINGS.first().map(|s| s.place), Some("machines"));
         assert_eq!(MORE.get(..MAIN.len()), Some(MAIN.as_slice()));
         assert!(
             MAIN.iter()

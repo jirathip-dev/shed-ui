@@ -18,7 +18,8 @@ There is one state for this, not a second kind of "idle". Everything that asks w
 |---|---|---|---|---|---|
 | 1 | Nothing runs, nothing is open | Idle or Failed | nothing | a prompt comes | 2 |
 | 2 | C is on its way to the agent | Starting | everything else. No message can join | the turn of C begins | 3 |
-| | | | | shed refuses C | 1, and the error is shown. A C from the queue waits again. One that was sent directly stays in the timeline and does not go back into the queue (#143) |
+| | | | | shed refuses C | 1, and the error is shown. C waits again, first in the queue, with its files and also when it was sent directly. It leaves the timeline, and goes when the person says so |
+| | | | | nobody can know whether shed got C | 1, and the error is shown. A C that was sent directly stays in the timeline. One from the queue waits there again, and leaves it when the turn of C begins after all |
 | | | | | the agent is gone | 1, C is never sent twice by itself |
 | | | | | the person presses Stop | 1, and the thread says that it was stopped before the agent started. What else is queued waits for the person |
 | 3 | A runs, no message is open | Working | C | A ends | 1, and C goes |
@@ -83,7 +84,7 @@ What a person sends starts at once when no turn runs. **Everything that starts b
 | A scheduled task or a web hook in its own thread | `send_when`, when the task still wants it | it is queued, before shed is asked anything. It joins no turn whose stop is asked |
 | A message of another agent, or of an app outside | `send_itself` | it is queued |
 | "Continue where you left off" after a usage limit | `accept_itself`, when the thread is still at its limit, due and not stopped | nothing is sent. The service looks again |
-| News of a pull request | `accept_itself`, when the thread still watches the same one | nothing is sent or noted. The next look tells it |
+| News of a pull request | `send_due`. It is queued together with what was seen, in one save, when the thread still watches the same one | nothing is queued or noted. The next look tells it |
 | News of the agents that work for it on other computers | `tell_of_helpers`, which notes in one step that it was told and queues it for `send_due` | nothing is told or noted. After a stop it is told only when the person goes on |
 | A move to another computer that was planned for the end of the turn | `claim`, when the move is still planned | nothing moves. The service looks again. After a stop that was taken or had no answer the thread stays here and says so |
 

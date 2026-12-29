@@ -5,12 +5,12 @@ use shed_ui_core::page::Stop;
 use shed_ui_kit::{Icon, Relief, Side, Theme, icon, icon_button, item, menu, popover, rule};
 
 use super::Sidebar;
+use super::list::ORDER;
 use crate::base::here::{News, View};
 use crate::base::keys::keyed;
 use crate::base::part::Asks;
-use crate::base::stops::{OVERVIEW, glyph_icon, inside, of_machines};
+use crate::base::stops::{OVERVIEW, glyph_icon, inside};
 
-const MACHINES: &str = "machines";
 const MORE: &str = "more-places";
 
 impl Sidebar {
@@ -33,14 +33,6 @@ impl Sidebar {
     }
 
     pub(super) fn top(&self, cx: &Context<Self>) -> Div {
-        let here = self.here.read(cx);
-        let count = here.snap.home.as_ref().map_or(0, |h| h.count.led());
-        let machines = here.page_place().is_some_and(of_machines);
-        let home = item("home", Some(Icon::Home), "Home", *here.view() == View::Home, cx)
-            .when(count > 0, |s| s.child(Self::aside(count.to_string(), cx)))
-            .on_click(cx.listener(|this, _, _, cx| this.show(View::Home, cx)));
-        let machines = item(MACHINES, Some(Icon::Machine), "Machines", machines, cx)
-            .on_click(cx.listener(|this, _, _, cx| this.go(MACHINES, cx)));
         div()
             .flex()
             .flex_col()
@@ -52,8 +44,6 @@ impl Sidebar {
             } else {
                 self.seek_button(cx)
             })
-            .child(home)
-            .child(machines)
     }
 
     fn well(cx: &Context<Self>) -> Div {
@@ -110,9 +100,18 @@ impl Sidebar {
                 this.no_menu(cx);
                 this.tell_all(News::AddProject, cx);
             }));
+        let sort = item("sort", None, "Sort the list", false, cx)
+            .child(Self::aside(self.order().name().to_owned(), cx))
+            .on_click(cx.listener(|this, _, _, cx| {
+                cx.stop_propagation();
+                this.toggle_menu(ORDER, cx);
+            }));
+        let line = || div().py(px(4.)).child(rule(cx));
         menu(230., cx)
+            .child(sort)
+            .child(line())
             .children(stops)
-            .child(div().py(px(4.)).child(rule(cx)))
+            .child(line())
             .child(add)
     }
 
@@ -132,6 +131,10 @@ impl Sidebar {
             .child(Self::aside(keyed(self.here.read(cx), "settings"), cx))
             .on_click(cx.listener(|this, _, _, cx| this.go(OVERVIEW, cx)));
         let menu = open.then(|| popover("more-menu", Side::AboveLeft, self.more_menu(cx), self.closer(MORE), cx));
+        let order = self.menu(ORDER, cx).then(|| {
+            let body = self.order_menu(cx);
+            popover("order-menu", Side::AboveLeft, body, self.closer(ORDER), cx)
+        });
         div()
             .flex()
             .flex_col()
@@ -141,7 +144,7 @@ impl Sidebar {
             .pt(px(6.))
             .pb(px(10.))
             .child(new)
-            .child(div().relative().child(more).children(menu))
+            .child(div().relative().child(more).children(menu).children(order))
             .child(settings)
     }
 }

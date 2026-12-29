@@ -211,7 +211,6 @@ mod charge;
 mod tests {
     use super::*;
     use crate::deed::Stand;
-    use crate::home::{Given, Subject, Written, home};
     use crate::model::{Limit, Status};
     use crate::{Store, WorkedIn};
 
@@ -492,7 +491,7 @@ mod tests {
     }
 
     #[test]
-    fn the_list_and_home_name_the_same_threads() {
+    fn the_list_shows_every_thread_that_needs_the_person_where_it_says_so() {
         let mut all = sixty();
         let half = all.len() / 2;
         for at in half..all.len() {
@@ -501,17 +500,8 @@ mod tests {
             all[at].status = all[(at + 2) % half].status;
         }
         let store = store(all);
-        let threads = &store.snapshot.threads;
-        let subjects = threads.iter().map(|thread| Subject { thread, asks: None });
-        let home = home(&Given {
-            subjects: subjects.collect(),
-            projects: &[],
-            boards: &[],
-            written: &Written::default(),
-            now: 9_000,
-            today: 0,
-        });
-        let wrong: BTreeSet<String> = home.wrong.into_iter().filter_map(|e| e.thread).collect();
+        let threads: Vec<&Thread> = store.snapshot.threads.iter().collect();
+        let wrong: BTreeSet<String> = crate::needs::needs(&threads).iter().map(|n| n.at.id.clone()).collect();
         let parts = store.parts("", None, ListOrder::State);
         let of = |kind| parts.iter().filter(move |p| p.kind == kind).flat_map(|p| &p.threads);
         let calls = |t: &&Thread| matches!(t.stand().0, Stand::NeedsYou | Stand::Failed);
@@ -522,10 +512,12 @@ mod tests {
             .collect();
         assert!(pinned.len() > 1 && listed.len() > 10);
         assert_eq!(listed, wrong);
-        assert!(of(ListKind::NeedsYou).all(|t| calls(&t)));
+        let count = store.need_you().count;
+        assert_eq!(usize::try_from(count).unwrap(), wrong.len());
+        assert!(of(ListKind::NeedsYou).all(|t| calls(&t) && t.why.is_some()));
         let own = [ListKind::Group, ListKind::Working, ListKind::Unseen, ListKind::Quiet];
         let others = parts.iter().filter(|p| own.contains(&p.kind));
-        assert!(others.flat_map(|p| &p.threads).all(|t| !calls(&t)));
+        assert!(others.flat_map(|p| &p.threads).all(|t| !calls(&t) && t.why.is_none()));
     }
 
     fn sixty() -> Vec<Thread> {

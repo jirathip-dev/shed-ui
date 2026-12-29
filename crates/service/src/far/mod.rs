@@ -4,6 +4,7 @@ mod begin;
 mod crew;
 mod errand;
 mod held;
+mod look;
 mod room;
 mod seen;
 mod send;
@@ -24,6 +25,7 @@ use shed_ui_core::Event;
 pub use after::{Way, brought};
 pub use arrive::{LARGEST, bring, given, take_file};
 pub use errand::{Entry, Errand};
+pub use look::{Heard, Rounds, disk as disk_words};
 pub use room::{Weight, fleet};
 pub use seen::{helpers, start_name};
 pub use send::{Trip, Went};
@@ -169,6 +171,8 @@ impl Hub {
             world.db.set(PLACE, &all)?;
             world.away.remove(&gone.id);
             world.follow_links()?;
+            let linked: Vec<String> = all.into_iter().map(|c| c.id).collect();
+            world.trouble(&|e| self.emit(e), |known| known.follow(&linked));
         }
         self.emit(Event::Resync);
         Ok(())

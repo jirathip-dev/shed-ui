@@ -89,7 +89,6 @@ impl Workspace {
         let here = self.here.read(cx);
         let named = |id: &str| here.project(id).cloned();
         match here.view() {
-            View::Home => ("Home".into(), None),
             View::Page(place) => {
                 let title = here.page.as_ref().map(|(title, _)| title.clone());
                 let title = title.or_else(|| name(here.features, place).map(str::to_owned));
@@ -159,7 +158,7 @@ impl Workspace {
     fn main_width(&self, window: &Window, cx: &App) -> f32 {
         let here = self.here.read(cx);
         let split = self.split(window, cx);
-        let beside = here.tab.is_some() && here.writes() && !split.covers;
+        let beside = here.has_panel() && !split.covers;
         let taken = here.side().unwrap_or_default() + if beside { split.panel } else { 0. };
         f32::from(window.viewport_size().width) - taken - self.room(window, cx)
     }
@@ -280,6 +279,7 @@ impl Workspace {
 
     fn center(&self, main: Vec<AnyElement>, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let room = px(self.room(window, cx));
+        let warning = fill(&self.here, &Slot::Warning, window, cx);
         let body = div()
             .relative()
             .flex()
@@ -299,6 +299,7 @@ impl Workspace {
             .children(self.banner(cx))
             .children(self.unkept(cx))
             .child(body)
+            .children(warning)
     }
 
     fn cover_view(&self, cx: &Context<Self>) -> Option<AnyElement> {
@@ -326,9 +327,12 @@ impl Workspace {
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = Theme::of(cx);
-        let (wide, beside) = (self.main_width(window, cx), self.split(window, cx).panel);
-        self.here
-            .update(cx, |here, _| (here.main, here.beside) = (wide, beside));
+        let split = self.split(window, cx);
+        let (wide, beside) = (self.main_width(window, cx), split.panel);
+        let covered = self.dialog.is_some() || split.hides(self.here.read(cx).has_panel());
+        self.here.update(cx, |here, _| {
+            (here.main, here.beside, here.covered) = (wide, beside, covered);
+        });
         let main = self.main(window, cx);
         let panel = self.panel(window, cx);
         let side = self.here.read(cx).side().is_some();

@@ -1,6 +1,5 @@
 mod cli;
 mod door;
-mod home;
 mod link;
 mod machine;
 mod tools;
@@ -15,7 +14,7 @@ use axum::response::{IntoResponse, Response};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-pub use cli::{Door, ENDED, SILENT, run as cli};
+pub use cli::{Door, ENDED, SILENT, UNANSWERED, run as cli};
 pub use door::{Gate, about, enter, given, register, resource, ticket};
 pub use link::{Ask, Back, Me, join, part};
 
@@ -190,8 +189,7 @@ impl Hub {
 
 fn offered(who: &Outsider) -> impl Iterator<Item = &'static tools::Tool> + use<> {
     let level = who.level;
-    let all = tools::TOOLS.iter().chain(home::TOOLS);
-    all.filter(move |t| t.level <= level)
+    tools::TOOLS.iter().filter(move |t| t.level <= level)
 }
 
 fn run(hub: &Arc<Hub>, who: &Outsider, params: &Value) -> Value {

@@ -1,11 +1,13 @@
 use std::path::{Path, PathBuf};
 use std::sync::Barrier;
 
-use crate::rig::{Rig, allow, kept, plain, rig, serve, texts, until};
-use serde_json::json;
+use crate::repos::repo;
+use crate::rig::{Rig, allow, kept, plain, ready, rig, serve, texts, until};
+use serde_json::{Value, json};
+use shed_client::fake::World;
 use shed_client::proto::{ErrorCode, Method, RpcError};
 use shed_ui_core::call::StartThread;
-use shed_ui_core::{Body, Command, FilesCall, Reply, Status, Thread, ThreadCall};
+use shed_ui_core::{Arg, Body, Command, FilesCall, PageCall, Project, Reply, Status, Thread, ThreadCall};
 
 fn send(id: &str, text: &str) -> Command {
     ThreadCall::Send {
@@ -28,10 +30,10 @@ pub fn idle(rig: &Rig) -> String {
     id
 }
 
-struct Gate(PathBuf);
+pub struct Gate(pub PathBuf);
 
 impl Gate {
-    fn open(&self) {
+    pub fn open(&self) {
         std::fs::write(&self.0, "").ok();
     }
 }
@@ -319,7 +321,7 @@ fn a_preparation_that_failed_runs_again_before_the_next_message() {
     let failed = |times: usize| {
         until("the failure", || {
             let tried = std::fs::read_to_string(Path::new(&thread.cwd).join("tried.txt")).ok()?;
-            let now = rig.detail(&thread.id).thread;
+            let now = rig.hub.world().thread(&thread.id).unwrap().clone();
             let whole = now.status == Status::Failed && now.error?.contains("preparation failed");
             (whole && tried.lines().count() == times).then_some(())
         });
@@ -332,5 +334,104 @@ fn a_preparation_that_failed_runs_again_before_the_next_message() {
     rig.call(send(&thread.id, "And now"));
     until("the prompt", || (sent(&rig, "And now") == 1).then_some(()));
     assert!(Path::new(&thread.cwd).join("made.txt").exists());
-    rig.finish(&thread.id, "And now", "Done");
+    for (now, next) in [("And now", "Go on"), ("Go on", "Fix the login page")] {
+        rig.turn(&thread.id, now, "Done");
+        until("the one that waited", || (sent(&rig, next) == 1).then_some(()));
+    }
+    rig.finish(&thread.id, "Fix the login page", "Done");
+}
+
+fn mute(w: &mut World, p: Value) -> Result<Value, RpcError> {
+    Ok(json!(w.run(serde_json::from_value(p).unwrap())?))
+}
+
+fn stopped_early(rig: &Rig, project: &Project) -> (String, PathBuf, Value) {
+    rig.shed.handle(Method::Run, mute);
+    let id = rig.start(project, false).id;
+    let runs = || rig.shed.seen().into_iter().find(|(m, _)| *m == Method::Run);
+    let start = until("the start", runs).1;
+    let data = kept(rig);
+    rig.shed.with(|w| w.exit(&format!("ui-{id}"), 1)).unwrap();
+    until("the old service to give up", || {
+        (!rig.hub.world().thread(&id).unwrap().status.busy()).then_some(())
+    });
+    (id, data, start)
+}
+
+#[test]
+fn a_message_waits_for_an_agent_that_was_still_starting_when_the_service_stopped() {
+    for charged in [false, true] {
+        let rig = rig();
+        let (id, data, start) = stopped_early(&rig, &rig.project(false));
+        let name = format!("ui-{id}");
+        rig.shed.with(|w| mute(w, start.clone())).unwrap();
+        let (_hub, _url, session, _runtime) = serve(&rig.shed, &data);
+        if charged {
+            let args = [("thread", id.as_str()), ("from", "")].map(|(key, value)| Arg {
+                key: key.into(),
+                value: value.into(),
+            });
+            let act = "control.set".into();
+            let command = PageCall::Act { act, args: args.into() };
+            session.call(command).unwrap();
+            rig.shed.with(|w| mute(w, start)).unwrap();
+        }
+        let before = rig.shed.seen().len();
+        session.call(send(&id, "And the hall")).unwrap();
+        until("somebody who waits for the agent", || {
+            let asked = rig.shed.seen().split_off(before);
+            let sent = asked.iter().any(|(m, _)| *m == Method::Send);
+            assert!(!sent, "the agent is not ready");
+            asked.iter().any(|(m, _)| *m == Method::Wait).then_some(())
+        });
+        rig.shed.with(|w| ready(w, &name));
+        until("the prompt", || (!rig.prompts().is_empty()).then_some(()));
+        let seen = rig.shed.seen().split_off(before);
+        let at = |method| seen.iter().position(|(m, _)| *m == method);
+        assert!(at(Method::Mode).unwrap() < at(Method::Send).unwrap(), "{charged}");
+        assert_eq!(at(Method::Run), None);
+        assert_eq!(rig.prompts()[0].contains("You are the control thread"), charged);
+    }
+}
+
+#[test]
+fn an_agent_without_a_message_hears_its_first_one_after_a_restart_once_it_asks_first() {
+    let rig = rig();
+    let project = rig.project(false);
+    let other = rig.dir.path().canonicalize().unwrap().join("other");
+    repo(&other);
+    let other = other.display().to_string();
+    rig.act("project.folder", &[("id", &project.id), ("path", &other)])
+        .unwrap();
+    let (id, data, start) = stopped_early(&rig, &project);
+    let name = format!("ui-{id}");
+    let modes = rig.shed.with(|w| {
+        mute(w, start).unwrap();
+        ready(w, &name);
+        let session = w.terminal(&name).unwrap().session.as_mut().unwrap();
+        session.capabilities.mode = Some(true);
+        std::mem::take(&mut session.modes)
+    });
+    let (hub, _url, session, _runtime) = serve(&rig.shed, &data);
+    until("its session", || hub.world().thread(&id).unwrap().session.clone());
+    let before = rig.shed.seen().len();
+    session.call(send(&id, "And the hall")).unwrap();
+    let asked = || rig.shed.seen().split_off(before);
+    until("somebody who looks for the modes", || {
+        let looks = asked().iter().filter(|(m, _)| *m == Method::Get).count();
+        assert_eq!(rig.prompts(), [""; 0]);
+        (looks > 3).then_some(())
+    });
+    rig.shed.with(|w| {
+        w.terminal(&name).unwrap().session.as_mut().unwrap().modes = modes;
+    });
+    until("the prompt", || (!rig.prompts().is_empty()).then_some(()));
+    let seen = asked();
+    let at = |method| seen.iter().position(|(m, _)| *m == method);
+    assert!(at(Method::Mode).unwrap() < at(Method::Send).unwrap());
+    let told = |text: &str| rig.prompts().iter().filter(|p| p.contains(text)).count();
+    assert_eq!(told("also has these repositories"), 1);
+    rig.turn(&id, &rig.prompts()[0], "Done");
+    until("the message that waited", || (rig.prompts().len() == 2).then_some(()));
+    assert_eq!(told("also has these repositories"), 1);
 }

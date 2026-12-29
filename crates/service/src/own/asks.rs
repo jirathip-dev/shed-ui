@@ -69,6 +69,11 @@ impl Live {
         self.record.approval.clone().or_else(own)
     }
 
+    /// What its agent asks the person, for the row of the thread.
+    pub fn question(&self) -> Option<String> {
+        self.waiting().map(|card| card.heading().to_owned())
+    }
+
     /// Every form without whose answer the agent cannot go on. What it asks to be allowed is not among them.
     pub fn forms(&self) -> impl Iterator<Item = &Approval> {
         self.asks.iter().filter(|a| a.blocks()).map(|a| &a.card)
@@ -95,14 +100,14 @@ impl Hub {
             return Ok(out);
         }
         let status = live.record.thread.status;
-        let blocked = live.blocked();
+        let (blocked, asks) = (live.blocked(), live.question());
         let status = match (blocked, status) {
             (true, _) => Status::Approval,
             (false, Status::Approval) => Status::Working,
             _ => status,
         };
         world.edit(id, &|e| self.emit(e), |r| {
-            r.thread.status = status;
+            (r.thread.status, r.thread.asks) = (status, asks);
             if blocked {
                 r.thread.snoozed = None;
             }

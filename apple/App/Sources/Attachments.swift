@@ -16,6 +16,7 @@ struct Attached: Identifiable {
 @Observable
 final class Attachments {
     private(set) var items: [Attached] = []
+    private var closed = false
 
     var ready: [String] { items.compactMap(\.upload) }
     var waiting: Bool { items.contains { $0.upload == nil && $0.bytes == nil } }
@@ -23,6 +24,8 @@ final class Attachments {
     func remove(_ id: UUID) {
         items.removeAll { $0.id == id }
     }
+
+    func close() { (closed, items) = (true, []) }
 
     func take() -> [Attached] {
         defer { items = [] }
@@ -35,6 +38,7 @@ final class Attachments {
 
     func add(name: String, bytes: Data, to model: Model) async {
         let item = Attached(name: name, picture: isPicture(name: name) ? await Self.small(bytes) : nil)
+        guard !closed else { return }
         items.append(item)
         if model.link != .online {
             if let at = items.firstIndex(where: { $0.id == item.id }) { items[at].bytes = bytes }

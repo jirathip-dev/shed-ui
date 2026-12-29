@@ -2,12 +2,13 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use crate::back::FIRST;
-use crate::late::steers;
+use crate::late::{handed, steers};
 use crate::leaving::sh;
 use crate::queue::send;
-use crate::rig::{Rig, fake, kept, plain, rig_with, serve, texts, until};
+use crate::rig::{Rig, fake, kept, plain, rig, rig_with, serve, texts, until};
 use serde_json::json;
 use shed_client::proto::{ErrorCode, Method, RpcError};
+use shed_ui_core::call::StartThread;
 use shed_ui_core::{Body, GitCall, Reply, Status, ThreadCall};
 
 const START: (&str, &str) = ("Fix the lamp", "It shines");
@@ -524,4 +525,29 @@ fn a_prompt_that_an_older_version_kept_is_not_taken_for_the_start() {
     let (hub, ..) = serve(&rig.shed, &data);
     assert_eq!(texts(&hub.world().detail(id).unwrap()), ["Mine"]);
     assert_eq!(texts(&hub.world().detail(id).unwrap()), ["Mine"]);
+}
+
+#[test]
+fn a_blank_mode_is_none_when_a_thread_starts_and_in_an_older_database() {
+    let rig = rig();
+    let start = StartThread {
+        text: "Fix the login page".into(),
+        agent: "claude-acp".into(),
+        mode: Some(String::new()),
+        ..StartThread::default()
+    };
+    let Reply::Thread { thread } = rig.call(ThreadCall::Start(start)) else {
+        panic!()
+    };
+    handed(&rig, &thread.id, "Fix the login page");
+    assert_eq!(rig.hub.world().live(&thread.id).unwrap().record.mode, None);
+    let data = kept(&rig);
+    let disk = rusqlite::Connection::open(data.join("shed-ui.sqlite")).unwrap();
+    disk.execute("UPDATE threads SET json = json_set(json, '$.mode', '')", [])
+        .unwrap();
+    rig.shed.with(|w| {
+        w.terminal(&format!("ui-{}", thread.id)).unwrap().session = None;
+    });
+    let (hub, ..) = serve(&rig.shed, &data);
+    assert_eq!(hub.world().live(&thread.id).unwrap().record.mode, None);
 }

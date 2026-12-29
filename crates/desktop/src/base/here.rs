@@ -21,7 +21,6 @@ use shed_ui_kit::Field;
 /// What the main area shows.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum View {
-    Home,
     Draft(Option<String>),
     Thread(String),
     Page(String),
@@ -138,6 +137,8 @@ pub struct Here {
     pub choice: Defaults,
     pub prefs: Prefs,
     pub tab: Option<&'static str>,
+    /// Whether a dialog was over the window as it was drawn last.
+    pub covered: bool,
     /// How wide the main area is, as it was drawn last.
     pub main: f32,
     /// How wide the panel beside it is, as it was drawn last.
@@ -155,6 +156,7 @@ pub struct Here {
     pub features: &'static [Feature],
     pub parts: Rc<[Rc<dyn Fitted>]>,
     trail: Trail,
+    met: bool,
     menu: Option<String>,
     shut: Option<(String, Instant)>,
 }
@@ -170,12 +172,13 @@ pub fn fresh() -> u64 {
 
 impl Here {
     pub fn new(alone: Option<String>, features: &'static [Feature], prefs: Prefs) -> Self {
+        let first = alone.clone().or_else(|| prefs.last.clone());
         Self {
             session: None,
             link: Link::Connecting,
-            view: alone.clone().map_or(View::Home, View::Thread),
+            view: first.map_or(View::Draft(None), View::Thread),
             alone,
-            before: View::Home,
+            before: View::Draft(None),
             snap: Snapshot::default(),
             filter: None,
             open: None,
@@ -183,6 +186,7 @@ impl Here {
             choice: Defaults::default(),
             prefs,
             tab: None,
+            covered: false,
             main: 0.,
             beside: 0.,
             last_tab: None,
@@ -193,6 +197,7 @@ impl Here {
             features,
             parts: Rc::from([]),
             trail: Trail::default(),
+            met: false,
             menu: None,
             shut: None,
         }
@@ -209,11 +214,28 @@ impl Here {
         &self.view
     }
 
-    /// What to show when the open thread was deleted, perhaps elsewhere.
-    pub fn gone(&self) -> Option<View> {
-        let id = self.thread_id().filter(|_| self.link == Link::Online)?;
-        let known = self.snap.threads.iter().any(|t| t.id == id);
-        (!known).then(|| View::Draft(self.open.as_ref().and_then(|o| o.thread.project.clone())))
+    /// What to show instead, when the open thread is not there, or when the app opens on a new one and now knows the projects.
+    pub fn instead(&mut self) -> Option<View> {
+        if self.link != Link::Online {
+            return None;
+        }
+        let first = !std::mem::replace(&mut self.met, true);
+        let view = match &self.view {
+            View::Thread(id) if self.snap.threads.iter().all(|t| t.id != *id) => self.behind(),
+            View::Draft(None) if first => self.new_thread(),
+            _ => return None,
+        };
+        (view != self.view).then_some(view)
+    }
+
+    /// What is behind the open thread: the one that was open before it, or a new one.
+    pub fn behind(&self) -> View {
+        self.last_thread().unwrap_or_else(|| self.new_thread())
+    }
+
+    pub(crate) fn new_thread(&self) -> View {
+        let own = self.open.as_ref().and_then(|o| o.thread.project.clone());
+        View::Draft(own.or_else(|| self.snap.newest().map(|p| p.id.clone())))
     }
 
     fn there(&self) -> impl Fn(&View) -> bool + use<> {
@@ -273,9 +295,6 @@ impl Here {
             };
             self.tab = self.tab.filter(|id| !needs_thread(*id));
         }
-        if view == View::Home {
-            self.page = None;
-        }
         self.trail.visit(&self.view);
         self.trail.visit(&view);
         (self.view, self.open, self.git) = (view, None, None);
@@ -284,7 +303,7 @@ impl Here {
     pub(crate) fn thread_id(&self) -> Option<&str> {
         match &self.view {
             View::Thread(id) => Some(id),
-            View::Home | View::Draft(_) | View::Page(_) => None,
+            View::Draft(_) | View::Page(_) => None,
         }
     }
 
@@ -298,7 +317,7 @@ impl Here {
         match &self.view {
             View::Thread(id) => Some(id.clone()),
             View::Draft(project) => project.clone(),
-            View::Home | View::Page(_) => None,
+            View::Page(_) => None,
         }
     }
 
@@ -308,12 +327,16 @@ impl Here {
         match &self.view {
             View::Draft(project) => project.clone(),
             View::Thread(id) => known(id).and_then(|t| t.project.clone()),
-            View::Home | View::Page(_) => self.filter.clone().or_else(last),
+            View::Page(_) => self.filter.clone().or_else(last),
         }
     }
 
     pub(crate) const fn writes(&self) -> bool {
         matches!(self.view, View::Draft(_) | View::Thread(_))
+    }
+
+    pub(crate) const fn has_panel(&self) -> bool {
+        self.tab.is_some() && self.writes()
     }
 
     /// Where the files of what is shown are.
@@ -379,5 +402,58 @@ impl Here {
             self.shut = self.menu.take().map(|m| (m, Instant::now()));
             cx.notify();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn here(last: Option<&str>) -> Here {
+        let mut prefs = Prefs::default();
+        prefs.last = last.map(str::to_owned);
+        Here::new(None, &[], prefs)
+    }
+
+    fn knows(here: &mut Here, threads: &[&str]) {
+        let thread = |id: &&str| Thread {
+            id: (*id).to_owned(),
+            ..Thread::default()
+        };
+        here.link = Link::Online;
+        here.snap.threads = threads.iter().map(thread).collect();
+        here.snap.projects = vec![Project {
+            id: "p".into(),
+            ..Project::default()
+        }];
+    }
+
+    #[test]
+    fn it_opens_on_the_last_thread_or_on_a_new_one() {
+        let new = || View::Draft(Some("p".into()));
+        let mut last = here(Some("a"));
+        assert_eq!(last.view(), &View::Thread("a".into()));
+        assert_eq!(last.instead(), None);
+        knows(&mut last, &["a"]);
+        assert_eq!(last.instead(), None);
+        let mut gone = here(Some("a"));
+        knows(&mut gone, &["b"]);
+        assert_eq!(gone.instead(), Some(new()));
+        let mut none = here(None);
+        assert_eq!(none.instead(), None);
+        knows(&mut none, &["b"]);
+        assert_eq!((none.instead(), none.instead()), (Some(new()), None));
+    }
+
+    #[test]
+    fn behind_a_thread_that_goes_is_the_one_before_it() {
+        let mut here = here(Some("a"));
+        knows(&mut here, &["a", "b"]);
+        here.enter(View::Thread("b".into()));
+        knows(&mut here, &["a"]);
+        assert_eq!(here.instead(), Some(View::Thread("a".into())));
+        here.enter(View::Thread("a".into()));
+        knows(&mut here, &[]);
+        assert_eq!(here.instead(), Some(View::Draft(Some("p".into()))));
     }
 }

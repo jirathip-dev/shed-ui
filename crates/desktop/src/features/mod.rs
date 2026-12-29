@@ -2,7 +2,6 @@ mod alerts;
 mod apart;
 mod around;
 mod aside;
-mod boards;
 mod browser;
 mod chat;
 mod composer;
@@ -11,7 +10,6 @@ mod far;
 mod files;
 mod fork;
 mod glass;
-mod home;
 mod limits;
 mod linked;
 mod pages;
@@ -24,9 +22,9 @@ mod ship;
 mod sidebar;
 mod sketches;
 mod snaps;
-mod strains;
 mod terminal;
 mod voice;
+mod warnings;
 mod welcome;
 
 use crate::base::feature::Feature;
@@ -36,7 +34,6 @@ pub(crate) static FEATURES: &[Feature] = &[
     apart::FEATURE,
     around::FEATURE,
     aside::FEATURE,
-    boards::FEATURE,
     browser::FEATURE,
     chat::FEATURE,
     composer::FEATURE,
@@ -45,7 +42,6 @@ pub(crate) static FEATURES: &[Feature] = &[
     files::FEATURE,
     fork::FEATURE,
     glass::FEATURE,
-    home::FEATURE,
     limits::FEATURE,
     linked::FEATURE,
     pages::FEATURE,
@@ -58,8 +54,8 @@ pub(crate) static FEATURES: &[Feature] = &[
     sidebar::FEATURE,
     sketches::FEATURE,
     snaps::FEATURE,
-    strains::FEATURE,
     terminal::FEATURE,
     voice::FEATURE,
+    warnings::FEATURE,
     welcome::FEATURE,
 ];

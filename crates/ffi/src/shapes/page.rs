@@ -121,5 +121,6 @@ pub struct Outcome {
     pub place: Option<String>,
     pub thread: Option<String>,
     pub link: Option<String>,
+    pub copy: Option<String>,
     pub ask: Option<Action>,
 }

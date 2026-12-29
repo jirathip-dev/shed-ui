@@ -5,6 +5,7 @@ use shed_client::proto::{ErrorCode, Input, Reported, SendParams, UploadParams, f
 
 use shed_ui_core::fmt::upload_name;
 
+use crate::calls::never_went;
 use crate::db::Held;
 use crate::fold::steer_name;
 use crate::hub::Hub;
@@ -24,9 +25,10 @@ fn at(data: &Path, upload: &str) -> Result<PathBuf, Error> {
     }
 }
 
-/// Why the files of a prompt did not get to its agent.
+/// Why a prompt or its files did not get to the agent.
 pub enum Unsent {
     Gone,
+    Unsure(Error),
     Else(Error),
 }
 
@@ -56,7 +58,7 @@ impl From<Unsent> for Error {
     fn from(e: Unsent) -> Self {
         match e {
             Unsent::Gone => Self("The agent is gone".into()),
-            Unsent::Else(e) => e,
+            Unsent::Unsure(e) | Unsent::Else(e) => e,
         }
     }
 }
@@ -130,22 +132,30 @@ impl Hub {
         terminal: &str,
         prompt: &Held,
         may: impl FnOnce() -> Result<(), Error>,
-    ) -> Result<(), Error> {
+    ) -> Result<(), Unsent> {
+        let lost = |e: shed_client::Error| {
+            if never_went(&e) {
+                Unsent::Else(e.into())
+            } else {
+                Unsent::Unsure(e.into())
+            }
+        };
         let shed = self.shed();
         let attachments = self.attach(terminal, prompt)?;
         may()?;
         if attachments.is_empty() {
-            return Ok(shed.prompt(terminal, &prompt.text)?);
+            return shed.prompt(terminal, &prompt.text).map_err(lost);
         }
         let working = Reported {
             state: "working".into(),
             ..Reported::default()
         };
         shed.state(terminal, &working)?;
-        Ok(shed.send(&SendParams {
+        let whole = SendParams {
             attachments,
             ..carried(terminal, prompt)
-        })?)
+        };
+        shed.send(&whole).map_err(lost)
     }
 
     /// Send a prompt into the running turn, under the name of its entry.

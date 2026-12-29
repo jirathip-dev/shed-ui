@@ -6,6 +6,9 @@ use super::{Tool, text};
 use crate::Error;
 use crate::control::{Kind, NOTE};
 use crate::hub::Hub;
+use crate::now;
+
+const MANY: usize = 300;
 
 pub const TOOLS: &[Tool] = &[
     Tool {
@@ -33,6 +36,22 @@ pub const TOOLS: &[Tool] = &[
         },
         needs: &[],
         run: hear,
+    },
+    Tool {
+        name: "open_now",
+        about: "Read what is open: which threads need the person and why, which work, and what was done today.",
+        takes: || {
+            json!({"skip": {"type": "integer", "minimum": 0,
+                "description": "How many of each kind to leave out from the top, to read on in a long list"}})
+        },
+        needs: &[],
+        run: |hub, own, given| {
+            let skip = given.get("skip").and_then(Value::as_u64);
+            let skip = skip.map_or(0, |n| usize::try_from(n).unwrap_or(usize::MAX));
+            let world = hub.world();
+            world.charged(own)?;
+            Ok(world.open_now(own, now(), (skip, MANY)))
+        },
     },
 ];
 

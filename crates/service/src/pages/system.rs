@@ -79,10 +79,6 @@ fn warning(strain: &Strain) -> Block {
             "When it is full, nothing new can be saved. Clear old files and worktrees",
             "storage",
         ),
-        "load" => (
-            "Everything takes longer. Let fewer threads work at once, or end a program",
-            "tasks",
-        ),
         "git" => ("Until then no thread can work in a project", "source"),
         _ => ("", "log"),
     };

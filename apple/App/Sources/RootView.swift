@@ -2,37 +2,43 @@ import ShedFFI
 import SwiftUI
 
 enum Spot: Hashable {
-    case home
     case thread(String)
     case page(String)
 
     var isThread: Bool { if case .thread = self { true } else { false } }
 }
 
+enum Errand: String, Identifiable {
+    case compose, search, settings, project
+
+    var id: String { rawValue }
+}
+
 struct RootView: View {
     @Environment(Model.self) private var model
     @Environment(\.horizontalSizeClass) private var width
-    @State private var tab = Place.home
+    @AppStorage("lastThread") private var last = ""
     @State private var path: [Spot] = []
-    @State private var composing = false
-    @State private var searching = false
-    @State private var settings = false
-
-    enum Place: Hashable { case home, threads, machines, new }
+    @State private var errand: Errand?
+    @State private var sought: String?
 
     var body: some View {
         Group {
-            if width == .regular { sides } else { tabs }
+            if width == .regular { sides } else { stack }
         }
+        .background { shortcuts }
+        .modifier(WarningBar { open(.page($0)) })
         .environment(\.way, Way(place: { open(.page($0)) }, thread: { open(.thread($0)) }))
-        .sheet(isPresented: $composing) {
-            NewThreadView { open($0) }.modifier(SheetTrouble())
-        }
-        .sheet(isPresented: $searching) {
-            SearchView { open($0) }.modifier(SheetTrouble())
-        }
-        .sheet(isPresented: $settings) {
-            SettingsView { open(.thread($0)) }.modifier(SheetTrouble())
+        .sheet(item: $errand) { errand in
+            Group {
+                switch errand {
+                case .compose: NewThreadView { open($0) }
+                case .search: SearchView { open($0) }
+                case .settings: SettingsView { open(.thread($0)) }
+                case .project: AddProjectView { model.notice = "\($0.name) is added" }
+                }
+            }
+            .modifier(SheetTrouble())
         }
         .environment(\.openURL, OpenURLAction { url in
             let link = url.absoluteString
@@ -49,117 +55,103 @@ struct RootView: View {
             return .handled
         })
         .onOpenURL(perform: visit)
-        .onChange(of: width) { fold() }
-        .onChange(of: model.given?.id, initial: true) { if model.given != nil { composing = true } }
+        .onChange(of: width) { resume() }
+        .onChange(of: model.snapshot?.threads.contains { $0.id == last }, initial: true) { resume() }
+        .onChange(of: model.link) { if model.link == .online { seek() } }
+        .onChange(of: model.given?.id, initial: true) { if model.given != nil { errand = .compose } }
         .onChange(of: model.wanted, initial: true) {
             guard let wanted = model.wanted else { return }
             model.wanted = nil
             open(.thread(wanted))
         }
+        .onChange(of: path) { if case let .thread(id)? = path.last(where: \.isThread) { last = id } }
     }
 
-    private var tabs: some View {
-        TabView(selection: Binding { tab } set: { if $0 == .new { composing = true } else { tab = $0 } }) {
-            SwiftUI.Tab("Home", systemImage: "house", value: Place.home) {
-                stack(.home) { HomeView(open: open) }
-            }
-            .badge(wrong)
-            SwiftUI.Tab("Threads", systemImage: "bubble.left", value: Place.threads) {
-                stack(.threads) { ThreadsView(open: open, compose: compose) }
-            }
-            SwiftUI.Tab("Machines", systemImage: "desktopcomputer", value: Place.machines) {
-                stack(.machines) { PageView(place: "machines", root: "Machines") }
-            }
-            SwiftUI.Tab("New thread", systemImage: "square.and.pencil", value: Place.new, role: apart) { Tone.bg.ignoresSafeArea() }
+    private var stack: some View {
+        NavigationStack(path: $path) {
+            ThreadsView(open: open, compose: compose) { errand = $0 }
+                .navigationDestination(for: Spot.self) { screen($0) }
         }
-        .background {
-            Button("New thread") { compose(nil) }.keyboardShortcut("n").opacity(0).accessibilityHidden(true)
-        }
-    }
-
-    private var apart: TabRole {
-        if #available(iOS 27, *) { .prominent } else { .search }
     }
 
     private var sides: some View {
         NavigationSplitView {
-            ThreadsView(selected: path.last ?? .home, open: turn, compose: compose)
-                .toolbar {
-                    tools
-                    ToolbarSpacer(placement: .bottomBar)
-                    ToolbarItem(placement: .bottomBar) {
-                        Button("New thread", systemImage: "square.and.pencil") { compose(nil) }.keyboardShortcut("n")
-                    }
-                }
+            ThreadsView(side: true, selected: path.last, open: pick, compose: compose) { errand = $0 }
         } detail: {
             NavigationStack(path: Binding { Array(path.dropFirst()) } set: { path = Array(path.prefix(1)) + $0 }) {
-                screen(path.first ?? .home).navigationDestination(for: Spot.self) { screen($0) }
+                Group {
+                    if let first = path.first { screen(first) } else { nothing }
+                }
+                .navigationDestination(for: Spot.self) { screen($0) }
             }
             .id(path.first)
         }
     }
 
-    private func stack(_ here: Place, @ViewBuilder _ root: () -> some View) -> some View {
-        NavigationStack(path: Binding { tab == here ? path : [] } set: { if tab == here { path = $0 } }) {
-            root()
-                .toolbar { tools }
-                .navigationDestination(for: Spot.self) { screen($0).toolbarVisibility(.hidden, for: .tabBar) }
+    private var nothing: some View {
+        ContentUnavailableView {
+            Label("No thread is open", systemImage: "bubble.left")
+        } actions: {
+            Button("New thread") { errand = .compose }.buttonStyle(.bordered)
         }
+        .background(Tone.bg)
     }
 
-    @ToolbarContentBuilder private var tools: some ToolbarContent {
-        ToolbarItemGroup(placement: .topBarTrailing) {
-            Button("Search", systemImage: "magnifyingglass") { searching = true }.keyboardShortcut("k")
-            Button("Settings", systemImage: "slider.horizontal.3") { settings = true }.keyboardShortcut(",")
+    private var shortcuts: some View {
+        Group {
+            Button("New thread") { errand = .compose }.keyboardShortcut("n")
+            Button("Search") { errand = .search }.keyboardShortcut("k")
+            Button("Settings") { errand = .settings }.keyboardShortcut(",")
         }
+        .opacity(0)
+        .accessibilityHidden(true)
     }
 
     @ViewBuilder private func screen(_ spot: Spot) -> some View {
         switch spot {
-        case .home: HomeView(open: open)
         case let .thread(id): ThreadView(id: id) { path.removeAll { $0 == spot } }.id(id)
         case let .page(place): PageView(place: place).id(place)
         }
     }
 
-    private var wrong: Int {
-        guard let count = model.snapshot?.home?.count else { return 0 }
-        return Int(tallyLed(count: count))
-    }
-
     private func compose(_ project: String??) {
         if let project { model.place = .some(project) }
-        composing = true
+        errand = .compose
     }
 
     private func open(_ spot: Spot) {
-        (composing, searching, settings) = (false, false, false)
-        if spot == .home { return (tab, path) = (.home, []) }
+        if errand == .compose { model.fresh.stays = true }
+        (errand, sought) = (nil, nil)
         if spot.isThread, let at = path.firstIndex(where: \.isThread) { path.removeSubrange(at...) }
         if path.last != spot { path.append(spot) }
     }
 
-    private func fold() {
-        let machines = Spot.page("machines")
-        if width == .regular {
-            if tab == .machines { path.insert(machines, at: 0) }
-        } else if path.first == machines {
-            tab = .machines
-            path.removeFirst()
-        } else if tab == .machines {
-            tab = path.first?.isThread == true ? .threads : .home
-        }
+    private func pick(_ spot: Spot) {
+        sought = nil
+        path = [spot]
     }
 
-    private func turn(_ spot: Spot) {
-        (tab, path) = (spot.isThread ? .threads : .home, spot == .home ? [] : [spot])
+    private func resume() {
+        guard width == .regular, path.isEmpty, model.snapshot?.threads.contains(where: { $0.id == last }) == true else { return }
+        path = [.thread(last)]
     }
 
     private func visit(_ url: URL) {
-        if url.host() == "new" { return composing = true }
-        if url.host() == "widget" { return model.push(from: url) }
-        let known = model.snapshot?.threads.contains { $0.id == url.lastPathComponent } ?? true
-        if known { model.wanted = url.lastPathComponent } else { model.notice = "That thread is gone" }
+        if url.host() == "new" { return errand = .compose }
+        if url.host() == "widget" { return }
+        sought = url.lastPathComponent
+        seek()
+    }
+
+    private func seek() {
+        guard let id = sought else { return }
+        if model.snapshot?.threads.contains(where: { $0.id == id }) == true {
+            (sought, model.wanted) = (nil, id)
+        } else if model.link == .online {
+            (sought, model.notice) = (nil, "That thread is gone")
+        } else {
+            model.notice = "It opens when your computer can be reached"
+        }
     }
 
     private func follow(_ url: URL) async {

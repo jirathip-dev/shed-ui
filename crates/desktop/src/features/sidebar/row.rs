@@ -190,20 +190,62 @@ impl Rest {
     }
 }
 
+fn described(project: &str, thread: &Thread) -> String {
+    let parts = [Some(project.to_owned()), Some(thread.goes(now())), thread.reason(now())];
+    let parts = parts.into_iter().flatten().filter(|part| !part.is_empty());
+    parts.collect::<Vec<_>>().join(", ")
+}
+
 impl Sidebar {
     pub(super) fn status(thread: &Thread, cx: &App) -> AnyElement {
         State::of(thread, &Theme::of(cx)).draw(true).into_any_element()
     }
 
-    fn row_title(thread: &Thread, cx: &App) -> Div {
+    fn need_you(&self, cx: &App) -> Option<Div> {
+        let (t, need) = (Theme::of(cx), self.needs.as_ref()?);
+        let color = if need.count > 0 { t.need } else { t.muted };
+        let text = div().flex_none().text_size(px(SMALL)).line_height(px(20.));
+        Some(text.text_color(color).child(need.text.clone()))
+    }
+
+    fn reason(thread: &Thread, cx: &App) -> Option<Div> {
+        let why = thread.reason(now())?;
+        let text = div().text_size(px(SMALL)).text_color(Theme::of(cx).fg);
+        Some(text.line_clamp(2).child(why))
+    }
+
+    fn row_title(&self, thread: &Thread, cx: &App) -> Div {
         let weight = if thread.unread {
             FontWeight::SEMIBOLD
         } else {
             FontWeight::MEDIUM
         };
         let title = div().flex_1().min_w_0().font_weight(weight).child(thread.title.clone());
-        let mark = thread.control.then(|| control_mark("row", 14., cx).pt(px(2.5)));
-        div().flex().items_start().gap(px(5.)).children(mark).child(title)
+        let need = thread.control.then(|| self.need_you(cx)).flatten();
+        let line = div().flex().items_start().gap(px(5.));
+        line.child(title).children(need)
+    }
+
+    fn badge(kind: ListKind, repo: &str, cx: &App) -> Option<Div> {
+        match kind {
+            ListKind::Project => None,
+            ListKind::Control => {
+                let mark = control_mark("row", 14., cx);
+                let place = div().flex().flex_none().items_center().justify_center().size(px(BADGE));
+                Some(place.child(mark))
+            }
+            _ => Some(project_badge(repo, BADGE, cx).mt(px(2.))),
+        }
+    }
+
+    fn row_words(&self, thread: &Thread, name: Option<String>, kind: ListKind, cx: &Context<Self>) -> Div {
+        let why = Self::reason(thread, cx);
+        let bare = kind == ListKind::Control && why.is_none();
+        let name = name.filter(|_| kind != ListKind::Control);
+        let line = (!bare).then(|| self.row_line(thread, name, kind, cx));
+        let words = div().flex().flex_col().flex_1().min_w_0();
+        let title = self.row_title(thread, cx).when(bare, |s| s.py(px(2.5)));
+        words.child(title).children(line).children(why)
     }
 
     fn row_line(&self, thread: &Thread, name: Option<String>, kind: ListKind, cx: &Context<Self>) -> Div {
@@ -283,14 +325,13 @@ impl Sidebar {
         let same = part.kind == ListKind::Project && project == part.name;
         let name = (!same && !project.is_empty()).then(|| project.clone());
         let first = repos.first().map_or("", |r| r.name.as_str());
-        let badge = (part.kind != ListKind::Project).then(|| project_badge(first, BADGE, cx).mt(px(2.)));
         let base = div()
             .id(SharedString::from(format!("thread-{id}")))
             .group("thread")
             .relative()
             .role(gpui::accesskit::Role::Button)
             .aria_label(thread.title.clone())
-            .aria_description(format!("{project}, {}", thread.goes(now())))
+            .aria_description(described(&project, thread))
             .flex()
             .flex_none()
             .gap(px(9.))
@@ -313,16 +354,8 @@ impl Sidebar {
                     }
                 }),
             )
-            .children(badge)
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .min_w_0()
-                    .child(Self::row_title(thread, cx))
-                    .child(self.row_line(thread, name, part.kind, cx)),
-            )
+            .children(Self::badge(part.kind, first, cx))
+            .child(self.row_words(thread, name, part.kind, cx))
             .child(Self::row_more(thread, cx))
             .children(self.glance(thread, &repos, cx))
             .children(self.row_popover(thread, cx));

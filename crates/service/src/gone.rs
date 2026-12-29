@@ -1,7 +1,10 @@
+mod cards;
+mod older;
 mod options;
 
 use std::collections::BTreeMap;
 
+use serde::Deserialize;
 use serde_json::{Value, json};
 use shed_ui_core::{Linked, Thread, Tie};
 use shed_ui_forge::text;
@@ -9,12 +12,42 @@ use shed_ui_forge::text;
 use crate::db::Db;
 use crate::{Error, now};
 
+pub use cards::Late;
+pub use older::{WithHome, as_text, readable, refusal};
 pub use options::{no_issue, refuse_act, refuse_tool};
 
 const SECRETS: [&str; 1] = ["trackers"];
 const SHARES: &str = "shares";
 const TASKS: &str = "schedules";
 const UNSWEPT: &str = "unswept";
+const HOME: &str = "home";
+const TOLD: &str = "control lost, from home";
+
+#[derive(Deserialize)]
+struct Told {
+    id: String,
+    title: String,
+    by: Who,
+    at: u64,
+    until: u64,
+}
+
+#[derive(Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+struct Who {
+    name: String,
+    thread: Option<String>,
+    app: Option<String>,
+}
+
+impl Who {
+    fn service() -> Self {
+        Self {
+            name: "shed-ui".into(),
+            ..Self::default()
+        }
+    }
+}
 
 /// Turn off the tasks that started a workflow, and delete the secrets that nothing uses, also from the file's free space.
 pub fn clear(db: &Db) -> Result<(), Error> {
@@ -30,6 +63,29 @@ pub fn clear(db: &Db) -> Result<(), Error> {
         db.remove(UNSWEPT)?;
     }
     Ok(())
+}
+
+/// When an older version said on Home that the record of the control thread could not be read, and the person did not take that away, keep that under `lost`. It is told once.
+pub fn lost_before(db: &Db, lost: &str) -> Result<(), Error> {
+    let Some(home) = db.legible(HOME)? else {
+        return Ok(());
+    };
+    let entries = home
+        .get("entries")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let mut entries = entries
+        .into_iter()
+        .filter_map(|e| serde_json::from_value::<Told>(e).ok());
+    let told = entries.find(|e| e.by == Who::service() && e.title == "Control thread" && e.until > now());
+    let Some(told) = told else { return Ok(()) };
+    let id = json!(told.id);
+    if db.legible(TOLD)?.as_ref() == Some(&id) {
+        return Ok(());
+    }
+    let new = [(lost.to_owned(), json!(told.at)), (TOLD.to_owned(), id)];
+    db.set_all(&new.into())
 }
 
 fn lock_guests_out(db: &Db) -> Result<(), Error> {

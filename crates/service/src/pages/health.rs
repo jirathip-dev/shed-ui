@@ -46,6 +46,11 @@ impl Hub {
         for (name, value) in facts {
             blocks.extend(value.map(|v| Row::new(Glyph::Machine, name).side(v).into()));
         }
+        blocks.extend(self.health.busy_since().map(|since| {
+            let about = "Everything takes longer. Let fewer threads work at once, or end a program";
+            let row = Row::new(Glyph::Clock, "Busy").about(about);
+            row.side(fmt::ago(now(), since)).to("tasks").into()
+        }));
         let clock = |at: u64| {
             let at = jiff::Timestamp::from_second(i64::try_from(at).unwrap_or(0)).unwrap_or_default();
             at.to_zoned(jiff::tz::TimeZone::system()).strftime("%H:%M").to_string()

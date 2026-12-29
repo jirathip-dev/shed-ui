@@ -6,16 +6,6 @@ use shed_client::proto::Method;
 use shed_ui_core::{Block, PageCall, menu};
 
 #[test]
-fn an_older_app_hears_where_the_widgets_went() {
-    let page = rig().page("widgets");
-    let [Block::Empty { text }] = &page.blocks[..] else {
-        panic!("{page:?}")
-    };
-    assert!(text.contains("on Home now") && page.actions.is_empty(), "{text}");
-    assert!(menu::find("").iter().all(|f| f.place != "widgets"));
-}
-
-#[test]
 fn a_scheduled_task_starts_once_when_due_and_waits_for_its_last_thread() {
     let rig = rig();
     let project = rig.project(false);

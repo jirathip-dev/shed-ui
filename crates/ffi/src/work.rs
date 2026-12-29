@@ -1,19 +1,25 @@
 use shed_ui_core::control;
-use shed_ui_core::home::{Happening, Headline, Tally};
 use shed_ui_core::repos::TINTS;
+use shed_ui_core::store::{Board, Lists};
 use shed_ui_core::{
-    Action, Agent, Defaults, Git, Hand, Home, Linked, ListKind, ListOrder, ListPart, Project, Pull, Pulls, RepoTag,
-    Script, Stand, Status, Thread, fmt as text, place,
+    Action, Agent, Defaults, Git, Hand, Linked, ListKind, ListOrder, Project, Pull, Pulls, RepoTag, Script, Stand,
+    Status, Thread, fmt as text, place,
 };
 
 use crate::Connection;
 
 #[uniffi::export]
 impl Connection {
-    /// The parts of the list of threads, from the top down. No thread is in two of them.
+    /// All that the first screen shows, read at one moment. A search looks in every project.
     #[expect(clippy::needless_pass_by_value, reason = "Swift hands over what it passes")]
-    pub fn parts(&self, query: &str, project: Option<String>, order: ListOrder) -> Vec<ListPart> {
-        self.session.store().parts(query, project.as_deref(), order)
+    pub fn board(&self, query: &str, project: Option<String>, order: ListOrder) -> Board {
+        self.session.store().board(query, project.as_deref(), order)
+    }
+
+    /// The lists of [`Self::board`] alone, for another search, project or order.
+    #[expect(clippy::needless_pass_by_value, reason = "Swift hands over what it passes")]
+    pub fn lists(&self, query: &str, project: Option<String>, order: ListOrder) -> Lists {
+        self.session.store().lists(query, project.as_deref(), order)
     }
 
     /// What the menu of a thread offers about the control thread, from the top down. Empty for one that cannot be it.
@@ -29,11 +35,6 @@ impl Connection {
     /// Say that the person has this text in the composer of a thread, on every change of it. It is cheap to call.
     pub fn writes(&self, thread: &str, text: &str) {
         self.session.writes(thread, text);
-    }
-
-    /// Every thread as the lists show it. A widget, a Live Activity or a card takes how a thread stands from here.
-    pub fn raised(&self) -> Vec<Thread> {
-        self.session.store().raised()
     }
 }
 
@@ -123,13 +124,6 @@ pub fn news(thread: Thread, was: Status) -> Option<String> {
 #[must_use]
 pub fn far_news(thread: &Thread, was: &Thread) -> Option<String> {
     thread.far_news(was)
-}
-
-/// What to call the way to the `place` of an entry of Home that has a thread too.
-#[uniffi::export]
-#[must_use]
-pub fn leads_to(entry: &Happening) -> String {
-    entry.leads_to().to_owned()
 }
 
 /// A link to a thread, for a prompt.
@@ -227,32 +221,11 @@ pub fn thread_goes(thread: &Thread, now: u64) -> String {
     thread.goes(now)
 }
 
-/// Who wrote the headline of Home and how long ago.
+/// Why a thread needs the person, as one line of plain text. Only for a thread of a list or of [`Connection::raised`].
 #[uniffi::export]
 #[must_use]
-pub fn headline_wrote(headline: &Headline, now: u64) -> Option<String> {
-    headline.wrote(now)
-}
-
-/// The number to put beside the word Home.
-#[uniffi::export]
-#[must_use]
-pub fn tally_led(count: Tally) -> u32 {
-    count.led()
-}
-
-/// What stands below the entries that wait for the person, those that run and those that are done, when more are left out.
-#[uniffi::export]
-#[must_use]
-pub fn tally_left_out(more: Tally) -> Vec<Option<String>> {
-    more.left_out().into()
-}
-
-/// The one sentence of Home while there is nothing else to show.
-#[uniffi::export]
-#[must_use]
-pub fn home_calm(home: &Home) -> Option<String> {
-    home.calm().map(str::to_owned)
+pub fn thread_reason(thread: &Thread, now: u64) -> Option<String> {
+    thread.reason(now)
 }
 
 /// The pull requests of a thread, its own first, each once.

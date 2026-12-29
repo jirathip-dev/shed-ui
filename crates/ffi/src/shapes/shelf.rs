@@ -1,6 +1,8 @@
 use shed_ui_core::Hit;
+use shed_ui_core::needs::NeedYou;
 use shed_ui_core::shelf::Shelf;
-use shed_ui_core::{ListKind, ListOrder, ListPart, RepoTag, ShelfCall, Thread, WorkedIn};
+use shed_ui_core::store::{Board, Lists, Sections};
+use shed_ui_core::{FirstSteps, ListKind, ListOrder, ListPart, RepoTag, ShelfCall, Snapshot, Thread, WorkedIn};
 
 #[uniffi::remote(Enum)]
 pub enum ShelfCall {
@@ -91,4 +93,21 @@ pub struct ListPart {
     pub count: u32,
     pub working: u32,
     pub repos: Vec<RepoTag>,
+}
+
+/// The lists of threads as the app shows them: what a search found, and the parts of the first screen.
+#[uniffi::remote(Record)]
+pub struct Lists {
+    pub sections: Sections,
+    pub parts: Vec<ListPart>,
+}
+
+#[uniffi::remote(Record)]
+pub struct Board {
+    pub turn: u64,
+    pub snapshot: Snapshot,
+    pub raised: Vec<Thread>,
+    pub need: NeedYou,
+    pub steps: Option<FirstSteps>,
+    pub lists: Lists,
 }

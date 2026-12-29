@@ -228,8 +228,14 @@ struct Unreached: View {
     @Environment(Model.self) private var model
 
     var body: some View {
-        if model.link == .connecting {
+        if [.connecting, .online].contains(model.link) {
             ProgressView("Connecting…").frame(maxWidth: .infinity)
+        } else if model.link == .unpaired {
+            ContentUnavailableView {
+                Label("This device is no longer paired", systemImage: "lock")
+            } actions: {
+                Button("Pair again") { model.disconnect() }.buttonStyle(.bordered)
+            }
         } else {
             ContentUnavailableView {
                 Label("\(model.snapshot?.host ?? "Your computer") cannot be reached", systemImage: "desktopcomputer")

@@ -2,7 +2,7 @@ use std::path::Path;
 
 use serde_json::json;
 use shed_client::proto::Method;
-use shed_ui_core::{Status, ThreadCall};
+use shed_ui_core::{Block, PageCall, Reply, Status, ThreadCall, warning};
 use shed_ui_service::{Hub, now};
 
 use crate::asked::asks;
@@ -314,7 +314,7 @@ fn another_agent_or_place_does_not_start_over_with_the_proof_of_the_old_session(
 }
 
 #[test]
-fn a_record_that_cannot_be_read_is_put_aside_and_told_once() {
+fn a_record_that_cannot_be_read_is_put_aside_and_told_until_the_person_removes_that() {
     let rig = rig();
     control(&rig);
     let data = kept(&rig);
@@ -322,16 +322,67 @@ fn a_record_that_cannot_be_read_is_put_aside_and_told_once() {
     let broken = "{\"charge\": 7, \"the rest\": \"of it";
     disk.execute("REPLACE INTO kv (key, json) VALUES ('control', ?1)", [broken])
         .unwrap();
-    for _ in 0..2 {
-        let (hub, _url, _session, _runtime) = serve(&rig.shed, &data);
-        let home = hub.world().home(now()).unwrap();
-        let told = home.wrong.iter().filter(|e| e.title == "Control thread");
-        assert_eq!(told.count(), 1);
+    let mut seen = String::new();
+    for first in [true, false] {
+        let (_hub, _url, session, _runtime) = serve(&rig.shed, &data);
+        let warnings = session.store().snapshot.warnings.clone();
+        assert_eq!((warnings.len(), warnings[0].place.as_str()), (1, "control"));
+        assert_eq!(warning::fresh(&seen, &warnings).len(), usize::from(first));
+        seen = warning::remember(&seen, &warnings, &warnings);
     }
     let kept: i64 = disk
         .query_row("SELECT count(*) FROM kv WHERE json LIKE '%the rest%'", [], |r| r.get(0))
         .unwrap();
     assert_eq!(kept, 1);
+
+    let (_hub, _url, session, _runtime) = serve(&rig.shed, &data);
+    let page = |place: &str| match session.call(PageCall::Show { place: place.into() }).unwrap() {
+        Reply::Page { page } => *page,
+        other => panic!("{other:?}"),
+    };
+    assert!(format!("{:?}", page("log").blocks).contains("could not be read"));
+    let Block::Row(note) = &page("control").blocks[0] else {
+        panic!()
+    };
+    assert_eq!(
+        (note.title.as_str(), note.actions[0].name.as_str()),
+        ("What was kept for the control thread could not be read", "Remove",)
+    );
+    let (act, args) = (note.actions[0].act.clone(), Vec::new());
+    session.call(PageCall::Act { act, args }).unwrap();
+    until("the warning is gone", || {
+        session.store().snapshot.warnings.is_empty().then_some(())
+    });
+    assert!(!format!("{:?}", page("control").blocks).contains("could not be read"));
+}
+
+#[test]
+fn what_only_home_told_of_a_lost_record_is_told_until_the_person_removes_that() {
+    let rig = rig();
+    control(&rig);
+    let data = kept(&rig);
+    let disk = rusqlite::Connection::open(data.join("shed-ui.sqlite")).unwrap();
+    let entry = |id: &str, name: &str, until: u64| {
+        json!({"id": id, "wrong": true, "title": "Control thread", "line": "What was kept for it could not be read",
+            "by": {"name": name}, "at": 7, "until": until})
+    };
+    let write = |entries: &[serde_json::Value]| {
+        let home = json!({"entries": entries}).to_string();
+        disk.execute("REPLACE INTO kv (key, json) VALUES ('home', ?1)", [home])
+            .unwrap();
+    };
+    let warned = |remove: bool| {
+        let (hub, _url, session, _runtime) = serve(&rig.shed, &data);
+        let warnings = session.store().snapshot.warnings.clone();
+        if remove {
+            hub.forget_lost().unwrap();
+        }
+        warnings.len()
+    };
+    write(&[entry("a", "shed-ui", 8), entry("b", "Other", now() + LATER)]);
+    assert_eq!(warned(false), 0);
+    write(&[entry("c", "shed-ui", now() + LATER)]);
+    assert_eq!([warned(false), warned(true), warned(false)], [1, 1, 0]);
 }
 
 #[test]

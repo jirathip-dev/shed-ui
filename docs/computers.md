@@ -45,6 +45,23 @@ The service works on a Linux computer as it does on a Mac. It needs Git 2.31 or 
 | Terminals | The shell in `SHELL`, or else `/bin/bash`, or else `/bin/sh` |
 | New projects | Their first commit is by "shed-ui" when Git does not know your name. Your own commits need `git config --global user.name` and `user.email` |
 
+## When something is wrong with one
+
+Both apps show a short warning at the top, once for each problem, and a click opens the page that helps: that computer, or the
+sites when Git is the problem. As long as a computer has one, the row of Machines in the settings says it in amber, and so do
+the computer's row and page.
+
+| | |
+| --- | --- |
+| Its disk is almost full | Less than 5 GB are left, on this computer or a linked one. It is over at 6 GB. A linked one with an older shed-ui does not tell |
+| It cannot be reached | Only while an agent works there that was started from here, and only after it did not answer three times, a minute apart. A computer that sleeps or is off with nothing of yours running is no reason, and neither is one that starts again |
+| Git does not work here | It is missing or too old |
+
+A busy computer, or one that is low on memory, gives no warning. Health says so, and a busy one has a mark in the list of machines.
+
+This computer asks each linked one every ten minutes how it is, and every two minutes while something of yours runs there.
+`far/look.rs` has the rules.
+
 ## What agents do with it
 
 The tool `computers` lists the linked ones. With one as `computer`, the tools `delegate`, `threads`, `thread_start`, `thread_read`, `thread_send`, `thread_stop` and `thread_change` work there. An agent never gets more there than the link allows, and never more than its own thread may do here. The project is found by the repository it comes from, so the folders can have different names. The other computer has its own copy, so an agent has to push what the work there needs.
@@ -55,7 +72,7 @@ An agent that a thread hands work to with `delegate` stays part of that thread. 
 
 | | |
 | --- | --- |
-| It asks for something | The thread here shows "Needs you", also on Home and in an alert, and says on which computer to answer |
+| It asks for something | The thread here shows "Needs you", also in the row of the thread and in an alert, and says on which computer to answer |
 | It is done, fails, asks or is stopped there | The agent here is told of each event once, when its turn is over: two questions are two events. Not when it waited for the answer or read it already. The control thread hears when it asks or fails, as with helpers here |
 | It rests | Only then it is over: nothing runs or is queued there, and it does not go on by itself after a usage limit. That computer decides it. Stopped is not called done |
 | Another thread, or you, write to it | It is followed again for the thread that started it, and that one is told |

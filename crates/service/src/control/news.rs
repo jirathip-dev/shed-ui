@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
 use shed_ui_core::deed::EARLY;
-use shed_ui_core::home::plain;
+use shed_ui_core::fmt::plain;
 use shed_ui_core::shelf::top;
 use shed_ui_core::{Approval, Status, Thread};
 

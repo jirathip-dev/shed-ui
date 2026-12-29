@@ -1,11 +1,120 @@
 use std::sync::atomic::Ordering;
 
-use super::{Held, LAST, Record};
+use super::{Carry, Held, Joining, LAST, Out, Record, Tip};
 
 impl Record {
     /// Have everything that is queued now wait until the person goes on.
     pub fn hold_all(&mut self) {
         self.held.iter_mut().for_each(|h| h.rests = true);
+    }
+
+    fn knows(&mut self, brings: bool) {
+        if brings {
+            (self.carry, self.tip, self.untold) = (None, None, false);
+        }
+    }
+
+    /// Note the whole text of a message right before it goes. It brings what the agent has to hear first.
+    pub fn sends(&mut self, item: u64, text: &str) {
+        if let Some(out) = self.out.as_mut().filter(|o| o.item == item) {
+            (out.text, out.brings) = (Some(text.to_owned()), true);
+        }
+        for passed in self.joining.iter_mut().filter(|j| j.item == item) {
+            (passed.text, passed.brings) = (text.to_owned(), true);
+        }
+    }
+
+    /// The agent has this message. What came with it is not told again.
+    pub fn has(&mut self, item: u64) {
+        let out = self.out.iter_mut().filter(|o| o.item == item);
+        let out = out.map(|o| (&mut o.handed, o.brings));
+        let joining = self.joining.iter_mut().filter(|j| j.item == item);
+        let mut brings = false;
+        for (handed, with) in out.chain(joining.map(|j| (&mut j.handed, j.brings))) {
+            *handed = true;
+            brings |= with;
+        }
+        self.knows(brings);
+    }
+
+    /// The agent speaks of the message in doubt, so it has that.
+    pub fn got(&mut self, is: impl Fn(&Out) -> bool) -> Option<Out> {
+        let old = self.doubt.take_if(|o| is(o))?;
+        self.knows(old.brings);
+        Some(old)
+    }
+
+    /// An older message begins its turn, so the one that is on its way comes after it.
+    pub fn passes(&mut self) {
+        let passed = self.out.take().map(|out| Joining {
+            item: out.item,
+            prompt: out.prompt,
+            text: out.text.unwrap_or_default(),
+            from: out.from,
+            handed: out.handed,
+            brings: out.brings,
+            passed: true,
+            ..Joining::default()
+        });
+        self.joining.extend(passed);
+    }
+
+    /// A turn began with the message that was on its way, or with the one that came too late for the turn before.
+    pub fn begins(&mut self) {
+        let late = self.joining.iter().position(|j| j.next);
+        let late = late.map(|at| self.joining.remove(at).brings);
+        let ours = late.or(self.out.take().map(|o| o.brings));
+        self.knows(ours == Some(true));
+        self.doubt.take_if(|o| o.past && ours.is_some());
+        for passed in self.joining.iter_mut().filter(|j| j.passed) {
+            (passed.next, passed.passed) = (true, false);
+        }
+        (self.end, self.resets, self.why) = (None, None, None);
+    }
+
+    /// Have a message wait again that did not go while an older one began its turn: the one of this entry, or any.
+    pub fn turned_back(&mut self, item: Option<u64>) -> Option<Out> {
+        let ours = |j: &mut Joining| (j.next || j.passed) && !j.handed && item.is_none_or(|i| i == j.item);
+        let back = self.joining.extract_if(.., ours).next()?;
+        let out = Out {
+            prompt: back.prompt,
+            item: back.item,
+            from: Some(0),
+            text: Some(back.text).filter(|t| !t.is_empty()),
+            brings: back.brings,
+            ..Out::default()
+        };
+        self.doubt = Some(out.clone()).filter(|o| o.text.is_some());
+        if out.prompt.news.is_none() {
+            self.held.insert(0, out.prompt.clone());
+            self.hold_all();
+        }
+        Some(out)
+    }
+
+    /// Have messages wait again that the agent may not have got, until the person sends them. Whoever asked to send one before does not find it any more. News for the control thread is told anew by itself, and a report goes only to the control thread.
+    pub fn wait_again(&mut self, lost: Vec<Joining>) {
+        let by_hand = |j: Joining| Held {
+            key: super::new_key(),
+            by_hand: true,
+            ..j.prompt
+        };
+        let lost = lost.into_iter().filter(|j| j.prompt.news.is_none());
+        self.held.splice(0..0, lost.map(by_hand));
+        if !self.thread.control {
+            self.drop_reports();
+        }
+    }
+
+    /// Whether the next message brings something that its agent has to hear first.
+    pub const fn owing(&self) -> bool {
+        self.carry.is_some() || self.tip.is_some() || self.untold
+    }
+
+    /// Have the next message bring this. One that was sent before did not bring it.
+    pub fn owes(&mut self, carry: Option<Carry>, tip: Option<Tip>) {
+        (self.carry, self.tip) = (carry, tip);
+        self.doubt.iter_mut().for_each(|o| o.brings = false);
     }
 
     /// The person goes on, which alone takes away what a stop held.
@@ -142,5 +251,24 @@ mod tests {
         let mut record: Record = serde_json::from_str(&text).unwrap();
         assert!(!record.name_prompts());
         assert!(Held::default().key > ahead);
+    }
+    #[test]
+    fn what_comes_later_is_owed_also_when_an_older_message_turns_out_to_have_arrived() {
+        let sent = || Out {
+            brings: true,
+            ..Out::default()
+        };
+        let mut record = Record {
+            carry: Some(Carry::Talk),
+            untold: true,
+            doubt: Some(sent()),
+            ..Record::default()
+        };
+        assert!(record.got(|_| true).is_some());
+        assert_eq!((record.carry.take(), record.untold), (None, false));
+        record.doubt = Some(sent());
+        record.owes(Some(Carry::Talk), None);
+        assert!(record.got(|_| true).is_some());
+        assert_eq!(record.carry, Some(Carry::Talk));
     }
 }

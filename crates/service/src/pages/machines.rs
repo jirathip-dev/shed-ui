@@ -3,8 +3,9 @@ use shed_client::proto::flow::machine::State;
 use shed_client::proto::{MachineInfo, MemLevel, Proc, Sample, StatsParams};
 use shed_ui_core::{Action, Block, Glyph, Outcome, Page, Row, Tone, fmt};
 
-use super::{Args, Doors, details, go, line, long, section, sure, unknown};
+use super::{Args, Doors, details, go, joined, line, long, section, sure, unknown};
 use crate::hub::Hub;
+use crate::trouble::Words;
 use crate::{Error, fail, now};
 
 pub(super) const ENTRY: Doors = Doors {
@@ -89,15 +90,35 @@ fn process(p: &Proc) -> Block {
 }
 
 impl Hub {
+    pub(super) fn marked(&self, row: Row, computer: &str) -> Row {
+        let world = self.world();
+        let Some((tag, words)) = world.troubles.of(computer).into_iter().next() else {
+            return row;
+        };
+        let about = joined([row.about.clone(), words.about.clone()]);
+        row.about(about).tag(tag, Tone::Warn).tone(Tone::Warn)
+    }
+
+    pub(super) fn wrong_with(&self, computer: &str) -> Vec<Block> {
+        let row = |(_, words): (_, &Words)| {
+            let row = Row::new(Glyph::Alert, &words.text).about(&words.about).tone(Tone::Warn);
+            let clears = computer.is_empty();
+            Block::from(if clears { row.to("storage") } else { row })
+        };
+        self.world().troubles.of(computer).into_iter().map(row).collect()
+    }
+
     pub(super) fn machines_page(&self) -> Result<Page, Error> {
-        let mut blocks: Vec<Block> = vec![
-            Row::new(Glyph::Machine, self.config.called())
-                .about("This computer")
-                .tone(Tone::Good)
-                .tag("Connected", Tone::Good)
-                .to("machine/")
-                .into(),
-        ];
+        let mut here = Row::new(Glyph::Machine, self.config.called())
+            .about("This computer")
+            .tone(Tone::Good)
+            .tag("Connected", Tone::Good)
+            .to("machine/");
+        if self.health.busy_since().is_some() {
+            here = here.tag("Busy", Tone::Plain);
+        }
+        here = self.marked(here, "");
+        let mut blocks: Vec<Block> = vec![here.into()];
         blocks.extend(self.shed().machines()?.iter().map(|m| listed(m).into()));
         blocks.extend(self.computer_blocks());
         let add = Action::new("Add a computer", "machine.add")
@@ -116,6 +137,9 @@ impl Hub {
     pub(super) fn machine_page(&self, name: &str) -> Result<Page, Error> {
         let shed = self.shed();
         let mut blocks: Vec<Block> = Vec::new();
+        if name.is_empty() {
+            blocks = self.wrong_with("");
+        }
         let (mut actions, mut more) = (Vec::new(), Vec::new());
         if !name.is_empty() {
             let all = shed.machines()?;

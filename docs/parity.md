@@ -56,7 +56,6 @@ Every row works on macOS and iOS alike unless it says otherwise.
 | First steps | On a computer where nothing was done yet, a page leads from installing and signing in to an agent, over your folders and earlier conversations, to pairing a phone. It is in the command palette later |
 | Phone notifications | Through Apple, or a server that holds the key for several apps, when a thread finishes, fails, reaches a limit or needs an answer. They leave out the title of the thread unless you allow it. Without a key the app looks from time to time, when iOS lets it (iOS) |
 | Away from the computer | What you read last stays on the phone; messages, new threads, settling and snoozing wait there and go out once, when the computer is back. Text, links, pictures and files shared from other apps, to a thread or as a new one, picked up when shed-ui is next open. Widgets for the Home and Lock Screen with what the agents do and how much of each subscription is used, a live activity, and reading aloud that goes on while the phone is locked. Widgets and the live activity move when the app looks or a notification wakes it, and say when they last heard (iOS) |
-| Widgets agents make | Ask any agent for a widget: text, facts, gauges, a checklist, counters and buttons that open a page, message the thread or run a scheduled task. It shows as a card in the thread with both apps, and goes on the Home Screen with the iPhone app, where ticking and counting work without opening it. A scheduled task can keep it up to date; the phone sees that when the app looks |
 | Written for you | A small model names a thread with a long first message and its worktree's branch, and writes the commit message and pull request text when you ask. When you turn them on, it also suggests your next message (⇥ takes it) and corrects what you dictated. It cannot change anything |
 | Simulators and phones | [Beside a thread](devices.md): iPhone simulators, Android emulators and Android phones of this computer or one over SSH, as live video, with touch, writing, buttons and settings on both apps, and tools for agents |
 | Automation | Scheduled tasks, in a project or without one, in a new thread each time or in one thread that goes on or starts over; a run with nothing to say settles its thread without a notification; a call from [another program](hooks.md) starts one, with conditions, signatures and events gathered into one run, and a linked computer that stays on can hold the calls while this one is off |
@@ -64,7 +63,7 @@ Every row works on macOS and iOS alike unless it says otherwise.
 | Usage | Tokens and cost by day, agent and account. By model too, with a chart, from the logs Claude and Codex keep, once you allow that. You set what a model costs; there is no built-in price list |
 | Window pictures | A picture of any window on the Mac for the prompt, chosen from a list, or of the window in front with a shortcut that works in every app when you turn that on. With what the app tells screen readers as a file beside it, if you like (macOS) |
 | Settings | Projects, pinned, put in order or archived, with their environment values and a folder that can change, worktrees, storage, agents, MCP servers for every agent or one project, accounts, secrets, machines, devices, source control, diagnostics, licences |
-| Diagnostics | Free memory, disk and load, with memory and load as a chart of the last two hours since the service started, the programs shed and the service started, with a way to end one, and the service's log. A computer short of memory or disk, or overloaded, says so below the thread list; hide that until it is over, for an hour or a day |
+| Diagnostics | Free memory, disk and load, with memory and load as a chart of the last two hours since the service started, the programs shed and the service started, with a way to end one, and the service's log. A computer that is short of disk says so once at the top of both apps; one that is short of memory says so in Health |
 | Apps | Command palette, back and forward, the last thread, the last threads first in the palette, choosing the model, effort, access and branch by typing, going from prompt to prompt, and custom shortcuts (macOS); links to files, pull requests and issues open in the app, pairing, notifications, one light and one dark theme |
 
 ## Missing
@@ -82,7 +81,7 @@ build shed-ui. The second look found these. Whether to add one is the owner's ch
 | Pull requests read and changed through another linked computer | Through this computer's own accounts only |
 | Defaults and locks that an administrator sets for a machine | None |
 | Access levels between asking and full access that mean the same for every agent | "Ask first" and "Full access", with the agent's own modes beside them |
-| A guided thread to report a problem with the app | Diagnostics, without a guide |
+| A guided thread to report a problem with the app | Report a problem in a thread's menu, and Diagnostics, without a guide |
 | One button that updates the app, the computers and the agents together | Each by itself |
 
 Left out on purpose:

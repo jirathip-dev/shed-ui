@@ -23,6 +23,8 @@ pub struct Prefs {
     pub details_open: bool,
     pub changes: Changes,
     pub noise: Noise,
+    /// The thread that was open last in the main window, where the app opens.
+    pub last: Option<String>,
     /// The shortcuts that were changed.
     pub keys: BTreeMap<String, String>,
     #[serde(flatten)]
@@ -115,6 +117,7 @@ impl Default for Prefs {
             details_open: true,
             changes: Changes::default(),
             noise: Noise::default(),
+            last: None,
             keys: BTreeMap::new(),
             own: Map::new(),
         }

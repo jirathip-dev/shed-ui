@@ -3,7 +3,7 @@ use std::rc::Rc;
 use gpui::prelude::*;
 use gpui::{Action, AnyElement, App, AsyncApp, Context, Div, Entity, ListState, Window};
 use serde::Serialize;
-use shed_ui_core::{Action as Act, Applet, Board, Command, PageCall, Reply, Sketch};
+use shed_ui_core::{Action as Act, Applet, Command, PageCall, Reply, Sketch};
 
 use crate::base::apart::own_window;
 use crate::base::here::{Dialog, Here, News, View, Wish};
@@ -22,7 +22,6 @@ pub enum Drawn {
 pub enum Slot {
     Main,
     Sidebar,
-    SidebarFoot,
     Panel(&'static str),
     Page(String),
     Notices,
@@ -32,9 +31,9 @@ pub enum Slot {
     PromptTool,
     Message(u64, String),
     Drawn(u64, Drawn, Option<ListState>),
-    Board(String, Board, String),
     Details,
     Over,
+    Warning,
 }
 
 /// Asking the service and the window for things.

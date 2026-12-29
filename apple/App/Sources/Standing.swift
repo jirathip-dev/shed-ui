@@ -151,6 +151,7 @@ struct ThreadRow: View {
     let thread: Thread
     let repos: [String]
     var group: String?
+    @Environment(\.dynamicTypeSize) private var size
 
     private var place: String { repos.first ?? "" }
 
@@ -177,6 +178,9 @@ struct ThreadRow: View {
                     }
                 }
                 .foregroundStyle(Tone.muted)
+                if let reason = threadReason(thread: thread, now: now()) {
+                    Text(reason).foregroundStyle(Tone.fg.opacity(0.86)).lineLimit(size.isAccessibilitySize ? 4 : 2)
+                }
             }
             .font(.caption)
         }

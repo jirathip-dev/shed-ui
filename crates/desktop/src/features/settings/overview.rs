@@ -1,7 +1,7 @@
 use gpui::prelude::*;
 use gpui::{AnyElement, Context, Div, FontWeight, SharedString, Stateful, Window, div, px};
-use shed_ui_core::Glyph;
 use shed_ui_core::menu::Found;
+use shed_ui_core::{Glyph, warning};
 use shed_ui_kit::{FieldEvent, Icon, Relief, Theme, icon, menu_label};
 
 use super::Settings;
@@ -10,10 +10,11 @@ use crate::base::look::card;
 use crate::base::part::{Asks, Slot, fill};
 use crate::base::stops::{find, glyph_icon, listed};
 
-const COLUMNS: [[&str; 2]; 2] = [["This Mac", "Computers"], ["Work", "Seldom needed"]];
+const COLUMNS: [[&str; 2]; 2] = [["Computers", "This Mac"], ["Work", "Seldom needed"]];
 
 impl Settings {
     fn stop_row(
+        &self,
         glyph: Glyph,
         name: &'static str,
         about: &'static str,
@@ -21,6 +22,9 @@ impl Settings {
         cx: &Context<Self>,
     ) -> Stateful<Div> {
         let t = Theme::of(cx);
+        let wrong = warning::below(place, &self.here.read(cx).snap.warnings);
+        let color = if wrong.is_some() { t.need } else { t.muted };
+        let about = wrong.unwrap_or_else(|| about.to_owned());
         div()
             .id(SharedString::from(format!("setting-{place}")))
             .role(gpui::accesskit::Role::Link)
@@ -40,7 +44,7 @@ impl Settings {
                     .flex_1()
                     .min_w_0()
                     .child(div().font_weight(FontWeight::MEDIUM).child(name))
-                    .child(div().text_size(px(12.)).text_color(t.muted).child(about)),
+                    .child(div().text_size(px(12.)).text_color(color).child(about)),
             )
             .child(icon(Icon::Right, 13., t.faint))
             .on_click(cx.listener(move |this, _, _, cx| this.go(place, cx)))
@@ -61,7 +65,7 @@ impl Settings {
         let stops = listed(self.here.read(cx).features, name);
         let rows = stops
             .into_iter()
-            .map(|s| Self::stop_row(s.glyph, s.name, s.about, s.place, cx));
+            .map(|s| self.stop_row(s.glyph, s.name, s.about, s.place, cx));
         let rows = Self::parted(rows, cx);
         div()
             .child(menu_label(name, cx))
@@ -77,7 +81,7 @@ impl Settings {
         }
         let rows = found.into_iter().map(|f| {
             let about = if f.about.is_empty() { f.within } else { f.about };
-            Self::stop_row(f.glyph, f.name, about, f.place, cx)
+            self.stop_row(f.glyph, f.name, about, f.place, cx)
         });
         card(cx).children(Self::parted(rows, cx)).into_any_element()
     }

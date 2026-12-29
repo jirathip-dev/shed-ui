@@ -5,6 +5,8 @@ use crate::helpers::Helper;
 use crate::model::{Status, Thread};
 use crate::row::{Row, Seat, Section};
 use crate::shelf::Tops;
+use crate::store::Store;
+use crate::why::Why;
 
 /// Something for which the person has to do something: a question, a failure, or work that does not go on by itself.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -28,7 +30,7 @@ const fn away(thread: &Thread) -> bool {
     thread.settled || thread.snoozed.is_some()
 }
 
-/// Everything that needs the person, for Home and for every list. A question always counts. The rest ends when the thread is settled, snoozed or works again.
+/// Everything that needs the person, for every list. A question always counts. The rest ends when the thread is settled, snoozed or works again.
 #[must_use]
 pub fn needs<'a>(threads: &[&'a Thread]) -> Vec<Need<'a>> {
     let mut tops = Tops::new(threads);
@@ -79,12 +81,42 @@ pub fn standing<'a>(threads: &[&'a Thread]) -> Vec<&'a Thread> {
 
 /// What needs the person and who works, by the thread of the lists where it shows. Every row that says how a thread stands asks here first.
 #[derive(Debug, Clone, Default)]
-pub struct Raised<'a>(BTreeMap<&'a str, Call>, BTreeMap<&'a str, Vec<Seat<'a>>>);
+pub struct Raised<'a>(BTreeMap<&'a str, Call<'a>>, BTreeMap<&'a str, Vec<Seat<'a>>>);
 
 #[derive(Debug, Clone, Copy, Default)]
-struct Call {
-    asks: Option<u64>,
-    failed: Option<u64>,
+struct Call<'a> {
+    own: Option<Need<'a>>,
+    asks: Option<Need<'a>>,
+    failed: Option<Need<'a>>,
+}
+
+/// How many threads need the person, and what the row of the control thread says of it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NeedYou {
+    pub count: u32,
+    pub text: String,
+}
+
+impl Store {
+    /// How many threads of the lists need the person, the control thread among them.
+    #[must_use]
+    pub fn need_you(&self) -> NeedYou {
+        let all: Vec<&Thread> = self.snapshot.threads.iter().collect();
+        Raised::new(&all).need_you()
+    }
+}
+
+impl NeedYou {
+    fn of(count: usize) -> Self {
+        Self {
+            count: u32::try_from(count).unwrap_or(u32::MAX),
+            text: match count {
+                0 => "Nothing needs you".to_owned(),
+                1 => "1 needs you".to_owned(),
+                n => format!("{n} need you"),
+            },
+        }
+    }
 }
 
 fn at_work<'a>(threads: &[&'a Thread]) -> BTreeMap<&'a str, Vec<Seat<'a>>> {
@@ -107,15 +139,22 @@ fn at_work<'a>(threads: &[&'a Thread]) -> BTreeMap<&'a str, Vec<Seat<'a>>> {
 impl<'a> Raised<'a> {
     #[must_use]
     pub fn new(threads: &[&'a Thread]) -> Self {
-        let mut all: BTreeMap<&str, Call> = BTreeMap::new();
+        let mut all: BTreeMap<&str, Call<'a>> = BTreeMap::new();
         for need in needs(threads) {
             let call = all.entry(step(&need.at.id)).or_default();
-            let since = match need.stand {
+            if need.far.is_none() && need.of.id == need.at.id {
+                call.own = Some(need);
+                if need.stand != Stand::Failed {
+                    continue;
+                }
+            }
+            let kind = match need.stand {
                 Stand::Failed => &mut call.failed,
-                _ if need.far.is_none() && need.of.id == need.at.id => continue,
                 _ => &mut call.asks,
             };
-            *since = Some(need.since).max(*since);
+            if kind.is_none_or(|known| need.since > known.since) {
+                *kind = Some(need);
+            }
         }
         Self(all, at_work(threads))
     }
@@ -131,12 +170,32 @@ impl<'a> Raised<'a> {
     pub fn over(&self, thread: &Thread) -> Option<(Status, u64)> {
         let call = self.0.get(step(thread.id.as_str()))?;
         if thread.status != Status::Approval
-            && let Some(since) = call.asks
+            && let Some(need) = call.asks
         {
-            return Some((Status::Approval, since));
+            return Some((Status::Approval, need.since));
         }
         let own = matches!(thread.stand().0, Stand::NeedsYou | Stand::Failed);
-        call.failed.filter(|_| !own).map(|since| (Status::Failed, since))
+        call.failed.filter(|_| !own).map(|need| (Status::Failed, need.since))
+    }
+
+    fn why(&self, thread: &Thread) -> Option<Need<'a>> {
+        let call = self.0.get(step(thread.id.as_str()))?;
+        let asks = call.asks.filter(|_| thread.status != Status::Approval);
+        asks.or(call.own).or(call.failed)
+    }
+
+    pub(crate) fn need_you(&self) -> NeedYou {
+        NeedYou::of(self.count())
+    }
+
+    fn count(&self) -> usize {
+        let any = |call: &&Call<'_>| {
+            [call.own, call.asks, call.failed]
+                .iter()
+                .flatten()
+                .any(|n| n.at.parent.is_none())
+        };
+        self.0.values().filter(any).count()
     }
 
     fn seats(&self, thread: &Thread) -> &[Seat<'a>] {
@@ -148,18 +207,25 @@ impl<'a> Raised<'a> {
             thread,
             over: self.over(thread),
             seats: self.seats(thread),
+            why: self.why(thread),
         }
     }
 
     /// The thread as a list shows it.
     #[must_use]
     pub fn raise(&self, thread: &Thread) -> Thread {
-        shown(thread, self.over(thread), self.seats(thread))
+        shown(thread, self.over(thread), self.seats(thread), self.why(thread).as_ref())
     }
 }
 
-pub(crate) fn shown(thread: &Thread, over: Option<(Status, u64)>, seats: &[Seat<'_>]) -> Thread {
+pub(crate) fn shown(
+    thread: &Thread,
+    over: Option<(Status, u64)>,
+    seats: &[Seat<'_>],
+    why: Option<&Need<'_>>,
+) -> Thread {
     let mut out = copy(thread).clone();
+    out.why = why.map(Why::of);
     out.at_work = seats.iter().map(Seat::hand).collect();
     if let Some((status, since)) = over {
         (out.status, out.stood) = (status, Some(since));
@@ -195,7 +261,7 @@ pub(crate) fn sort<T>(it: T) -> T {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{ListOrder, Project, Store};
+    use crate::{ListOrder, Project};
 
     fn store(threads: Vec<Thread>) -> Store {
         let mut store = Store::default();
@@ -282,6 +348,35 @@ mod tests {
         let names: Vec<&str> = row.at_work.iter().map(|h| h.agent.as_str()).collect();
         assert_eq!(names, ["claude-acp", "codex-acp"]);
         assert_eq!(store.thread("t").unwrap().at_work, []);
+    }
+
+    #[test]
+    fn threads_that_need_the_person_are_counted_once_and_only_where_a_list_shows_them() {
+        let of = |id: &str, parent: Option<&str>, status| Thread {
+            id: id.into(),
+            parent: parent.map(str::to_owned),
+            status,
+            ..Thread::default()
+        };
+        let control = Thread {
+            control: true,
+            ..of("c", None, Status::Approval)
+        };
+        let mut all = vec![of("w", None, Status::Working)];
+        let told = |all: &[Thread]| {
+            let need = store(all.to_vec()).need_you();
+            (need.count, need.text)
+        };
+        assert_eq!(told(&all), (0, "Nothing needs you".into()));
+        all.push(of("lost", Some("gone"), Status::Failed));
+        assert_eq!(told(&all).0, 0, "no list shows it");
+        all.extend([
+            of("w1", Some("w"), Status::Approval),
+            of("w2", Some("w"), Status::Failed),
+        ]);
+        assert_eq!(told(&all), (1, "1 needs you".into()));
+        all.push(control);
+        assert_eq!(told(&all), (2, "2 need you".into()));
     }
 
     fn thousand() -> Store {

@@ -192,9 +192,31 @@ pub fn quoted(text: &str) -> String {
     format!("{}\n\n", lines.join("\n"))
 }
 
+/// A text as one line of plain words, at most `most` characters long.
+#[must_use]
+pub fn plain(text: &str, most: usize) -> String {
+    let turns = |c: char| matches!(c, '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
+    let kept: String = text
+        .chars()
+        .filter(|c| c.is_whitespace() || !(c.is_control() || turns(*c)))
+        .collect();
+    let line = kept.split_whitespace().collect::<Vec<_>>().join(" ");
+    if line.chars().count() <= most {
+        return line;
+    }
+    let cut: String = line.chars().take(most.saturating_sub(1)).collect();
+    format!("{}…", cut.trim_end())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn text_of_an_agent_becomes_one_plain_line() {
+        assert_eq!(plain(" All\n\t**fine** \u{202e}now\u{0} ", 40), "All **fine** now");
+        assert_eq!(plain("abcdef ghi", 8), "abcdef…");
+    }
 
     #[test]
     fn a_file_is_known_by_its_ending() {

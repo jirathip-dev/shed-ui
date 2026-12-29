@@ -209,7 +209,7 @@ impl Kept {
 #[cfg(test)]
 mod tests {
     use shed_ui_core::call::StartThread;
-    use shed_ui_core::{BoardCall, ThreadCall};
+    use shed_ui_core::{DeviceCall, ThreadCall};
 
     use super::*;
 
@@ -326,7 +326,7 @@ mod tests {
                 letter("2", settle.into()),
                 letter("3", to("b")),
                 letter("4", ThreadCall::Start(StartThread::default()).into()),
-                letter("5", BoardCall::List.into()),
+                letter("5", DeviceCall::List.into()),
                 letter("6", to("c")),
             ],
             ..Kept::default()

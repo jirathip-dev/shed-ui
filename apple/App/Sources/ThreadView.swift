@@ -143,15 +143,7 @@ struct ThreadView: View {
                     .frame(maxWidth: .infinity)
                 }
                 .modifier(GoAlong(reader: reader, place: place))
-                .onChange(of: model.goal, initial: true) { _, goal in
-                    guard let goal else { return }
-                    model.goal = nil
-                    Task {
-                        guard let key = model.find(goal) else { return }
-                        try? await Task.sleep(for: .milliseconds(200))
-                        withAnimation { place.scrollTo(key, anchor: .top) }
-                    }
-                }
+                .task(id: Search(goal: model.goal, all: conversation.live)) { await go(to: model.goal, in: place) }
             }
             .defaultScrollAnchor(.bottom)
             .defaultScrollAnchor(.bottom, for: .sizeChanges)
@@ -188,6 +180,23 @@ struct ThreadView: View {
         } else {
             ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
         }
+    }
+
+    private struct Search: Equatable {
+        let goal: Goal?
+        let all: Bool
+    }
+
+    private func go(to goal: Goal?, in place: ScrollViewProxy) async {
+        guard let goal, goal.thread == id else { return }
+        let all = conversation?.live == true
+        let key = await model.find(goal)
+        guard !Task.isCancelled else { return }
+        if let key {
+            guard (try? await Task.sleep(for: .milliseconds(200))) != nil else { return }
+            withAnimation { place.scrollTo(key, anchor: .top) }
+        }
+        if key != nil || all, model.goal == goal { model.goal = nil }
     }
 
     @ViewBuilder private func working(_ thread: Thread) -> some View {

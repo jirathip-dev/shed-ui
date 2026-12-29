@@ -3,7 +3,7 @@ use shed_ui_core::highlight::Token;
 use shed_ui_core::markdown::{Block, Span};
 use shed_ui_core::tex::{Math, Sign};
 use shed_ui_core::timeline::{Noise, Row};
-use shed_ui_core::{Applet, Board, Edit, Sketch, Step, Tool};
+use shed_ui_core::{Applet, Edit, Sketch, Step, Tool};
 
 #[uniffi::remote(Enum)]
 pub enum Noise {
@@ -56,10 +56,6 @@ pub enum Row {
     Chart {
         id: u64,
         chart: Graph,
-    },
-    Board {
-        id: u64,
-        board: Board,
     },
 }
 

@@ -14,6 +14,7 @@ pub const LETTERS: &str = "letters.json";
 const HALF: &str = ".half";
 const NEXT: &str = "letters.json.next";
 const ASIDE: &str = "letters-";
+const REMOVED: &str = "board";
 const BEGINS: &[u8] = b"{\"id\":";
 const UNFINISHED: &str =
     "The list of messages that waited on this device was not finished. What could be read of it is back";
@@ -33,6 +34,9 @@ fn entries(bytes: &[u8]) -> (Vec<Letter>, bool) {
         if let Some(Ok(value)) = all.next() {
             let left = rest.get(all.byte_offset()..).unwrap_or_default().trim_ascii_start();
             rest = left.strip_prefix(b",").unwrap_or(left);
+            if value.pointer("/command/area").is_some_and(|area| area == REMOVED) {
+                continue;
+            }
             let letter = serde_json::from_value(value);
             whole &= letter.is_ok();
             found.extend(letter.ok());
@@ -191,6 +195,28 @@ mod tests {
         std::fs::create_dir(dir.join(LETTERS)).unwrap();
         assert!(look(&dir).lost.unwrap().contains("They are kept in"));
         assert!(look(&dir).lost.is_none());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_tap_on_a_card_that_an_older_app_kept_is_dropped_without_a_word() {
+        let dir = std::env::temp_dir().join(format!("shed-ui-cards-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let letter = |id: &str| Letter {
+            id: id.into(),
+            command: send(id),
+            files: Vec::new(),
+            refused: None,
+            begun: false,
+        };
+        let both = serde_json::to_string(&[letter("1"), letter("2")]).unwrap();
+        let tap = r#"{"id":"3","command":{"area":"board","do":"poke","board":"b","at":0,"name":"Visa","poke":{"tick":true}},
+            "files":[],"refused":null,"begun":false}"#;
+        let list = both.replacen("},{\"id\"", &format!("}},{tap},{{\"id\""), 1);
+        assert!(list.contains("Visa"));
+        std::fs::write(dir.join(LETTERS), list).unwrap();
+        let kept = look(&dir);
+        assert_eq!((kept.letters, kept.lost), (vec![letter("1"), letter("2")], None));
         std::fs::remove_dir_all(dir).unwrap();
     }
 

@@ -8,6 +8,11 @@ typealias Link = ShedFFI.Link
 typealias Entry = ShedFFI.Entry
 typealias Port = ShedFFI.Port
 
+nonisolated struct Goal: Equatable {
+    let thread: String
+    let item: UInt64
+}
+
 nonisolated final class Bell: Listener {
     let rings: AsyncStream<Void>
     private let ring: AsyncStream<Void>.Continuation
@@ -36,6 +41,9 @@ final class Model {
     var project: String? { didSet { sort() } }
     private(set) var parts: [ListPart] = []
     private(set) var raised: [Thread] = []
+    private(set) var need = NeedYou(count: 0, text: "")
+    private(set) var steps: FirstSteps?
+    private(set) var heard = UserDefaults.standard.object(forKey: "heard") as? UInt64
     var order = Model.keptOrder {
         didSet {
             UserDefaults.standard.set("\(order)", forKey: "listOrder")
@@ -47,15 +55,23 @@ final class Model {
     var notice: String?
     var wanted: String?
     var aimed: Aimed?
-    var goal: UInt64?
+    var goal: Goal?
     private(set) var hits: [Hit] = []
     var drafts: [String: String] = [:]
-    @ObservationIgnored private var attached: [String: Attachments] = [:]
+    @ObservationIgnored private var attached: [String: Attachments] = [:] {
+        didSet { for (thread, old) in oldValue where attached[thread] !== old { old.close() } }
+    }
     var sheets = 0
+    var fresh = Fresh() { didSet { if oldValue !== fresh { oldValue.attachments.close() } } }
 
     private(set) var current: String?
+    @ObservationIgnored private var visit = 0
     private var unfolded: Set<UInt64> = []
     private var bare = false
+    @ObservationIgnored private var asked: Asking?
+    @ObservationIgnored private var listed: UInt64?
+    @ObservationIgnored private var stale = false
+    @ObservationIgnored private var reading: Task<Void, Never>?
     private var terminal: String?
     private var away = false
     var viewer: UUID?
@@ -63,8 +79,6 @@ final class Model {
     private var following: Task<Void, Never>?
     private var collecting = false
     private var told = false
-    private var tiling = false
-    private var tiledAgain = false
     private var offered: Set<String> = []
     var edits: [[String]: Edit] = [:]
 
@@ -89,26 +103,22 @@ final class Model {
         following?.cancel()
         (following, connection, service, snapshot, conversation, current) = (nil, nil, nil, nil, nil, nil)
         (link, waiting, drafts, attached) = (.connecting, [], [:], [:])
+        (parts, raised, need, steps, heard) = ([], [], NeedYou(count: 0, text: ""), nil, nil)
+        (project, query, place, hits, wanted, aimed) = (nil, "", nil, [], nil, nil)
+        (fresh, given, goal) = (Fresh(), nil, nil)
+        for key in ["heard", "lastThread", "warnings"] { UserDefaults.standard.removeObject(forKey: key) }
         try? FileManager.default.removeItem(at: Self.folder)
         Glance.show(nil)
         Progressing.shared.follow(nil)
-        Tile.forgetAll()
         Pushes.forget()
         Service.forget()
     }
 
     private static let folder = URL.applicationSupportDirectory.appending(path: "service")
 
-    func keep() { connection?.keep() }
-
-    func alone(_ work: () async -> Void) async {
-        guard !tiling else { return tiledAgain = true }
-        tiling = true
-        repeat {
-            tiledAgain = false
-            await work()
-        } while tiledAgain
-        tiling = false
+    func keep() {
+        hear()
+        connection?.keep()
     }
 
     func post(_ command: Command, files: [Packed] = [], once: String? = nil) async throws -> Answer? {
@@ -127,7 +137,7 @@ final class Model {
     }
 
     func collect() async {
-        guard snapshot != nil, !collecting else { return }
+        guard let connection, snapshot != nil, !collecting else { return }
         collecting = true
         defer { collecting = false }
         for given in Given.all() where !offered.contains(given.id) {
@@ -140,14 +150,16 @@ final class Model {
             }
             let send = Command.thread(.send(thread: thread, text: given.note.text, files: [], now: false))
             do {
-                _ = try await post(send, files: given.files.map { Packed(name: $0.name, bytes: $0.bytes) }, once: given.id)
+                _ = try await connection.post(command: send, files: given.files.map { Packed(name: $0.name, bytes: $0.bytes) }, once: given.id)
                 given.forget()
             } catch Trouble.Refused(let message) {
+                guard self.connection === connection else { return }
                 given.renew()
                 trouble = message
             } catch {
-                trouble = message(error)
+                if self.connection === connection { trouble = message(error) }
             }
+            guard self.connection === connection else { return }
         }
     }
 
@@ -166,11 +178,13 @@ final class Model {
             return
         }
         self.service = service
+        (listed, asked) = (nil, nil)
         if let lost = connection?.lost() { trouble = lost }
         refresh()
         following = Task { [weak self] in
             for await _ in bell.rings {
                 self?.refresh()
+                await self?.read()
                 try? await Task.sleep(for: .milliseconds(50))
             }
         }
@@ -178,37 +192,53 @@ final class Model {
 
     private func refresh() {
         guard let connection else { return }
+        let before = link
         link = connection.link()
-        let latest = connection.snapshot()
+        hear(lost: before == .online && link != .online)
         waiting = connection.waiting()
-        if latest != snapshot, link == .online || !latest.host.isEmpty {
-            let first = snapshot == nil
-            (snapshot, raised) = (latest, connection.raised())
-            if first { Task { await collect(); await tile() } }
-            if link == .online {
-                let there = Set(latest.threads.map(\.id))
-                attached = attached.filter { there.contains($0.key) || $0.key == current }
-            }
-            told = false
-            Glance.show(latest, threads: raised)
-            Progressing.shared.follow(Glance.load())
-            sort()
-        }
-        if link == .online, !told {
+        take(from: connection)
+        if link == .online, !told, let snapshot {
             told = true
-            Alerts.tell(latest.threads, except: UIApplication.shared.applicationState == .active ? current : nil)
+            Alerts.tell(snapshot.threads, except: UIApplication.shared.applicationState == .active ? current : nil)
         }
-        read()
         if let terminal {
             screen = connection.screen(terminal: terminal)
         }
     }
 
+    private func take(from connection: Connection) {
+        guard connection.listTurn() != listed else { return }
+        let board = connection.board(query: query, project: project, order: order)
+        let latest = board.snapshot
+        guard link == .online || !latest.host.isEmpty else { return }
+        listed = board.turn
+        if latest != snapshot {
+            let first = snapshot == nil
+            (snapshot, raised, need, steps) = (latest, board.raised, board.need, board.steps)
+            (sections, parts) = (board.lists.sections, board.lists.parts)
+            if first { Task { await collect() } }
+            if link == .online {
+                let there = Set(latest.threads.map(\.id))
+                attached = attached.filter { there.contains($0.key) || $0.key == current }
+            }
+            if link == .online, let chosen = project, !latest.projects.contains(where: { $0.id == chosen && !$0.archived }) { project = nil }
+            told = false
+            Glance.show(latest, threads: raised)
+            Progressing.shared.follow(Glance.load())
+        }
+    }
+
+    private func hear(lost: Bool = true) {
+        guard let last = connection?.heard(), last != heard, lost || last >= (heard ?? 0) + 30 || last < (heard ?? 0) else { return }
+        heard = last
+        UserDefaults.standard.set(last, forKey: "heard")
+    }
+
     var groups: [String] { connection?.groups() ?? [] }
 
     private func sort() {
-        sections = connection?.sections(query: query, project: query.isEmpty ? project : nil) ?? sections
-        parts = connection?.parts(query: "", project: project, order: order) ?? parts
+        guard let lists = connection?.lists(query: query, project: project, order: order) else { return }
+        (sections, parts) = (lists.sections, lists.parts)
     }
 
     private static var keptOrder: ListOrder {
@@ -216,7 +246,7 @@ final class Model {
         return listOrders().first { "\($0)" == kept } ?? (UserDefaults.standard.bool(forKey: "byProject") ? .project : .state)
     }
 
-    func reread() { read() }
+    func reread() { Task { await read() } }
 
     func attachments(of thread: String) -> Attachments {
         if let kept = attached[thread] { return kept }
@@ -225,12 +255,45 @@ final class Model {
         return new
     }
 
-    private func read() {
-        guard let connection, let current else { return }
-        let latest = connection.thread(id: current, unfolded: Array(unfolded), noise: bare ? .all : Calls.now)
-        if latest != conversation {
-            conversation = latest
+    private nonisolated struct Asking: Equatable {
+        let thread: String
+        let visit: Int
+        let unfolded: Set<UInt64>
+        let noise: Noise
+    }
+
+    private func read() async {
+        stale = true
+        if let reading { return await reading.value }
+        let work = Task {
+            while stale {
+                stale = false
+                await build()
+            }
+            reading = nil
         }
+        reading = work
+        await work.value
+    }
+
+    private var wish: Asking? {
+        current.map { Asking(thread: $0, visit: visit, unfolded: unfolded, noise: bare ? .all : Calls.now) }
+    }
+
+    private func build() async {
+        guard let connection, let wish else { return }
+        let turn = connection.threadTurn(id: wish.thread)
+        if turn != nil, turn == conversation?.turn, wish == asked { return }
+        let latest = turn == nil ? nil : await Self.conversation(wish, from: connection)
+        guard wish == self.wish, self.connection === connection else {
+            stale = true
+            return
+        }
+        (conversation, asked) = (latest, wish)
+    }
+
+    @concurrent private nonisolated static func conversation(_ asking: Asking, from connection: Connection) async -> Conversation? {
+        connection.thread(id: asking.thread, unfolded: Array(asking.unfolded), noise: asking.noise)
     }
 
     func glass(_ id: String, after mark: String) async throws -> Seen? {
@@ -289,13 +352,23 @@ final class Model {
         if case let .hits(found)? = try? await attempt(.shelf(.seek(query: asked))), asked == query { hits = found }
     }
 
-    func find(_ item: UInt64) -> String? {
-        let found = conversation?.rows.first { $0.key == "a\(item)" || $0.key == "u\(item)" }
-        if let found { return found.key }
+    func find(_ goal: Goal) async -> String? {
+        let (connection, visit) = (connection, visit)
+        let here = { [self] in
+            !Task.isCancelled && current == goal.thread && self.visit == visit && self.connection === connection
+        }
+        guard here() else { return nil }
+        if let found = key(of: goal.item) { return found }
         bare = true
-        read()
-        for case let .worked(id, _, false) in conversation?.rows ?? [] { toggle(id) }
-        return conversation?.rows.first { $0.key == "a\(item)" || $0.key == "u\(item)" }?.key
+        await read()
+        guard here() else { return nil }
+        for case let .worked(id, _, false) in conversation?.rows ?? [] { unfolded.insert(id) }
+        await read()
+        return here() ? key(of: goal.item) : nil
+    }
+
+    private func key(of item: UInt64) -> String? {
+        conversation?.rows.first { $0.key == "a\(item)" || $0.key == "u\(item)" }?.key
     }
 
     private func reach<T: Sendable>(_ work: (Connection) async throws -> T) async -> T? {
@@ -321,7 +394,6 @@ final class Model {
         }
         refresh()
         await collect()
-        await tile()
         await measure()
         keep()
     }
@@ -335,10 +407,11 @@ final class Model {
         if current != id {
             leave()
             (current, unfolded, git, bare) = (id, [], nil, false)
+            visit += 1
         }
         let command = Command.thread(.open(thread: id))
         let answer = link == .online ? await ask(command) : try? await attempt(command)
-        read()
+        await read()
         await refreshGit()
         return answer != nil
     }
@@ -346,6 +419,7 @@ final class Model {
     func leave() {
         if let current {
             connection?.close(thread: current)
+            if goal?.thread == current { goal = nil }
         }
         (current, conversation, git) = (nil, nil, nil)
     }
@@ -363,7 +437,7 @@ final class Model {
         if unfolded.remove(row) == nil {
             unfolded.insert(row)
         }
-        read()
+        reread()
     }
 
     func refreshGit(at repo: String? = nil) async {

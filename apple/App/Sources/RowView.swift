@@ -11,7 +11,6 @@ extension Row {
         case let .plan(id, _): "p\(id)"
         case let .note(id, _): "n\(id)"
         case let .chart(id, _): "c\(id)"
-        case let .board(id, _): "b\(id)"
         case let .sketch(id, _): "k\(id)"
         case let .applet(id, _): "v\(id)"
         }
@@ -74,8 +73,6 @@ struct RowView: View, Equatable {
             Text(text).font(.caption).foregroundStyle(Tone.muted)
         case let .chart(_, chart):
             GraphView(graph: chart)
-        case let .board(_, board):
-            TileCard(board: board)
         case let .sketch(_, sketch):
             SketchView(sketch: sketch)
         case let .applet(_, applet):

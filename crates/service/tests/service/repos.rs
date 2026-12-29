@@ -5,7 +5,7 @@ use crate::rig::{Rig, plain, rig, until};
 use shed_ui_core::place::within;
 use shed_ui_core::{Body, Git, GitCall, Project, ProjectCall, Reply, Thread, ThreadCall};
 
-fn repo(at: &Path) {
+pub fn repo(at: &Path) {
     std::fs::create_dir_all(at).unwrap();
     std::fs::write(at.join("a.txt"), "one\n").unwrap();
     let script = "git init -q -b main && git config user.email t@example.com && git config user.name t \

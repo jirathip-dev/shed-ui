@@ -3,6 +3,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use axum::body::Bytes;
+use axum::extract::rejection::JsonRejection;
 use axum::extract::{DefaultBodyLimit, Path, Request, State};
 use axum::http::header::AUTHORIZATION;
 use axum::http::{HeaderMap, StatusCode};
@@ -13,10 +14,11 @@ use axum::routing::{get, post};
 use axum::{Extension, Json, Router};
 use futures_util::{Stream, stream};
 use shed_ui_core::call::{APP, Failure, PairRequest, Paired};
-use shed_ui_core::{Command, Event, Reply, Snapshot};
+use shed_ui_core::{Command, Event, Reply};
 use tokio::sync::broadcast::error::RecvError;
 
 use crate::Error;
+use crate::gone::WithHome;
 use crate::health::Level;
 use crate::hub::Hub;
 use crate::uploads::LIMIT;
@@ -100,20 +102,27 @@ async fn check(State(hub): State<Arc<Hub>>, mut request: Request, next: Next) ->
     next.run(request).await
 }
 
-async fn snapshot(State(hub): State<Arc<Hub>>) -> Json<Snapshot> {
-    Json(
-        tokio::task::spawn_blocking(move || hub.snapshot())
-            .await
-            .unwrap_or_default(),
-    )
+async fn snapshot(State(hub): State<Arc<Hub>>) -> Json<WithHome> {
+    let snapshot = tokio::task::spawn_blocking(move || hub.snapshot()).await;
+    Json(snapshot.unwrap_or_default().into())
 }
 
 async fn call(
     State(hub): State<Arc<Hub>>,
     Extension(Who(device)): Extension<Who>,
     headers: HeaderMap,
-    Json(command): Json<Command>,
+    command: Result<Json<Command>, JsonRejection>,
 ) -> Response {
+    let Json(command) = match command {
+        Ok(command) => command,
+        Err(why) => {
+            let gone = crate::gone::refusal(&why);
+            return gone.map_or_else(
+                || why.into_response(),
+                |gone| refuse(StatusCode::UNPROCESSABLE_ENTITY, gone),
+            );
+        }
+    };
     let area = command.area();
     let own = Arc::clone(&hub);
     let by = app(&device, &headers).filter(|_| matches!(command, Command::Terminal(_)));

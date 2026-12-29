@@ -2,6 +2,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::{Deserialize, Serialize};
 
+use super::Record;
+
 /// What a prompt of the service to the control thread is for.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -78,12 +80,67 @@ impl Default for Held {
     }
 }
 
+const REPORT: &str = "report ";
+
+/// A prompt on its way to the agent, with its entry in the timeline.
+#[expect(clippy::struct_excessive_bools, reason = "each flag is set on its own")]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Out {
+    pub prompt: Held,
+    pub item: u64,
+    /// Its place among those that waited, when it did.
+    #[serde(default)]
+    pub from: Option<usize>,
+    /// The whole text as the agent gets it, once that is known.
+    #[serde(default)]
+    pub text: Option<String>,
+    /// The agent has it, but did not start on it yet.
+    #[serde(default)]
+    pub handed: bool,
+    /// Nobody can know whether the agent has it.
+    #[serde(default)]
+    pub unsure: bool,
+    /// Its text brings what the agent had to hear first.
+    #[serde(default)]
+    pub brings: bool,
+    /// It is in doubt, and a later message went after it.
+    #[serde(default)]
+    pub past: bool,
+}
+
+impl Out {
+    /// Whether it stays in the timeline when nobody can know that the agent has it, since it never waited.
+    pub const fn stays(&self) -> bool {
+        self.unsure && self.from.is_none()
+    }
+}
+
 pub(super) static LAST: AtomicU64 = AtomicU64::new(0);
 
 /// A number higher than every one before, also than those of another run of the service. Never 0.
 pub fn new_key() -> u64 {
     LAST.fetch_max(crate::moment(), Ordering::SeqCst);
     LAST.fetch_add(1, Ordering::SeqCst) + 1
+}
+
+/// Why a report does not go again, once its thread is not the control thread any more.
+pub const fn astray(sent: bool) -> &'static str {
+    if sent {
+        "This thread is not the control thread any more. A report to it may not have arrived, and it does not go again"
+    } else {
+        "This thread is not the control thread any more, so the report did not go to it"
+    }
+}
+
+impl Record {
+    /// Let go of the reports that wait, as if nobody had sent them: they were for the control thread. Returns whether there were any.
+    pub fn drop_reports(&mut self) -> bool {
+        let (gone, held): (Vec<Held>, Vec<Held>) = std::mem::take(&mut self.held).into_iter().partition(Held::reports);
+        self.held = held;
+        self.took
+            .retain(|name| gone.iter().all(|h| h.once.as_ref() != Some(name)));
+        !gone.is_empty()
+    }
 }
 
 impl Held {
@@ -102,6 +159,18 @@ impl Held {
 
     /// Whether it has to wait for the running turn to end.
     pub fn keeps_out(&self) -> bool {
-        self.text.starts_with('/')
+        self.text.starts_with('/') || self.reports()
+    }
+
+    /// A report of a problem. It is for the control thread and nobody else, and nothing is added to it.
+    pub fn report(id: &str, text: String) -> Self {
+        Self {
+            once: Some(format!("{REPORT}{id}")),
+            ..Self::new(text, Vec::new())
+        }
+    }
+
+    pub fn reports(&self) -> bool {
+        self.once.as_ref().is_some_and(|once| once.starts_with(REPORT))
     }
 }

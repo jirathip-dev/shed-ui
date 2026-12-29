@@ -98,7 +98,7 @@ impl Composer {
                 true
             }
             View::Draft(project) => self.start(project, unsent, other, window, cx),
-            View::Home | View::Page(_) => false,
+            View::Page(_) => false,
         };
         if gone {
             self.attached.clear();

@@ -2,11 +2,14 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use crate::job::Job;
 use crate::model::{Body, Detail, Event, Item, Project, Snapshot, Thread};
-use crate::needs::{Raised, standing};
-use crate::parts::{ListOrder, ListPart, parts};
-use crate::row::{Row, Section};
+use crate::needs::standing;
 use crate::screen::Screen;
-use crate::shelf::Heights;
+
+mod board;
+mod turns;
+
+pub use board::{Board, Lists};
+use turns::Turns;
 
 /// What a client knows, kept current by [`Store::apply`].
 #[derive(Debug, Clone, Default)]
@@ -23,6 +26,7 @@ pub struct Store {
     told: BTreeMap<String, u64>,
     lost: BTreeMap<String, u64>,
     charges: u64,
+    turns: Turns,
 }
 
 /// What a client had heard when it asked the service for something, from [`Store::asks`].
@@ -137,6 +141,7 @@ impl Store {
         }
         detail.terminals.retain(|t| !self.closed.contains(t));
         self.details.insert(id.clone(), detail);
+        self.turns.given(&id);
         self.tell(&id);
         let missed = |(n, event): &&(u64, Event)| *n > at && inside(event) == Some(&id);
         let missed: Vec<Event> = self.heard.iter().filter(missed).map(|(_, e)| e.clone()).collect();
@@ -160,6 +165,7 @@ impl Store {
     pub fn hear(&mut self, n: u64, event: Event) -> bool {
         if matches!(event, Event::Resync) {
             self.now.stream += 1;
+            self.turns.gap();
             self.heard.clear();
             self.removed.clear();
             self.told.clear();
@@ -214,25 +220,25 @@ impl Store {
 
     /// List a new terminal of a thread, unless it is listed or was closed.
     pub fn opened(&mut self, thread: &str, terminal: &str) {
-        if self.ended(terminal) {
+        let known = |detail: &Detail| detail.terminals.iter().any(|t| t == terminal);
+        if self.ended(terminal) || self.details.get(thread).is_none_or(known) {
             return;
         }
-        self.change(thread, |detail| {
-            if !detail.terminals.iter().any(|t| t == terminal) {
-                detail.terminals.push(terminal.to_owned());
-            }
-        });
+        self.turns.thread(thread);
+        self.change(thread, |detail| detail.terminals.push(terminal.to_owned()));
     }
 
     fn list(&mut self, thread: Thread) {
         let was = self.thread(&thread.id).is_some_and(|t| t.control);
         self.charges += u64::from(was != thread.control);
+        self.turns.list();
         upsert(&mut self.snapshot.threads, thread, |a, b| a.id == b.id);
     }
 
     /// Take everything as the service has it now.
     pub fn load(&mut self, snapshot: Snapshot) {
         self.charges += 1;
+        self.turns.list();
         self.snapshot = snapshot;
     }
 
@@ -244,6 +250,7 @@ impl Store {
 
     /// Take one streamed event; true when the client must load everything again.
     pub fn apply(&mut self, event: Event) -> bool {
+        self.turn(&event);
         match event {
             Event::Resync => return true,
             Event::Agents { agents } => self.snapshot.agents = agents,
@@ -296,7 +303,7 @@ impl Store {
             Event::Defaults { defaults } => self.snapshot.defaults = defaults,
             Event::Job { job } => self.queue(job),
             Event::Strains { strains } => self.snapshot.strains = strains,
-            Event::Home { home } => self.snapshot.home = Some(*home),
+            Event::Warnings { warnings } => self.snapshot.warnings = warnings,
         }
         false
     }
@@ -346,62 +353,6 @@ impl Store {
         own.retain(|t| t.group.as_deref() == Some(group) && !t.control);
         crate::shelf::arrange(&mut own);
         own.into_iter().cloned().collect()
-    }
-
-    /// The parts of the list in this order. Every thread of [`Self::sections`] is in one of them.
-    #[must_use]
-    pub fn parts(&self, query: &str, project: Option<&str>, order: ListOrder) -> Vec<ListPart> {
-        let calls = self.calls();
-        let rows = self.rows(&calls, query, project);
-        parts(&rows, &calls, &self.snapshot.projects, order)
-    }
-
-    /// Every thread as the lists show it. What shows how a thread stands outside of a list, such as a widget, takes it from here.
-    #[must_use]
-    pub fn raised(&self) -> Vec<Thread> {
-        let calls = self.calls();
-        self.snapshot.threads.iter().map(|t| calls.raise(t)).collect()
-    }
-
-    fn calls(&self) -> Raised<'_> {
-        Raised::new(&self.snapshot.threads.iter().collect::<Vec<_>>())
-    }
-
-    fn rows<'a>(&'a self, calls: &'a Raised<'_>, query: &str, project: Option<&str>) -> Vec<Row<'a>> {
-        let query = query.trim().to_lowercase();
-        let has = |text: &str| text.to_lowercase().contains(&query);
-        let named = self.snapshot.projects.iter().filter(|p| has(&p.name));
-        let named: BTreeSet<&str> = named.map(|p| p.id.as_str()).collect();
-        let found = |t: &Thread| {
-            has(&t.title)
-                || t.project.as_deref().is_some_and(|p| named.contains(p))
-                || t.branch.as_deref().is_some_and(has)
-        };
-        let hit = |t: &&Thread| {
-            let own = project.is_none() || t.project.as_deref() == project;
-            !t.archived && t.parent.is_none() && own && (query.is_empty() || found(t))
-        };
-        self.snapshot.threads.iter().filter(hit).map(|t| calls.row(t)).collect()
-    }
-
-    /// The threads that match `query`, in `project` when one is given, sorted into the sidebar's sections.
-    #[must_use]
-    pub fn sections(&self, query: &str, project: Option<&str>) -> Sections {
-        let calls = self.calls();
-        let mut rows = self.rows(&calls, query, project);
-        let heights = Heights::new(rows.iter().map(|r| r.thread));
-        rows.sort_by_cached_key(|r| heights.key(r.thread));
-        let mut out = Sections::default();
-        for row in rows {
-            let list = match row.section() {
-                Section::Open => &mut out.open,
-                Section::Working => &mut out.working,
-                Section::Settled => &mut out.settled,
-                Section::Snoozed => &mut out.snoozed,
-            };
-            list.push(row.shown());
-        }
-        out
     }
 }
 

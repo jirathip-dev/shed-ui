@@ -6,7 +6,7 @@ use shed_client::proto::{EventKind, Phase, SteerOutcome};
 use shed_ui_core::{Body, Detail, Event, Item, Named, Project, Status, Thread};
 
 use crate::control::{KEY, Ledger};
-use crate::db::{Change, Db, Record};
+use crate::db::{Change, Db, Record, astray};
 use crate::fold::{self, Fold};
 use crate::hub::{Live, World};
 use crate::{Error, fail, now};
@@ -31,21 +31,32 @@ impl World {
     /// Put right where the service stopped in the middle of something. Each thread is saved with the news in that.
     pub fn recover(&mut self) -> Result<(), Error> {
         let ids: Vec<String> = self.threads.keys().cloned().collect();
+        let late = crate::gone::Late::read(&self.db)?;
         for id in ids {
+            let cards = late.of(&self.db, &id)?;
             let mut record = self.live(&id)?.record.clone();
             let was = record.thread.clone();
             let unlinked = crate::gone::unlink_trackers(&mut record.thread);
+            let alone = !record.thread.archived && self.is_left(&record.thread);
+            if alone {
+                record.thread.stand_alone();
+            }
             let named = record.name_prompts();
             let out = record.recovered();
+            let lost = !self.ledger.in_charge(&id) && record.drop_reports();
+            if let Some(out) = out.as_ref().filter(|o| lost && o.prompt.reports()) {
+                record.thread.error = Some(astray(out.text.is_some()).into());
+            }
             let gone: Vec<u64> = out.iter().map(|o| o.item).collect();
-            if record.older_holds() | record.cut_short() | record.unanswered() | named | unlinked | out.is_some() {
+            let new = named | unlinked | alone | !cards.is_empty() | out.is_some() | lost;
+            if record.older_holds() | record.cut_short() | record.unanswered() | new {
                 let mut ledger = self.ledger.clone();
                 record.line_up(&was, now());
                 self.notice(&was, &mut record).into_iter().for_each(|l| ledger.add(l));
                 ledger.sees(&was, &mut record.thread);
                 let change = Change {
                     record: &record,
-                    items: &[],
+                    items: &cards,
                     gone: &gone,
                 };
                 self.write(&[change], ledger)?;
@@ -54,6 +65,7 @@ impl World {
             live.record.thread.control = self.ledger.in_charge(&id);
             self.threads.insert(id, live);
         }
+        late.settled(&self.db)?;
         self.follow_links().ok();
         Ok(())
     }
@@ -78,6 +90,12 @@ impl World {
             .get(id)
             .map(|l| &l.record.thread)
             .ok_or_else(|| Error("That thread is gone".into()))
+    }
+
+    /// Whether the thread above it is gone or put away, so that no list shows this one.
+    pub fn is_left(&self, thread: &Thread) -> bool {
+        let above = thread.parent.as_ref().map(|p| self.thread(p));
+        above.is_some_and(|above| above.map_or(true, |t| t.archived))
     }
 
     pub fn project(&self, id: &str) -> Result<&Project, Error> {
@@ -117,11 +135,7 @@ impl World {
     pub fn fold(&mut self, id: &str) -> Result<&mut Fold, Error> {
         if self.threads.get(id).is_some_and(|l| l.fold.is_none()) {
             let mut items = self.db.items(id)?;
-            let anew = self.cards_anew(&mut items);
             let live = self.live(id)?;
-            if !anew.is_empty() {
-                live.owe(anew);
-            }
             if live.record.start.is_some() {
                 live.bring_in(&mut items);
             }
@@ -132,12 +146,18 @@ impl World {
                 fold.in_turns(turns);
             }
             fold.sent = record.joining.iter().find(|j| j.next).map(|j| j.text.clone());
+            let doubt = record
+                .doubt
+                .as_ref()
+                .filter(|o| o.stays() && !o.past && record.out.is_none());
+            if let Some(out) = doubt.filter(|_| fold.sent.is_none()) {
+                fold.awaits(out.text.clone(), out.item);
+            }
             if let Some(out) = live.record.out.as_ref().filter(|o| o.handed) {
                 fold.awaits(out.text.clone(), out.item);
             }
             (live.fold, live.heard) = (Some(fold), live.record.seq);
             self.catch_up().ok();
-            self.show_missed(id).ok();
         }
         self.live(id)?
             .fold
@@ -148,7 +168,13 @@ impl World {
     pub fn detail(&mut self, id: &str) -> Result<Detail, Error> {
         self.catch_up().ok();
         self.live(id)?.look_again();
-        let items = self.fold(id)?.items.clone();
+        let items = self
+            .fold(id)?
+            .items
+            .iter()
+            .cloned()
+            .map(crate::gone::readable)
+            .collect();
         let live = self.live(id)?;
         Ok(Detail {
             thread: live.record.thread.clone(),
@@ -415,7 +441,6 @@ impl World {
         }
         live.signs += u64::from(signs(kind));
         live.record.loading = loads(kind).unwrap_or(live.record.loading);
-        live.moded &= !(over(kind) || loads(kind) == Some(true));
         if matches!(kind, EventKind::Killed) && !live.record.asked.is_empty() {
             live.why = Some(live.why_stopped());
         }
@@ -427,6 +452,7 @@ impl World {
             next |= live.change(id, change, &mut items, emit);
         }
         live.hush(&before);
+        live.record.thread.asks = live.question();
         let turn = matches!(kind, EventKind::Turn { .. });
         self.follow(id, &items, (&before, turn), now(), emit);
         let Some(live) = self.threads.get_mut(id) else {

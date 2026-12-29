@@ -3,7 +3,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::late::{is, kills, steer_id, steers};
 use crate::over::{B, exits, queued, says, tell, waits_for_the_person};
-use crate::rig::{Rig, rig, texts, until};
+use crate::rig::{Rig, kept, rig, serve, texts, until};
 use crate::turns::{idle, sent};
 use serde_json::json;
 use shed_client::proto::{ErrorCode, Method, RpcError};
@@ -417,6 +417,103 @@ fn a_waiting_message_that_the_agent_did_not_get_waits_again() {
     let sent = || rig.prompts().iter().filter(|p| p.contains("second")).count();
     until("the prompt", || (sent() == 2).then_some(()));
     rig.finish(&id, "second", "Done");
+}
+
+#[test]
+fn a_direct_message_that_the_agent_did_not_get_waits_first_with_its_files() {
+    let rig = rig();
+    let id = idle(&rig);
+    let file = rig.hub.keep_upload("notes.txt", b"x").unwrap();
+    rig.shed.answer(Method::Upload, json!({"handle": "h", "size": 1}));
+    rig.shed
+        .fail(Method::Send, RpcError::new(ErrorCode::SpawnFailed, "the agent is gone"));
+    let direct = ThreadCall::Send {
+        thread: id.clone(),
+        text: "Paint it".into(),
+        files: vec![file.clone()],
+        now: false,
+    };
+    rig.call(direct);
+    until("the failure", || {
+        (rig.detail(&id).thread.status == Status::Failed).then_some(())
+    });
+    let said = || texts(&rig.detail(&id)).iter().filter(|t| *t == "Paint it").count();
+    until("the queue", || {
+        (rig.detail(&id).queued == ["Paint it"] && said() == 0).then_some(())
+    });
+    assert!(rig.detail(&id).thread.error.is_some());
+    rig.hub.send_left();
+    assert_eq!(rig.detail(&id).queued, ["Paint it"]);
+    let files = rig.hub.world().live(&id).unwrap().record.held[0].files.clone();
+    assert_eq!(files, [file]);
+    rig.shed.answer(Method::Send, json!({}));
+    let times = || rig.prompts().iter().filter(|p| p.contains("Paint it")).count();
+    let before = times();
+    let key = rig.detail(&id).keys[0];
+    rig.call(ThreadCall::Hurry {
+        thread: id.clone(),
+        index: 0,
+        key: Some(key),
+    });
+    until("the prompt", || (times() == before + 1).then_some(()));
+    assert_eq!((rig.detail(&id).queued.len(), said()), (0, 1));
+}
+
+#[test]
+fn a_direct_message_that_the_agent_may_have_got_stays_in_the_timeline() {
+    let rig = rig();
+    let id = idle(&rig);
+    rig.shed.hang_up(Method::Send);
+    send(&rig, &id, "Paint it", false);
+    until("the failure", || {
+        (rig.detail(&id).thread.status == Status::Failed).then_some(())
+    });
+    let said = || texts(&rig.detail(&id)).iter().filter(|t| *t == "Paint it").count();
+    assert_eq!((rig.detail(&id).queued.len(), said()), (0, 1));
+    rig.shed.answer(Method::Send, json!({}));
+    rig.turn(&id, "Paint it", "Painted");
+    until("the answer", || {
+        texts(&rig.detail(&id)).contains(&"Painted".to_owned()).then_some(())
+    });
+    assert_eq!((rig.detail(&id).queued.len(), said()), (0, 1));
+}
+
+#[test]
+fn a_message_in_doubt_shows_once_also_when_its_turn_begins_after_a_restart() {
+    let rig = rig();
+    let id = idle(&rig);
+    rig.shed.hang_up(Method::Send);
+    send(&rig, &id, "Paint it", false);
+    until("the failure", || {
+        (rig.detail(&id).thread.status == Status::Failed).then_some(())
+    });
+    rig.shed.answer(Method::Send, json!({}));
+    let (hub, _url, session, _runtime) = serve(&rig.shed, &kept(&rig));
+    session.call(ThreadCall::Open { thread: id.clone() }).unwrap();
+    let detail = || session.store().details[&id].clone();
+    rig.turn(&id, "Paint it", "Painted");
+    until("the answer", || (detail().thread.status == Status::Idle).then_some(()));
+    let said = texts(&detail()).iter().filter(|t| *t == "Paint it").count();
+    assert_eq!((said, detail().queued.len()), (1, 0));
+    assert!(hub.world().live(&id).unwrap().record.doubt.is_none());
+}
+
+#[test]
+fn a_waiting_message_that_the_agent_got_after_all_leaves_the_queue() {
+    let rig = rig();
+    let id = working(&rig);
+    send(&rig, &id, "second", false);
+    rig.shed.hang_up(Method::Send);
+    rig.emit(&id, json!({"event": "reply", "text": "", "stop_reason": "end_turn"}));
+    until("the queue", || {
+        let now = rig.detail(&id);
+        (now.thread.status == Status::Failed && now.queued == ["second"]).then_some(())
+    });
+    rig.shed.answer(Method::Send, json!({}));
+    rig.turn(&id, "second", "Done");
+    until("the entry", || rig.detail(&id).queued.is_empty().then_some(()));
+    let said = texts(&rig.detail(&id)).iter().filter(|t| *t == "second").count();
+    assert_eq!(said, 1);
 }
 
 #[test]

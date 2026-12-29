@@ -8,7 +8,7 @@ use super::lines::{Line, What, folds, is_open, key, lines, placeable};
 use crate::base::part::Asks;
 use crate::base::spots::Spots;
 
-const ORDER: &str = "order";
+pub(super) const ORDER: &str = "order";
 
 impl Sidebar {
     pub(super) const fn order(&self) -> ListOrder {
@@ -136,7 +136,8 @@ impl Sidebar {
     }
 
     fn plain_head(part: &ListPart, cx: &Context<Self>) -> Stateful<Div> {
-        let base = Self::title(part.name.clone(), cx).id(SharedString::from(key(part)));
+        let title = Self::title(part.name.clone(), cx).flex().justify_between();
+        let base = title.child(part.count.to_string()).id(SharedString::from(key(part)));
         Self::head_drop(base, part.kind, cx)
     }
 
@@ -161,54 +162,34 @@ impl Sidebar {
             .font_weight(FontWeight::MEDIUM)
             .text_color(t.muted)
             .hover(move |s| s.bg(t.hover))
-            .child(format!("{} {}", part.name, part.count))
             .child(icon(if open { Icon::Down } else { Icon::Right }, 12., t.faint))
+            .child(div().flex_1().min_w_0().child(part.name.clone()))
+            .child(part.count.to_string())
             .on_click(cx.listener(move |this, _, _, cx| this.turn(&key, cx)));
         Self::head_drop(base, part.kind, cx)
     }
 
-    pub(super) fn label(&self, cx: &Context<Self>) -> Div {
-        let t = Theme::of(cx);
+    pub(super) fn only(&self, cx: &Context<Self>) -> Option<Div> {
         let here = self.here.read(cx);
-        let project = here.filter.as_deref().and_then(|id| here.project(id));
-        let project = project.map_or_default(|p| format!(" · {}", p.name));
-        let name = format!("{}{project}", self.order().name());
-        let trigger = div()
-            .id("list-order")
-            .role(gpui::accesskit::Role::Button)
-            .aria_label(format!("Order of the list, {name}"))
-            .tab_index(0)
-            .flex()
-            .items_center()
-            .gap(px(5.))
-            .max_w_full()
-            .min_h(px(24.))
-            .px(px(8.))
-            .rounded(px(7.))
-            .cursor_pointer()
-            .text_size(px(12.))
-            .font_weight(FontWeight::MEDIUM)
-            .text_color(t.muted)
-            .hover(move |s| s.bg(t.hover).text_color(t.fg))
-            .focus_visible(move |s| s.bg(t.active))
-            .child(div().min_w_0().child(name))
-            .child(icon(Icon::Down, 11., t.faint))
-            .on_click(cx.listener(|this, _, _, cx| this.toggle_menu(ORDER, cx)));
-        let body = self.menu(ORDER, cx).then(|| {
-            let body = self.order_menu(cx);
-            popover("order-menu", Side::BelowLeft, body, self.closer(ORDER), cx)
-        });
-        let trigger = div().relative().max_w_full().child(trigger).children(body);
-        div()
+        let project = here.filter.as_deref().and_then(|id| here.project(id))?;
+        let all = icon_button("filter-end", Icon::Close, "Show all projects", cx)
+            .size(px(22.))
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.here.update(cx, |here, _| here.filter = None);
+                this.resection(cx);
+            }));
+        let name = div().flex_1().min_w_0().child(format!("Only {}", project.name));
+        let row = div()
             .flex()
             .flex_none()
-            .mt(px(10.))
-            .mb(px(2.))
-            .px(px(8.))
-            .child(trigger)
+            .items_center()
+            .gap(px(5.))
+            .px(px(16.))
+            .pt(px(6.));
+        Some(row.text_color(Theme::of(cx).muted).child(name).child(all))
     }
 
-    fn order_menu(&self, cx: &Context<Self>) -> Div {
+    pub(super) fn order_menu(&self, cx: &Context<Self>) -> Div {
         let t = Theme::of(cx);
         let mark = |on: bool| on.then(|| icon(Icon::Check, 13., t.muted));
         let orders = ListOrder::ALL.map(|order| {

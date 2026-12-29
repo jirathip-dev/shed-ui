@@ -66,6 +66,8 @@ impl Line {
 
 /// How the failure begins when nothing answers at an address.
 pub const SILENT: &str = "shed-ui is not running at";
+/// What a call says that got something else than an answer of shed-ui.
+pub const UNANSWERED: &str = "The service did not answer. Is it another version?";
 /// How the failure begins when a computer does not let this one in any more.
 pub const ENDED: &str = "It does not know this link any more";
 
@@ -110,7 +112,7 @@ impl Door {
         let lines = told.lines().filter_map(|l| l.strip_prefix("data: "));
         let told: Option<Value> = lines.filter_map(|l| serde_json::from_str(l).ok()).next_back();
         let result = told.and_then(|t| t.get("result").cloned());
-        let result = result.ok_or_else(|| Error("The service did not answer. Is it another version?".into()))?;
+        let result = result.ok_or_else(|| Error(UNANSWERED.into()))?;
         if result.get("isError") == Some(&json!(true)) {
             return Ok(fail(shed_ui_forge::text(&result, "/content/0/text")));
         }

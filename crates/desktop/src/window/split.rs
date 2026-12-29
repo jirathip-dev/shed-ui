@@ -8,6 +8,12 @@ pub struct Split {
     pub covers: bool,
 }
 
+impl Split {
+    pub(crate) const fn hides(self, open: bool) -> bool {
+        open && self.covers
+    }
+}
+
 pub fn split(room: f32, wanted: f32) -> Split {
     let most = room - LEAST;
     let covers = most < NARROW;
@@ -33,6 +39,8 @@ mod tests {
         assert_eq!(of(1_060., 300., 520.), (320., false));
         assert_eq!(of(1_059., 300., 520.), (520., true));
         assert_eq!(of(640., 208., 900.), (432., true));
+        let (narrow, wide) = (split(759., 520.), split(760., 520.));
+        assert!(narrow.hides(true) && !narrow.hides(false) && !wide.hides(true));
         for room in 760..2_000_u16 {
             let split = split(f32::from(room), 1_200.);
             assert!(!split.covers && f32::from(room) - split.panel >= LEAST, "{room}");

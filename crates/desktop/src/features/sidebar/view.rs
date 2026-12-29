@@ -1,12 +1,12 @@
 use gpui::prelude::*;
-use gpui::{AnyElement, Context, FontWeight, MouseButton, div, px};
+use gpui::{Context, FontWeight, MouseButton, div, px};
 use shed_ui_kit::{Icon, Theme, icon_button, logo};
 
 use super::Sidebar;
 use crate::base::part::Asks;
 
 impl Sidebar {
-    pub(super) fn body(&self, above_foot: Vec<AnyElement>, cx: &Context<Self>) -> impl IntoElement + use<> {
+    pub(super) fn body(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
         let t = Theme::of(cx);
         div()
             .flex()
@@ -19,10 +19,9 @@ impl Sidebar {
             .border_color(t.border)
             .child(Self::brand(cx))
             .child(self.top(cx))
-            .child(self.label(cx))
+            .children(self.only(cx))
             .child(self.list(cx))
             .children(self.picked_bar(cx))
-            .children(above_foot)
             .child(self.foot(cx))
     }
 

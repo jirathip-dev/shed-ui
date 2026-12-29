@@ -8,6 +8,7 @@ use shed_ui_core::{Agent, Event, Named, Thread};
 use crate::db::Record;
 use crate::early::Start;
 use crate::hub::{Hub, Live, SOURCE};
+use crate::pages::accounts::signed_out;
 use crate::{Error, fail};
 
 /// The label that ties a shed terminal to its thread.
@@ -32,8 +33,6 @@ impl Hub {
         std::thread::spawn(move || hub.mind_tidings());
         let hub = Arc::clone(&self);
         std::thread::spawn(move || hub.mind_pushes());
-        let hub = Arc::clone(&self);
-        std::thread::spawn(move || hub.mind_home());
         std::thread::spawn(move || {
             self.end_questions().ok();
             self.sweep_guides();
@@ -41,7 +40,7 @@ impl Hub {
             let mut from = None;
             loop {
                 let ended = self.session(&mut from);
-                self.world().lose_touch();
+                self.world().hears = false;
                 if let Err(e) = ended {
                     let was = self.world().shed.take();
                     if was.is_some() {
@@ -191,7 +190,6 @@ impl Hub {
         let mut world = self.world();
         let (mut dead, mut open) = (Vec::new(), Vec::new());
         for (id, live) in &mut world.threads {
-            live.moded = false;
             let same = |t: &&TerminalInfo| t.labels.get(THREAD) == Some(id);
             live.shells = running
                 .iter()
@@ -267,6 +265,7 @@ impl Hub {
     pub fn refresh_agents(&self) -> Result<(), Error> {
         let shed = self.shed();
         let seen = shed.models(&shed_client::proto::ModelsParams::default())?;
+        let accounts = shed.accounts(None).unwrap_or_default();
         let mut agents: Vec<Agent> = shed
             .agents()?
             .into_iter()
@@ -278,6 +277,7 @@ impl Hub {
                     .find(|s| !s.models.is_empty())
                     .map(|s| s.models.clone());
                 let named = |[id, name]: [String; 2]| Named { id, name };
+                let signed_out = signed_out(&a, &accounts);
                 let given = a.provider.as_ref().map_or_default(|p| p.efforts.clone());
                 Agent {
                     name: a.name.unwrap_or_else(|| a.id.clone()),
@@ -285,6 +285,7 @@ impl Hub {
                     models: models.unwrap_or_default().into_iter().map(named).collect(),
                     efforts: given,
                     modes: Vec::new(),
+                    signed_out,
                     id: a.id,
                 }
             })

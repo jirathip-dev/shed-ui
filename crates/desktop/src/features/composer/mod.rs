@@ -264,7 +264,7 @@ impl Composer {
         match self.here.read(cx).view() {
             View::Thread(id) => Some(id.clone()),
             View::Draft(project) => Some(new_in(project.as_deref())),
-            View::Home | View::Page(_) => None,
+            View::Page(_) => None,
         }
     }
 

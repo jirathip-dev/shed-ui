@@ -15,7 +15,7 @@ fn rename(rig: &Rig, id: &str) {
     });
 }
 
-fn status(rig: &Rig, id: &str) -> Status {
+pub fn status(rig: &Rig, id: &str) -> Status {
     rig.hub.world().thread(id).unwrap().status
 }
 
@@ -34,7 +34,7 @@ fn into_turn(id: &str) -> ThreadCall {
     }
 }
 
-fn times(all: &[String], text: &str) -> usize {
+pub fn times(all: &[String], text: &str) -> usize {
     all.iter().filter(|t| *t == text).count()
 }
 
@@ -59,8 +59,7 @@ fn an_agent_that_is_gone_ends_its_own_turn_and_none_that_began_since() {
     });
 }
 
-#[test]
-fn a_message_that_arrived_without_a_receipt_does_not_go_out_again() {
+fn arrives_after_all(unsure: bool) {
     let rig = rig();
     let id = rig.start(&rig.project(false), false).id;
     until("the receipt", || {
@@ -68,7 +67,9 @@ fn a_message_that_arrived_without_a_receipt_does_not_go_out_again() {
         out.filter(|o| o.handed).map(drop)
     });
     rig.hub
-        .edit(&id, |r| r.out.iter_mut().for_each(|o| o.handed = false))
+        .edit(&id, |r| {
+            r.out.iter_mut().for_each(|o| (o.handed, o.unsure) = (false, unsure));
+        })
         .unwrap();
     let (hub, _url, session, _runtime) = serve(&rig.shed, &kept(&rig));
     session.call(ThreadCall::Open { thread: id.clone() }).unwrap();
@@ -81,6 +82,12 @@ fn a_message_that_arrived_without_a_receipt_does_not_go_out_again() {
     hub.send_left();
     let status = hub.world().thread(&id).unwrap().status;
     assert_eq!((status, rig.prompts().len()), (Status::Idle, 1));
+}
+
+#[test]
+fn a_message_that_arrived_without_a_receipt_does_not_go_out_again() {
+    arrives_after_all(false);
+    arrives_after_all(true);
 }
 
 #[test]

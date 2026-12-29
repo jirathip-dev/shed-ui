@@ -1,15 +1,27 @@
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
 use shed_ui_core::{Command, Reply};
 use tokio::task::JoinHandle;
 
 use crate::letter::Packed;
-use crate::outbox::{new_id, passed};
-use crate::{Error, Session, lock};
+use crate::outbox::{clock, new_id, passed};
+use crate::{Error, Session, Shared, lock};
 
 type Answer = Result<Option<Reply>, Error>;
 
+impl Shared {
+    pub(crate) fn hears(&self) {
+        self.heard.store(clock().as_secs(), Ordering::SeqCst);
+    }
+}
+
 impl Session {
+    /// When the service last said anything, also only that it is there. It counts from when everything was loaded.
+    pub fn heard(&self) -> Option<u64> {
+        Some(self.shared.heard.load(Ordering::SeqCst)).filter(|at| *at > 0)
+    }
+
     /// Do it now, or keep it until the service is back. Says what came of it, or none when it waits.
     pub fn post(&self, command: Command, files: Vec<Packed>) -> impl Future<Output = Answer> + Send + use<> {
         self.post_as(new_id(), command, files)
@@ -81,7 +93,7 @@ mod tests {
     use std::sync::mpsc::{Receiver, channel};
     use std::time::Duration;
 
-    use shed_ui_core::ThreadCall;
+    use shed_ui_core::{Event, Snapshot, ThreadCall};
 
     use super::*;
     use crate::Link;
@@ -152,6 +164,30 @@ mod tests {
         let (asked, told) = heard.recv_timeout(LONG).unwrap();
         assert!(asked.contains("x-once: 1"));
         assert_eq!(told, 2, "once that it waits, and once that it goes");
+    }
+
+    #[test]
+    fn the_service_counts_as_heard_once_everything_was_loaded() {
+        let told = Arc::default();
+        let (session, door, mut stream) = service(&told);
+        let mut part = [0; 4096];
+        assert!(stream.read(&mut part).unwrap() > 0);
+        let again = serde_json::to_string(&Event::Resync).unwrap();
+        let head = "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\n\r\n: here\n\n";
+        write!(stream, "{head}data: {again}\n\n").unwrap();
+        let mut asked = door.accept().unwrap().0;
+        assert!(asked.read(&mut part).unwrap() > 0);
+        assert_eq!(session.heard(), None);
+        let all = serde_json::to_string(&Snapshot::default()).unwrap();
+        let long = all.len();
+        write!(asked, "HTTP/1.1 200 OK\r\ncontent-length: {long}\r\n\r\n{all}").unwrap();
+        wait(&session, async {
+            while session.heard().is_none() {
+                tokio::task::yield_now().await;
+            }
+        });
+        let now = crate::outbox::clock().as_secs();
+        assert!(session.heard().is_some_and(|at| at <= now && now < at + 60));
     }
 
     #[test]

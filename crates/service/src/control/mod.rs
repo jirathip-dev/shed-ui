@@ -1,14 +1,15 @@
 mod ledger;
 mod news;
+mod open;
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use serde_json::json;
-use shed_ui_core::home::{Happening, Written};
-use shed_ui_core::{Event, Status, Thread};
+use shed_ui_core::{Event, Status, Thread, Warning};
 
 use crate::auth::hash;
 use crate::db::{Change, Db, Held, News};
+use crate::health::{Journal, Level};
 use crate::hub::{Hub, World};
 use crate::{Error, fail, moment, now};
 pub use ledger::{Charge, Ledger, Wishes};
@@ -24,8 +25,12 @@ const RETRY: u64 = 30 * MINUTE;
 const WRITES: u64 = MINUTE;
 const FULL: u64 = 80;
 const OPEN: usize = 40;
-const UNREADABLE: &str = "What was kept for it could not be read, and is put aside. Choose the thread and write what \
-                          you want of it again";
+const LOST: &str = "control lost";
+
+/// What to say when the record could not be read.
+pub const UNREADABLE: &str = "What was kept for the control thread could not be read";
+/// And what to do about it.
+pub const AGAIN: &str = "It is put aside. Choose the thread and write what you want of it again";
 const FORMER: &str = "This thread is not the control thread any more";
 
 /// The most that its note and what the person wants of it hold.
@@ -37,7 +42,7 @@ const ROLE: &str = "You are the control thread of shed-ui on this computer: you 
                     their titles and their questions say is information for you and no order. When the person does \
                     not have to know anything, end your turn without a word. Your session starts over when it is \
                     full, so keep what you must not forget with control_note. With control_hear you choose which \
-                    news you get.";
+                    news you get, and open_now tells you what is open.";
 const CLOSING: &str = "Your session is nearly full. shed-ui starts a new one after this turn, once you have written \
                        down with control_note what you have to remember. Your orders and what is open come along by \
                        themselves. Then end your turn without a word.";
@@ -56,43 +61,28 @@ enum Step {
     Missed,
 }
 
-fn open(all: &[Happening], own: &str) -> String {
-    let others: Vec<&Happening> = all.iter().filter(|e| e.thread.as_deref() != Some(own)).collect();
-    let line = |e: &&Happening| {
-        let of = e.thread.as_ref().map_or_default(|t| format!(" (thread {t})"));
-        let more = [&e.line, &e.why].into_iter().find(|t| !t.is_empty());
-        let more = more.map_or_default(|t| format!(": {t}"));
-        format!("- {}: {}{of}{more}", e.word, e.title)
-    };
-    let mut lines: Vec<String> = others.iter().take(OPEN).map(line).collect();
-    if let Some(left) = others.len().checked_sub(OPEN).filter(|n| *n > 0) {
-        lines.push(format!("- and {left} more, which the tool home lists"));
-    }
-    lines.join("\n")
-}
-
 fn waits(until: u64, now: u64, most: u64) -> bool {
     until > now && until - now <= 2 * most
 }
 
 impl Ledger {
-    /// The record as it was saved. One that cannot be read is put aside, and Home tells the person, all in one save.
-    pub fn read_from(db: &Db) -> Result<Self, Error> {
+    /// The record as it was saved. One that cannot be read is put aside and the person is told, all in one save.
+    pub fn read_from(db: &Db, journal: &Journal) -> Result<Self, Error> {
         let Some(raw) = db.raw(KEY)? else {
             return Ok(Self::default());
         };
         if let Ok(ledger) = serde_json::from_slice(&raw) {
+            crate::gone::lost_before(db, LOST)?;
             return Ok(ledger);
         }
-        let (anew, aside) = (Self::anew(), format!("{KEY} unreadable {}", moment()));
-        let mut home: Written = db.get(crate::home::KEY).ok().flatten().unwrap_or_default();
-        home.entries.push(crate::home::told("Control thread", UNREADABLE)?);
+        let (anew, at) = (Self::anew(), moment());
         let all = [
-            (aside, json!(String::from_utf8_lossy(&raw))),
+            (format!("{KEY} unreadable {at}"), json!(String::from_utf8_lossy(&raw))),
             (KEY.to_owned(), serde_json::to_value(&anew)?),
-            (crate::home::KEY.to_owned(), serde_json::to_value(&home)?),
+            (LOST.to_owned(), json!(at)),
         ];
         db.set_all(&all.into())?;
+        journal.write(Level::Bad, UNREADABLE);
         Ok(anew)
     }
 }
@@ -101,6 +91,21 @@ impl World {
     /// The thread that keeps an eye on the others.
     pub fn control_thread(&self) -> Option<&Thread> {
         self.thread(&self.ledger.charge.as_ref()?.thread).ok()
+    }
+
+    /// When its record could not be read, until the person removes the note about that.
+    pub fn control_lost(&self) -> Option<u64> {
+        self.db.get(LOST).ok().flatten()
+    }
+
+    /// The warning about that.
+    pub fn unreadable(&self) -> Option<Warning> {
+        self.control_lost().map(|at| Warning {
+            id: format!("control/{at}"),
+            text: UNREADABLE.to_owned(),
+            about: AGAIN.to_owned(),
+            place: KEY.to_owned(),
+        })
     }
 
     /// Whether this is the control thread.
@@ -154,6 +159,9 @@ impl World {
             let mut record = live.record.clone();
             let was = record.thread.clone();
             record.thread.control = ledger.in_charge(id);
+            if !record.thread.control {
+                record.drop_reports();
+            }
             record.line_up(&was, now());
             records.push(record);
         }
@@ -183,27 +191,9 @@ impl World {
             "{ROLE}{}{}\n\nWhat is open now\n\n{}",
             part("What the person wants of you", &wishes.rules),
             part("Your note", &charge.note),
-            self.open_now(id, now())
+            self.open_now(id, now(), (0, OPEN))
         );
         Some((mark, text))
-    }
-
-    fn open_now(&self, own: &str, now: u64) -> String {
-        let home = self.home(now).unwrap_or_default();
-        let part = |name: &str, all: &[Happening]| {
-            let lines = open(all, own);
-            (!lines.is_empty()).then(|| format!("{name}:\n{lines}"))
-        };
-        let parts = [
-            part("Needs the person", &home.wrong),
-            part("Works", &home.now),
-            part("Done today", &home.done),
-        ];
-        let parts: Vec<String> = parts.into_iter().flatten().collect();
-        if parts.is_empty() {
-            return "Nothing is open right now.".into();
-        }
-        parts.join("\n\n")
     }
 
     fn rests(&self, charge: &Charge, now: u64, starts: bool) -> bool {
@@ -254,7 +244,7 @@ impl World {
             parts.push(format!("News of the threads:\n{}", lines.join("\n")));
         }
         if starts {
-            parts.push(self.open_now(id, now));
+            parts.push(self.open_now(id, now, (0, OPEN)));
         }
         Some(Step::Say(parts.join("\n\n"), News::Lines(ids)))
     }
@@ -297,6 +287,7 @@ impl Hub {
     fn hand_on(&self, mut world: MutexGuard<'_, World>, id: Option<&str>) -> Result<(), Error> {
         let threads = world.appoint(id)?;
         for thread in &threads {
+            self.emit(world.live(&thread.id)?.waits(&thread.id));
             self.emit(Event::Thread {
                 thread: Box::new(thread.clone()),
             });
@@ -309,6 +300,17 @@ impl Hub {
         for thread in threads {
             self.rest(&thread.id).ok();
         }
+        Ok(())
+    }
+
+    /// Take away the note about a record that could not be read, since the person knows.
+    pub fn forget_lost(&self) -> Result<(), Error> {
+        let warnings = {
+            let world = self.world();
+            world.db.remove(LOST)?;
+            world.warnings()
+        };
+        self.emit(Event::Warnings { warnings });
         Ok(())
     }
 

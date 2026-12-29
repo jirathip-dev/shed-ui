@@ -35,7 +35,7 @@ pub fn project(rig: &Rig) -> shed_ui_core::Project {
     project
 }
 
-fn begun(rig: &Rig, access: Access) -> String {
+pub fn begun(rig: &Rig, access: Access) -> String {
     let id = rig.start(&project(rig), false).id;
     rig.hub.edit(&id, |r| r.thread.access = access).unwrap();
     rig.emit(

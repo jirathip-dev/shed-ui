@@ -54,6 +54,7 @@ impl World {
             live.record.thread.control = self.ledger.in_charge(&id);
             self.threads.insert(id, live);
         }
+        self.follow_links().ok();
         Ok(())
     }
 

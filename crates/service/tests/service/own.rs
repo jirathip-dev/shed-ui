@@ -239,6 +239,7 @@ fn an_agent_hands_work_over_and_hears_the_answer_while_the_person_can_follow_it(
     assert!(!quick.0, "{}", quick.1);
     let quick = agent.call("delegate", &json!({"prompt": "Look", "wait": false}));
     let task = quick.1.strip_prefix("Started as thread ").unwrap().to_owned();
+    crate::late::handed(&rig, &task, "Look");
     rig.emit(&task, json!({"event": "turn", "prompt": "Look", "agent": []}));
     working(&rig, &task);
     let halted = std::thread::scope(|scope| {

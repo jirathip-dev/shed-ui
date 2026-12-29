@@ -64,6 +64,11 @@ impl Line {
     }
 }
 
+/// How the failure begins when nothing answers at an address.
+pub const SILENT: &str = "shed-ui is not running at";
+/// How the failure begins when a computer does not let this one in any more.
+pub const ENDED: &str = "It does not know this link any more";
+
 /// The way to a running service.
 pub struct Door {
     pub url: String,
@@ -74,31 +79,42 @@ pub struct Door {
 }
 
 impl Door {
-    fn sent(&self, body: &Value) -> Result<Response, Error> {
+    fn sent(&self, body: &Value) -> Result<Result<Response, Error>, Error> {
         let mut asked = self.client.post(&self.url).bearer_auth(&self.token).json(body);
         if let Some(most) = self.most {
             asked = asked.header(MOST, most.id());
         }
-        let answer = asked.send();
-        let answer = answer.map_err(|_| Error(format!("shed-ui is not running at {}", self.url)))?;
+        let silent = || Error(format!("{SILENT} {}", self.url));
+        let answer = match asked.send() {
+            Err(e) if e.is_connect() => return Ok(Err(silent())),
+            answer => answer.map_err(|_| silent())?,
+        };
         if answer.status() == StatusCode::UNAUTHORIZED {
-            return fail("It does not know this link any more. Link that computer again");
+            return Ok(fail(format!("{ENDED}. Link that computer again")));
         }
-        Ok(answer)
+        Ok(Ok(answer))
     }
 
     pub fn call(&self, tool: &str, given: &Value) -> Result<Value, Error> {
+        self.reach(tool, given)?
+    }
+
+    /// The same, but the outer error means that nobody knows whether it was done.
+    pub fn reach(&self, tool: &str, given: &Value) -> Result<Result<Value, Error>, Error> {
         let body = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
             "params": {"name": tool, "arguments": given}});
-        let told = self.sent(&body)?.text().map_err(|e| Error(e.to_string()))?;
+        let told = match self.sent(&body)? {
+            Ok(answer) => answer.text().map_err(|e| Error(e.to_string()))?,
+            Err(no) => return Ok(Err(no)),
+        };
         let lines = told.lines().filter_map(|l| l.strip_prefix("data: "));
         let told: Option<Value> = lines.filter_map(|l| serde_json::from_str(l).ok()).next_back();
         let result = told.and_then(|t| t.get("result").cloned());
         let result = result.ok_or_else(|| Error("The service did not answer. Is it another version?".into()))?;
         if result.get("isError") == Some(&json!(true)) {
-            return fail(shed_ui_forge::text(&result, "/content/0/text"));
+            return Ok(fail(shed_ui_forge::text(&result, "/content/0/text")));
         }
-        Ok(result)
+        Ok(Ok(result))
     }
 
     fn wait(&self, thread: &str) -> Result<Value, Error> {
@@ -133,6 +149,10 @@ fn ended(door: &Door, line: &Line, thread: &str) -> Result<u8, Error> {
     Ok(match status(&told).as_str() {
         "failed" => 1,
         "waits for the person" => 2,
+        "stopped" => {
+            writeln!(std::io::stderr(), "stopped")?;
+            3
+        }
         _ => 0,
     })
 }

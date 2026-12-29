@@ -28,7 +28,7 @@ pub(super) struct Begun {
 
 fn awaken(record: &mut Record, by: By) {
     (record.resumed, record.quiet, record.due) = (0, false, false);
-    (record.end, record.resets) = (None, None);
+    (record.end, record.resets, record.began) = (None, None, new_key());
     if by == By::Person {
         record.go_on();
         record.asked.clear();
@@ -107,7 +107,7 @@ impl World {
         fold.said = Some(item.id);
         (fold.sent, fold.turn_at) = (Some(prompt.text.clone()), Some(now()));
         let live = self.live(id)?;
-        (live.turn, live.began, live.missed) = (live.turn + 1, new_key(), None);
+        (live.turn, live.missed) = (live.turn + 1, None);
         live.flying.clear();
         let begun = Begun {
             turn: live.turn,

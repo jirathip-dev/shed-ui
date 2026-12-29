@@ -9,7 +9,7 @@ use shed_ui_core::{
 use tokio::sync::broadcast;
 
 use crate::auth::{LOCAL, Pairing, hash, local_token};
-use crate::config::{Config, host};
+use crate::config::Config;
 use crate::db::{DATABASE, Db, End, Held, Joining, Record, new_key};
 use crate::fold::{self, Change, Fold};
 use crate::own::{Ask, Asked};
@@ -45,8 +45,6 @@ pub struct Live {
     pub shells: Vec<String>,
     /// Counts its turns and the stops of turns that had not begun, so that work for an earlier one ends itself.
     pub turn: u64,
-    /// Names the turn it is in, or was in last, unlike any other of any run of the service.
-    pub began: u64,
     /// Lets one turn at a time prepare and start the agent.
     pub launching: Arc<Mutex<()>>,
     /// Held while its agent is told to stop, so that no later turn is stopped instead.
@@ -85,6 +83,8 @@ pub struct World {
     pub db: Db,
     pub projects: Vec<Project>,
     pub threads: BTreeMap<String, Live>,
+    /// The computers that do not answer, by their ids, and since when; none: the link may not watch there any more.
+    pub away: BTreeMap<String, Option<u64>>,
     pub agents: Vec<Agent>,
     pub defaults: Defaults,
     pub shed: Option<String>,
@@ -130,6 +130,7 @@ pub struct Hub {
     pub(crate) pushes: crate::push::Desk,
     pub(crate) doing: crate::calls::Doing,
     pub(crate) home: crate::home::Desk,
+    pub(crate) crew: crate::far::Desk,
     pub(crate) moving: crate::repos::Moving,
     pub(crate) control: Mutex<crate::control::Desk>,
 }
@@ -157,6 +158,7 @@ impl Hub {
             hears: false,
             screens: BTreeMap::new(),
             watchers: BTreeMap::new(),
+            away: BTreeMap::new(),
             apps: BTreeMap::new(),
             looks: 0,
             unwritten: false,
@@ -189,6 +191,7 @@ impl Hub {
             pushes: crate::push::Desk::default(),
             doing: crate::calls::Doing::default(),
             home: crate::home::Desk::default(),
+            crew: crate::far::Desk::default(),
             moving: crate::repos::Moving::default(),
             control: Mutex::default(),
         }))
@@ -261,7 +264,7 @@ impl Hub {
     pub fn snapshot(&self) -> Snapshot {
         let world = self.world();
         Snapshot {
-            host: host(),
+            host: self.config.called(),
             version: env!("CARGO_PKG_VERSION").to_owned(),
             shed: world.shed.clone(),
             projects: world.projects.clone(),
@@ -478,7 +481,7 @@ impl Live {
         self.record.begins();
         let thread = &mut self.record.thread;
         if thread.status != Status::Starting {
-            self.began = new_key();
+            self.record.began = new_key();
         }
         (thread.status, thread.working_since) = (Status::Working, Some(now()));
         (thread.updated, thread.settled, thread.error) = (now(), false, None);

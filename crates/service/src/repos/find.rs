@@ -4,6 +4,7 @@ use serde_json::Value;
 use shed_ui_core::Project;
 use shed_ui_forge::git;
 
+use super::disk;
 use crate::{Error, fail};
 
 const LIMIT: usize = 128;
@@ -30,12 +31,12 @@ pub fn holds(dir: &Path) -> bool {
     dir.join(".git").exists() || git::is_repo(dir)
 }
 
-fn kind_of(dir: &Path) -> Option<Kind> {
+pub(super) fn kind_of(dir: &Path) -> Option<Kind> {
     let dot = dir.join(".git");
-    if dot.is_dir() {
+    if disk::is_folder(&dot) {
         return Some(Kind::Inside);
     }
-    let text = std::fs::read_to_string(dot).ok()?;
+    let text = disk::read(&dot).ok()?;
     let within = Path::new(text.trim_end()).parent().and_then(Path::file_name);
     if within.is_some_and(|n| n == "worktrees") {
         return None;

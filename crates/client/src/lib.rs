@@ -1,6 +1,8 @@
 mod disk;
 mod error;
+mod kept;
 mod letter;
+mod line;
 mod notice;
 mod outbox;
 mod tunnel;
@@ -14,15 +16,15 @@ use std::time::Duration;
 use futures_util::StreamExt as _;
 use reqwest::{Client, RequestBuilder, StatusCode, Url};
 use serde::de::DeserializeOwned;
-use shed_ui_core::call::{APP, Failure, PairRequest, Paired};
+use shed_ui_core::call::{APP, PairRequest, Paired};
 use shed_ui_core::store::Asked;
 use shed_ui_core::{Arg, Command, Event, PageCall, Reply, Snapshot, Store, TerminalCall, ThreadCall};
 use tokio::runtime::Runtime;
 use tokio::sync::Notify;
 
 pub use error::Error;
+use kept::Kept;
 pub use letter::{Letter, Packed};
-use outbox::Kept;
 
 const QUIET_LIMIT: Duration = Duration::from_secs(40);
 const RETRY: Duration = Duration::from_secs(2);
@@ -96,10 +98,7 @@ async fn reach(request: RequestBuilder) -> Result<reqwest::Response, Error> {
         return Err(Error::Unpaired);
     }
     if !status.is_success() {
-        let why = response
-            .json::<Failure>()
-            .await
-            .map_or_else(|_| format!("The service answered {status}"), |f| f.error);
+        let why = error::said(status, &response.text().await.unwrap_or_default());
         return Err(if status.is_server_error() {
             Error::Unsure(why)
         } else {
@@ -118,6 +117,16 @@ const fn place(command: &Command) -> Option<&String> {
         Command::Terminal(TerminalCall::Open { thread } | TerminalCall::Run { thread, .. }) => Some(thread),
         _ => None,
     }
+}
+
+fn nothing() -> Command {
+    let nothing = ThreadCall::Send {
+        thread: String::new(),
+        text: String::new(),
+        files: Vec::new(),
+        now: false,
+    };
+    nothing.into()
 }
 
 async fn answer<T: DeserializeOwned>(request: RequestBuilder) -> Result<T, Error> {
@@ -221,16 +230,18 @@ impl Session {
 
     /// Whether the message that was sent under this name arrived. When it did not, it never will.
     pub fn arrived(&self, once: &str) -> Result<bool, Error> {
-        let nothing = ThreadCall::Send {
-            thread: String::new(),
-            text: String::new(),
-            files: Vec::new(),
-            now: false,
+        let Some(runtime) = &self.runtime else {
+            return Err(Error::Offline(String::new()));
         };
-        match self.call_as(once, nothing) {
-            Ok(_) => Ok(true),
-            Err(Error::Refused(_)) => Ok(false),
-            Err(why) => Err(why),
+        let arrived = runtime.block_on(self.shared.arrived(once))?;
+        (self.shared.changed)();
+        Ok(arrived)
+    }
+
+    /// Take in what another session of the same app was answered, asked for at `asked` in this one's store.
+    pub fn learn(&self, reply: &Reply, asked: Asked) {
+        if self.shared.take(&nothing(), reply, asked) {
+            (self.shared.changed)();
         }
     }
 
@@ -411,6 +422,18 @@ impl Shared {
             request = request.header("x-once", once);
         }
         answer(request.timeout(Duration::from_mins(3))).await
+    }
+
+    async fn arrived(&self, once: &str) -> Result<bool, Error> {
+        let (nothing, asked) = (nothing(), lock(&self.store).asks());
+        match self.call_once(&nothing, Some(once)).await {
+            Ok(reply) => {
+                self.take(&nothing, &reply, asked);
+                Ok(true)
+            }
+            Err(Error::Refused(_)) => Ok(false),
+            Err(why) => Err(why),
+        }
     }
 
     async fn upload(&self, name: &str, bytes: Vec<u8>) -> Result<String, Error> {

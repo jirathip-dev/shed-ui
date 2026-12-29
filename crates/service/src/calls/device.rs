@@ -37,6 +37,7 @@ impl Hub {
             DeviceCall::List | DeviceCall::Hear { .. } => {}
             DeviceCall::Revoke { device } => {
                 self.world().db.remove_device(&device)?;
+                self.forget_names(&device)?;
             }
         }
         Ok(Reply::Devices {

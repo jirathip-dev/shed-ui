@@ -31,8 +31,8 @@ use shed_ui_core::store::Sections;
 use shed_ui_core::tex::{self, Math};
 use shed_ui_core::timeline::{self, Noise, Row};
 use shed_ui_core::{
-    Approval, Board, Cell, Choice, Command, Device, Entry, Git, Glass, Hit, Named, Offer, Outcome, Port, Project,
-    Reply, Snapshot, Thread, fmt as text, web,
+    Approval, Board, Cell, Choice, Command, Device, Entry, Found, Git, Glass, Hit, Inside, Named, Offer, Outcome, Port,
+    Project, Reply, Snapshot, Team, Thread, fmt as text, web,
 };
 
 pub use leaf::{FileRuns, LineRun, action_on_file, action_on_line};
@@ -85,9 +85,11 @@ pub enum Answer {
     Devices { devices: Vec<Device> },
     Done,
     Entries { entries: Vec<Entry> },
+    Found { found: Found },
     Git { git: Git },
     Glasses { glasses: Vec<Glass> },
     Hits { hits: Vec<Hit> },
+    Inside { inside: Inside },
     Names { names: Vec<String> },
     Offers { offers: Vec<Offer> },
     Outcome { outcome: Outcome },
@@ -110,9 +112,11 @@ impl From<Reply> for Answer {
             Reply::Devices { devices } => Self::Devices { devices },
             Reply::Done | Reply::Detail { .. } => Self::Done,
             Reply::Entries { entries } => Self::Entries { entries },
+            Reply::Found { found } => Self::Found { found },
             Reply::Git { git } => Self::Git { git },
             Reply::Glasses { glasses } => Self::Glasses { glasses },
             Reply::Hits { hits } => Self::Hits { hits },
+            Reply::Inside { inside } => Self::Inside { inside },
             Reply::Names { names } => Self::Names { names },
             Reply::Offers { offers } => Self::Offers { offers },
             Reply::Outcome { outcome } => Self::Outcome { outcome },
@@ -259,6 +263,11 @@ impl Connection {
     /// The side chats of a thread, the newest first.
     pub fn asides(&self, thread: &str) -> Vec<Thread> {
         self.session.store().asides(thread)
+    }
+
+    /// The agents that work for a thread, on this computer and on others.
+    pub fn team(&self, thread: &str) -> Team {
+        self.session.store().team(thread)
     }
 
     /// The thread, once `OpenThread` has loaded it. `unfolded` holds the ids of the rows the reader opened.

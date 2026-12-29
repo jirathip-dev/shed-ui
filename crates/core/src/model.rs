@@ -4,8 +4,9 @@ use crate::applet::Applet;
 use crate::board::Board;
 use crate::crew::Hand;
 use crate::deed::Doing;
-use crate::fleet::Fleet;
+use crate::fleet::{Fleet, Moved};
 use crate::graph::Graph;
+use crate::helpers::Helper;
 use crate::home::Home;
 use crate::job::Job;
 use crate::linked::Linked;
@@ -190,25 +191,15 @@ pub struct Thread {
     /// The agents it had, in order, the current one last; [`Thread::crew`] reads them.
     #[serde(skip_serializing_if = "unset")]
     pub agents: Vec<Hand>,
+    /// The agents that work for it on other computers, in the order they were started.
+    #[serde(skip_serializing_if = "unset")]
+    pub helpers: Vec<Helper>,
+    /// The agents that work for it now, here and elsewhere. A list of an app fills this in; the service does not send it.
+    #[serde(skip)]
+    pub at_work: Vec<Hand>,
     /// Where it changed files or opened a pull request, the latest first; [`Thread::repositories`] reads them.
     #[serde(skip_serializing_if = "unset")]
     pub repos: Vec<WorkedIn>,
-}
-
-/// The other computer a thread moved to.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Moved {
-    pub name: String,
-    /// The page that shows it there.
-    pub place: String,
-}
-
-impl Moved {
-    /// Whether the other computer did not say yet that the thread arrived.
-    #[must_use]
-    pub fn under_way(&self) -> bool {
-        self.place.starts_with("computer/")
-    }
 }
 
 /// A usage limit a thread ran into.

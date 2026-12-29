@@ -116,7 +116,7 @@ struct ComposerView: View {
                 _ = try await model.post(.thread(call), files: files.compactMap(\.packed))
             } catch {
                 model.trouble = model.message(error)
-                if text.isEmpty { text = prompt }
+                text = [prompt, text].filter { !$0.isEmpty }.joined(separator: "\n\n")
                 attachments.restore(files)
             }
         }

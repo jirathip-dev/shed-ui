@@ -282,12 +282,10 @@ impl Home {
 
     fn entry_menu(&self, entry: &Happening, cx: &Context<Self>) -> Div {
         let place = entry.place.clone().filter(|_| entry.thread.is_some()).map(|place| {
-            item("home-place", Some(Icon::Pull), "Open the pull request", false, cx).on_click(cx.listener(
-                move |this, _, _, cx| {
-                    cx.stop_propagation();
-                    this.go(place.clone(), cx);
-                },
-            ))
+            item("home-place", None, entry.leads_to(), false, cx).on_click(cx.listener(move |this, _, _, cx| {
+                cx.stop_propagation();
+                this.go(place.clone(), cx);
+            }))
         });
         let link = entry.link.clone().filter(|link| safe(link)).map(|link| {
             item("home-link", Some(Icon::Out), "Open in the browser", false, cx).on_click(cx.listener(

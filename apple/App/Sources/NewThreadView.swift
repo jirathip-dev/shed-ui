@@ -68,11 +68,11 @@ struct NewThreadView: View {
         .sheet(isPresented: $placing) {
             PlaceView(places: places, goal: $goal).presentationDetents([.medium, .large])
         }
-        .sheet(isPresented: $adding) { AddProjectView() }
+        .sheet(isPresented: $adding) { AddProjectView { project = $0.id }.modifier(SheetTrouble()) }
         .onAppear(perform: prepare)
         .onChange(of: model.given?.id, initial: true) { unpack() }
         .onDisappear { given.forEach { $0.forget() } }
-        .onChange(of: [model.snapshot == nil, projects.isEmpty]) { old, _ in if old != [false, false] { prepare() } }
+        .onChange(of: model.snapshot == nil) { _, none in if !none { prepare() } }
         .onChange(of: choice.agent) { _, _ in
             mode = nil
             if model.agent(choice.agent)?.models.contains(where: { $0.id == choice.model }) != true { choice.model = nil }
@@ -90,7 +90,7 @@ struct NewThreadView: View {
                     ForEach(projects, id: \.id) { Text($0.name).tag(String?.some($0.id)) }
                     Text("No project").tag(String?.none)
                 }
-                Button("Add project", systemImage: "folder.badge.plus") { adding = true }
+                Button("Add project", systemImage: "folder.badge.plus") { (typing, adding) = (false, true) }
             } label: {
                 Text(projects.first { $0.id == project }?.name ?? "No project")
                     .font(project == nil ? .subheadline : .title2.weight(.semibold))
@@ -372,60 +372,5 @@ struct AlsoView: View {
         .buttonStyle(.plain)
         .disabled(picked == main)
         .accessibilityAddTraits(on ? .isSelected : [])
-    }
-}
-
-struct AddProjectView: View {
-    @Environment(Model.self) private var model
-    @Environment(\.dismiss) private var dismiss
-    enum Way: String, CaseIterable { case folder = "Folder", clone = "Clone", new = "New" }
-
-    @State private var way = Way.folder
-    @State private var publish = false
-    @State private var place = ""
-    @State private var parent = "~/Projects"
-    @State private var busy = false
-
-    var body: some View {
-        NavigationStack {
-            Form {
-                Picker("Source", selection: $way) {
-                    ForEach(Way.allCases, id: \.self) { Text($0.rawValue) }
-                }
-                .pickerStyle(.segmented)
-                .listRowBackground(Color.clear)
-                Section {
-                    TextField(way == .folder ? "~/Projects/app" : way == .clone ? "Repository address" : "Name", text: $place)
-                    if way != .folder { TextField(way == .clone ? "Clone into" : "Create in", text: $parent) }
-                    if way == .new { Toggle("Also as a private repository on GitHub", isOn: $publish).tint(Tone.ok) }
-                } footer: {
-                    Text("Folders are on \(model.snapshot?.host ?? "your computer").")
-                }
-                .autocorrectionDisabled()
-                .textInputAutocapitalization(.never)
-            }
-            .modifier(Graphite())
-            .navigationTitle("Add project")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Cancel", role: .cancel) { dismiss() } }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button(busy ? "Adding…" : "Add", action: add).disabled(busy || place.isEmpty)
-                }
-            }
-        }
-    }
-
-    private func add() {
-        busy = true
-        Task {
-            let call: ProjectCall = switch way {
-            case .folder: .add(path: place)
-            case .clone: .clone(url: place, parent: parent)
-            case .new: .new(name: place, parent: parent, publish: publish)
-            }
-            if await model.ask(.project(call)) != nil { dismiss() }
-            busy = false
-        }
     }
 }

@@ -14,6 +14,13 @@ takes the service off the tailnet. Do not use `tailscale serve reset`, which rem
 Do not use `tailscale funnel`, which would put the service on the public internet. [Web hooks](hooks.md) have a way of
 their own.
 
+## Adding a project
+
+When you add a project, a paired phone sees the names of the Git projects and of the folders in your home folder, when Git was
+last used in each and how many folders it holds: no files, no hidden folders and nothing outside the home folder, also not
+through a link. On a Mac, Documents, Desktop, Downloads and the like are opened only when you tap them; macOS may then ask at the
+Mac.
+
 ## Notifications
 
 Turn them on in the settings of the iOS app. Without more, the app looks for news when iOS lets it, which can be late.

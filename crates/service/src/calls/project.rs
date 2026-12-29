@@ -4,9 +4,19 @@ use shed_ui_core::{Event, Project, ProjectCall, Reply, folders};
 
 use crate::db::Record;
 use crate::hub::{Hub, Live};
+use crate::repos::{Limits, Search};
 use crate::{Error, fail, now};
 use shed_ui_forge::git;
 
+fn exact(path: &str) -> PathBuf {
+    if path.starts_with('/') {
+        PathBuf::from(path)
+    } else {
+        expand(path)
+    }
+}
+
+/// The folder that a person typed.
 pub fn expand(path: &str) -> PathBuf {
     let home = std::env::var("HOME").unwrap_or_default();
     match path.trim().strip_prefix('~') {
@@ -18,8 +28,14 @@ pub fn expand(path: &str) -> PathBuf {
 impl Hub {
     pub(super) fn project_call(&self, call: ProjectCall) -> Result<Reply, Error> {
         match call {
-            ProjectCall::Add { path } => self.add_project(&expand(&path)),
-            ProjectCall::Clone { url, parent } => self.add_project(&git::clone(&url, &expand(&parent))?),
+            ProjectCall::Find => Ok(Reply::Found {
+                found: self.search()?.find(Limits::default()),
+            }),
+            ProjectCall::Look { path } => Ok(Reply::Inside {
+                inside: self.search()?.look(path.as_deref())?,
+            }),
+            ProjectCall::Add { path } => self.take_project(&exact(&path)),
+            ProjectCall::Clone { url, parent } => self.take_project(&git::clone(&url, &expand(&parent))?),
             ProjectCall::New { name, parent, publish } => self.new_project(&name, &expand(&parent), publish),
             ProjectCall::Rename { project, name } => self.rename_project(&project, &name),
             ProjectCall::Remove { project } => self.remove_project(&project),
@@ -27,6 +43,11 @@ impl Hub {
             ProjectCall::Archive { project, archived } => self.change_project(&project, |p| p.archived = archived),
             ProjectCall::Place { project, above } => self.place_project(&project, above.as_deref()),
         }
+    }
+
+    fn search(&self) -> Result<Search, Error> {
+        let projects = self.world().projects.clone();
+        Search::new(&self.config.home, cfg!(target_os = "macos"), &projects)
     }
 
     pub fn change_project(&self, id: &str, change: impl FnOnce(&mut Project)) -> Result<Reply, Error> {
@@ -57,6 +78,14 @@ impl Hub {
             self.emit(Event::Project { project });
         }
         Ok(Reply::Done)
+    }
+
+    /// Add a folder as a project. One that was archived is back in the lists.
+    pub fn take_project(&self, path: &Path) -> Result<Reply, Error> {
+        match self.add_project(path)? {
+            Reply::Project { project } if project.archived => self.change_project(&project.id, |p| p.archived = false),
+            reply => Ok(reply),
+        }
     }
 
     pub fn add_project(&self, path: &Path) -> Result<Reply, Error> {

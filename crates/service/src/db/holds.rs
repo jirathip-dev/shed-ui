@@ -11,6 +11,8 @@ impl Record {
     /// The person goes on, which alone takes away what a stop held.
     pub fn go_on(&mut self) {
         self.held.iter_mut().for_each(|h| h.rests = false);
+        self.thread.helpers.iter_mut().for_each(|h| h.left = false);
+        self.words.iter_mut().for_each(|w| w.rests = false);
         self.parked = false;
     }
 
@@ -29,7 +31,9 @@ impl Record {
         let sent = self.out.iter().chain(&self.doubt).map(|o| &o.prompt);
         let all = sent.chain(self.joining.iter().map(|j| &j.prompt)).chain(&self.held);
         let marks = self.asked.iter().map(|a| a.n);
-        LAST.fetch_max(all.map(|p| p.key).chain(marks).max().unwrap_or(0), Ordering::SeqCst);
+        let told = self.log.last().map(|e| e.n);
+        let own = marks.chain(told).chain([self.began]);
+        LAST.fetch_max(all.map(|p| p.key).chain(own).max().unwrap_or(0), Ordering::SeqCst);
         let held = self.held.iter_mut();
         let new = held.filter(|h| h.key == 0).map(|h| h.key = super::new_key()).count() > 0;
         if let Some(doubt) = self.doubt.as_mut().filter(|o| o.prompt.key == 0) {
@@ -63,6 +67,8 @@ impl Record {
     /// Settle the thread like a stop, since the turn was stopped or nobody knows whether it was.
     pub fn rest(&mut self) {
         self.hold_all();
+        self.thread.helpers.iter_mut().for_each(|h| h.left = true);
+        self.words.iter_mut().for_each(|w| w.rests = true);
         (self.due, self.parked, self.thread.watched) = (false, true, false);
         if let Some(limit) = &mut self.thread.limit {
             limit.resume = None;

@@ -310,10 +310,10 @@ impl Hub {
             _ => unknown(),
         };
         match verb {
-            "add" => return added(self.add_project(&crate::calls::expand(args.need("path")?))?),
+            "add" => return added(self.take_project(&crate::calls::expand(args.need("path")?))?),
             "clone" => {
                 let at = git::clone(args.need("url")?, &crate::calls::expand(args.need("parent")?))?;
-                return added(self.add_project(&at)?);
+                return added(self.take_project(&at)?);
             }
             "new" => {
                 let parent = crate::calls::expand(args.need("parent")?);

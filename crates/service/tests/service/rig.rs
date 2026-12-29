@@ -126,6 +126,7 @@ fn way(shed: &Server, data: &Path) -> std::path::PathBuf {
 
 pub fn opened(shed: &Server, data: &Path, port: u16) -> Result<Arc<Hub>, shed_ui_service::Error> {
     Hub::open(Config {
+        name: None,
         home: data.with_file_name("home"),
         data: data.to_owned(),
         shed: way(shed, data),

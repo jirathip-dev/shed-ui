@@ -15,9 +15,9 @@ struct SideChats: View {
         if let parent = model.snapshot?.threads.first(where: { $0.id == thread.parent }) {
             row(thread.task ? "Works for \(parent.title)" : "Side chat of \(parent.title)", symbol: "chevron.left", state: nil) { model.wanted = parent.id }
         }
-        let all = model.asides(of: thread.id)
+        let all = model.asides(of: thread.id).filter { !$0.task }
         ForEach(all.prefix(3), id: \.id) { side in
-            row(side.title, symbol: side.task ? "person.2" : "bubble.left", state: side) { model.wanted = side.id }
+            row(side.title, symbol: "bubble.left", state: side) { model.wanted = side.id }
         }
         if all.count > 3 {
             Menu("\(all.count - 3) more beside this") {

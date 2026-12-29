@@ -9,6 +9,7 @@ pub mod github;
 pub mod going;
 pub mod guides;
 pub mod health;
+pub mod helpers;
 pub mod home;
 pub mod hooks;
 pub mod issues;
@@ -57,6 +58,7 @@ pub(crate) const ENTRIES: &[Doors] = &[
     going::ENTRY,
     guides::ENTRY,
     health::ENTRY,
+    helpers::ENTRY,
     home::ENTRY,
     hooks::ENTRY,
     issues::ENTRY,

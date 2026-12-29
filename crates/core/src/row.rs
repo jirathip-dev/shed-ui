@@ -1,13 +1,27 @@
 use std::cmp::Reverse;
 
+use crate::crew::Hand;
 use crate::deed::Stand;
-use crate::needs::shown;
+use crate::needs::{copy, shown};
 use crate::{Status, Thread};
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Row<'a> {
     pub thread: &'a Thread,
     pub over: Option<(Status, u64)>,
+    pub seats: &'a [Seat<'a>],
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Seat<'a>(pub &'a str, pub Option<&'a str>);
+
+impl Seat<'_> {
+    pub fn hand(&self) -> Hand {
+        Hand {
+            agent: copy(self.0).to_owned(),
+            model: self.1.map(str::to_owned),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -37,7 +51,7 @@ impl Row<'_> {
     }
 
     pub fn shown(&self) -> Thread {
-        shown(self.thread, self.over)
+        shown(self.thread, self.over, self.seats)
     }
 
     pub fn works(&self) -> bool {

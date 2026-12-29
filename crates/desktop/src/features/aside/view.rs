@@ -1,18 +1,20 @@
 use gpui::prelude::*;
 use gpui::{AnyElement, App, Context, Div, SharedString, Stateful, Window, div, px};
+use shed_ui_client::Letter;
 use shed_ui_core::timeline::Row;
 use shed_ui_core::{Status, Thread, ThreadCall};
 use shed_ui_kit::{Icon, Kind, Passage, Theme, button, icon, icon_button, segment, spinner};
 
-use super::{Aside, ID};
+use super::Aside;
 use crate::base::asks::approval;
 use crate::base::charts::chart_card;
-use crate::base::here::{News, Wish};
-use crate::base::look::boxed;
+use crate::base::here::News;
+use crate::base::look::{boxed, letter_row};
 use crate::base::part::{Asks, Drawn, Slot, fill};
+use crate::base::posts::letters;
 use crate::base::text::{copy_button, message, prompt};
 
-fn mark(thread: &Thread, cx: &App) -> Option<AnyElement> {
+pub(super) fn mark(thread: &Thread, cx: &App) -> Option<AnyElement> {
     let t = Theme::of(cx);
     let dot = |color| {
         div()
@@ -52,48 +54,6 @@ impl Aside {
     fn drawn(&self, id: u64, drawn: Drawn, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let slot = Slot::Drawn(id, drawn, None);
         div().children(fill(&self.here, &slot, window, cx)).into_any_element()
-    }
-
-    pub(super) fn listed(&self, cx: &Context<Self>) -> Option<Div> {
-        let t = Theme::of(cx);
-        let all = self.all(cx);
-        if all.is_empty() {
-            return None;
-        }
-        let tasks = all.iter().any(|t| t.task);
-        let rows = all.into_iter().take(5).map(|thread| {
-            let id = thread.id.clone();
-            div()
-                .id(SharedString::from(format!("listed-{id}")))
-                .flex()
-                .items_center()
-                .gap(px(8.))
-                .min_h(px(28.))
-                .px(px(6.))
-                .mx(px(-6.))
-                .rounded(px(7.))
-                .cursor_pointer()
-                .hover(move |s| s.bg(t.hover))
-                .child(icon(if thread.task { Icon::Person } else { Icon::Chat }, 14., t.faint))
-                .child(div().flex_1().min_w_0().truncate().child(thread.title.clone()))
-                .children(mark(&thread, cx))
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.pick(Some(id.clone()), window, cx);
-                    this.wish(Wish::Panel(ID), cx);
-                }))
-        });
-        Some(
-            div()
-                .flex()
-                .flex_col()
-                .child(div().py(px(4.)).child(shed_ui_kit::rule(cx)))
-                .child(
-                    div()
-                        .text_color(t.faint)
-                        .child(if tasks { "Side chats and agents" } else { "Side chats" }),
-                )
-                .children(rows),
-        )
     }
 
     fn tab(&self, thread: &Thread, cx: &Context<Self>) -> Stateful<Div> {
@@ -234,6 +194,17 @@ impl Aside {
         }
     }
 
+    fn waiting_letters(&self, cx: &Context<Self>) -> Vec<Div> {
+        let row = |letter: Letter| {
+            let click = |edit: bool, button: Stateful<Div>| {
+                let once = letter.id.clone();
+                button.on_click(cx.listener(move |this, _, window, cx| this.take_letter(&once, edit, window, cx)))
+            };
+            letter_row(&letter, click, cx)
+        };
+        letters(cx, self.held.as_deref()).into_iter().map(row).collect()
+    }
+
     fn state(&self, cx: &Context<Self>) -> Option<AnyElement> {
         let t = Theme::of(cx);
         let (status, waiting, error) =
@@ -309,6 +280,7 @@ impl Aside {
                     .gap(px(8.))
                     .p(px(12.))
                     .children(self.state(cx))
+                    .children(self.waiting_letters(cx))
                     .children(asked)
                     .child(boxed(&self.field, cx)),
             )

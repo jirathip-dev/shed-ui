@@ -23,11 +23,12 @@ mod turn;
 mod write;
 
 pub use branch::{BUSY, spoken};
+pub use limit::free;
 pub use once::Reader;
 pub use project::expand;
 pub use queue::Silence;
-pub use repeat::Doing;
-pub use stop::{EARLY, Since};
+pub use repeat::{Doing, owner};
+pub use stop::Since;
 
 use shed_ui_core::place::parted;
 use std::path::PathBuf;

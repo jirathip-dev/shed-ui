@@ -117,7 +117,7 @@ enum Cargo {
     Missing(String),
 }
 
-const LATER: &str = "It is not known yet what becomes of a stop";
+const LATER: &str = "It is not known yet what becomes of a stop, or its agent has news to hear";
 
 fn goes_itself(live: &Live) -> Result<(), Error> {
     if live.held_back() || live.record.goes_on().is_some() {
@@ -125,6 +125,9 @@ fn goes_itself(live: &Live) -> Result<(), Error> {
     }
     if live.record.parked {
         return fail("You stopped its agent. Move it from its menu when you want that");
+    }
+    if !live.record.words.is_empty() {
+        return fail(LATER);
     }
     Ok(())
 }
@@ -144,7 +147,7 @@ impl Hub {
         } else if self.tasks(id).iter().any(|t| t.status.busy()) {
             "Agents still work for this thread. Wait for them, or stop them"
         } else {
-            return Ok(record);
+            return self.world().held_by_helpers(id).map(|()| record);
         };
         fail(why)
     }
@@ -346,6 +349,7 @@ impl Hub {
         if record.thread.status.busy() || !record.held.is_empty() {
             return fail("A message came in meanwhile, so the thread stays here");
         }
+        world.held_by_helpers(&trip.thread)?;
         if waited && record.going.as_ref() != Some(trip) {
             return fail("It was to stay here after all");
         }

@@ -8,7 +8,6 @@ use serde::{Deserialize, Serialize};
 
 use super::Level;
 use crate::auth::hash;
-use crate::config::host;
 use crate::hub::Hub;
 use crate::{Error, fail, now};
 
@@ -65,7 +64,7 @@ impl Hub {
         let trouble = back.and_then(|b| self.link_computer(&b.url, &b.code, ask.level, None).err());
         Ok(Me {
             id: self.own_id(),
-            name: host(),
+            name: self.config.called(),
             token,
             trouble: trouble.map(|e| e.0),
         })

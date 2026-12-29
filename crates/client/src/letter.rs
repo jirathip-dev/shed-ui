@@ -17,9 +17,35 @@ pub struct Letter {
     pub files: Vec<String>,
     /// Why the service refused it.
     pub refused: Option<String>,
+    /// It may have arrived already, since it left at least once and no answer came. One that an older app saved does not say, so it counts as begun.
+    #[serde(default = "unsaid")]
+    pub begun: bool,
+}
+
+const WAITS: &str = "Waiting to send";
+const ASKED: &str = "Checking whether it arrived";
+
+const fn unsaid() -> bool {
+    true
 }
 
 impl Letter {
+    /// What stands beside it: why it was refused, or what it waits for.
+    #[must_use]
+    pub fn says(&self) -> &str {
+        match &self.refused {
+            Some(why) => why,
+            None if self.begun => ASKED,
+            None => WAITS,
+        }
+    }
+
+    /// Whether it can be edited or removed. Not while it may have arrived.
+    #[must_use]
+    pub const fn can_come_back(&self) -> bool {
+        !self.begun || self.refused.is_some()
+    }
+
     /// The thread it is for; none: a new one.
     #[must_use]
     pub fn thread(&self) -> Option<&str> {

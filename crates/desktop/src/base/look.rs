@@ -1,5 +1,6 @@
 use gpui::prelude::*;
 use gpui::{App, ClickEvent, Div, Entity, Focusable as _, FontWeight, Hsla, SharedString, Stateful, Window, div, px};
+use shed_ui_client::Letter;
 use shed_ui_core::control::NAME;
 use shed_ui_core::{Hand, Stand, Tone, fmt};
 use shed_ui_kit::{Field, Hold, Icon, Kind, ROUND, Relief, Theme, badge, button, icon, icon_button, tip};
@@ -176,6 +177,36 @@ pub(crate) fn control_mark(id: &str, size: f32, cx: &App) -> Stateful<Div> {
         .child(icon(Icon::Binoculars, size, Theme::of(cx).info))
 }
 
+pub(crate) fn letter_row(letter: &Letter, click: impl Fn(bool, Stateful<Div>) -> Stateful<Div>, cx: &App) -> Div {
+    let t = Theme::of(cx);
+    let act = |edit: bool, glyph, name: &'static str| {
+        let id = SharedString::from(format!("{name}-{}", letter.id));
+        click(edit, icon_button(id, glyph, name, cx).size(px(22.)))
+    };
+    let acts = || [act(true, Icon::Edit, "Edit"), act(false, Icon::Close, "Remove")];
+    let acts = letter.can_come_back().then(acts).into_iter().flatten();
+    let text = letter.text().unwrap_or_default();
+    let label = if text.trim().is_empty() { "Attachments" } else { text };
+    let words = div()
+        .flex_1()
+        .min_w_0()
+        .child(div().text_color(t.fg).line_clamp(3).child(label.to_owned()))
+        .child(
+            div()
+                .text_size(px(12.))
+                .text_color(t.muted)
+                .child(letter.says().to_owned()),
+        );
+    div()
+        .flex()
+        .items_center()
+        .gap(px(8.))
+        .py(px(4.))
+        .child(icon(Icon::Clock, 14., t.faint))
+        .child(words)
+        .children(acts)
+}
+
 pub(crate) fn pull_color(state: &str, t: &Theme) -> Hsla {
     match state.to_lowercase().as_str() {
         "open" => t.ok,
@@ -196,6 +227,7 @@ pub(crate) const fn stand_look(stand: Stand, t: &Theme) -> (Icon, Hsla) {
         Stand::Testing => (Icon::Tested, t.check),
         Stand::Reviewing => (Icon::Eye, t.review),
         Stand::Done => (Icon::Done, t.ok),
+        Stand::Stopped => (Icon::Stop, t.muted),
     }
 }
 

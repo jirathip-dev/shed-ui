@@ -182,22 +182,24 @@ fn a_file_that_cannot_be_read_stops_its_message_and_an_empty_one_goes() {
 fn a_message_that_went_out_is_not_sent_again_when_the_disk_took_no_note_of_that() {
     let rig = rig();
     let thread = quiet(&rig);
-    let port = free();
-    let phone = away(&rig, port);
+    let (between, phone) = through(&rig);
+    between.hold("And the hall");
     let file = packed("lamp.txt", b"lamp");
     let sent = phone.post(send(&thread, "And the hall").into(), vec![file]);
     rig.runtime.block_on(sent).unwrap();
+    between.wait();
     let own = rig.dir.path().join("phone").join(&phone.letters()[0].id);
     let full = rig.dir.path().join("phone/letters.json.half");
     std::fs::create_dir(&full).unwrap();
-    back(&rig, port);
+    between.release();
     until("it", || (prompted(&rig, "And the hall") == 1).then_some(()));
     until("nothing that waits", || phone.letters().is_empty().then_some(()));
     assert!(own.join("0").exists());
     drop(phone);
     std::fs::remove_dir(&full).unwrap();
-    let phone = away(&rig, port);
-    assert_eq!(phone.letters().len(), 1);
+    let list = std::fs::read_to_string(rig.dir.path().join("phone/letters.json")).unwrap();
+    assert!(list.contains("And the hall"));
+    let phone = away(&rig, between.port);
     until("nothing that waits", || {
         (phone.letters().is_empty() && !own.exists()).then_some(())
     });
@@ -206,10 +208,13 @@ fn a_message_that_went_out_is_not_sent_again_when_the_disk_took_no_note_of_that(
 
 #[derive(Clone)]
 pub struct Between {
-    port: u16,
+    pub port: u16,
     holds: Arc<Mutex<Option<&'static str>>>,
     held: Arc<Mutex<usize>>,
     drops: Arc<AtomicBool>,
+    loses: Arc<Mutex<Option<&'static str>>>,
+    away: Arc<AtomicBool>,
+    clients: Arc<Mutex<Vec<TcpStream>>>,
 }
 
 impl Between {
@@ -220,10 +225,17 @@ impl Between {
             holds: Arc::default(),
             held: Arc::default(),
             drops: Arc::default(),
+            loses: Arc::default(),
+            away: Arc::default(),
+            clients: Arc::default(),
         };
         let own = all.clone();
         std::thread::spawn(move || {
             for client in listener.incoming().map_while(Result::ok) {
+                if own.away.load(Ordering::SeqCst) {
+                    continue;
+                }
+                own.clients.lock().unwrap().push(client.try_clone().unwrap());
                 let (server, own) = (TcpStream::connect(("127.0.0.1", to)).unwrap(), own.clone());
                 std::thread::spawn(move || own.pass(client, server));
             }
@@ -259,9 +271,25 @@ impl Between {
                     return;
                 }
             }
+            let loses = *self.loses.lock().unwrap();
+            if loses.is_some_and(|text| last.lock().unwrap().contains(text)) {
+                client.shutdown(std::net::Shutdown::Both).ok();
+                return;
+            }
             if client.write_all(&part[..count]).is_err() {
                 return;
             }
+        }
+    }
+
+    pub fn lose(&self, text: Option<&'static str>) {
+        *self.loses.lock().unwrap() = text;
+    }
+
+    pub fn go_away(&self, away: bool) {
+        self.away.store(away, Ordering::SeqCst);
+        for client in self.clients.lock().unwrap().drain(..).filter(|_| away) {
+            client.shutdown(std::net::Shutdown::Both).ok();
         }
     }
 
@@ -281,9 +309,12 @@ impl Between {
     }
 }
 
+pub fn between(rig: &Rig) -> Between {
+    Between::at(back(rig, 0))
+}
+
 pub fn through(rig: &Rig) -> (Between, Session) {
-    let port = back(rig, 0);
-    let between = Between::at(port);
+    let between = between(rig);
     let phone = away(rig, between.port);
     until("online", || (phone.link() == Link::Online).then_some(()));
     (between, phone)
@@ -350,7 +381,7 @@ fn a_message_can_be_taken_back_until_it_goes_out() {
     write("Too late");
     between.wait();
     let late = phone.take_back(&phone.letters()[0].id).unwrap_err().to_string();
-    assert!(late.contains("too late"), "{late}");
+    assert!(late.contains("already on its way"), "{late}");
     between.release();
     until("it", || (prompted(&rig, "Too late") == 1).then_some(()));
     until("nothing that waits", || phone.letters().is_empty().then_some(()));

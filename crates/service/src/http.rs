@@ -17,7 +17,6 @@ use shed_ui_core::{Command, Event, Reply, Snapshot};
 use tokio::sync::broadcast::error::RecvError;
 
 use crate::Error;
-use crate::config::host;
 use crate::health::Level;
 use crate::hub::Hub;
 use crate::uploads::LIMIT;
@@ -86,6 +85,7 @@ fn outside() -> Router<Arc<Hub>> {
         .route("/outside/link", post(join).delete(part).layer(near))
         .route("/outside/bring", post(crate::far::bring))
         .route("/outside/brought", post(crate::far::brought).layer(near))
+        .route("/outside/helpers", post(crate::far::helpers))
         .route("/outside/held", post(crate::hooks::fetch).delete(crate::hooks::release))
         .route("/outside/file/{name}", post(crate::far::take_file))
 }
@@ -176,9 +176,10 @@ async fn tunnel(
 }
 
 async fn pair(State(hub): State<Arc<Hub>>, Json(ask): Json<PairRequest>) -> Response {
+    let host = hub.config.called();
     let done = tokio::task::spawn_blocking(move || hub.pair(&ask.code, &ask.name)).await;
     match done.unwrap_or_else(|_| Err(Error("Pairing failed".into()))) {
-        Ok(token) => Json(Paired { token, host: host() }).into_response(),
+        Ok(token) => Json(Paired { token, host }).into_response(),
         Err(e) => refuse(StatusCode::FORBIDDEN, e.0),
     }
 }

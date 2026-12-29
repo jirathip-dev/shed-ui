@@ -154,6 +154,20 @@ pub struct StartThread {
     pub on: Option<String>,
 }
 
+impl StartThread {
+    /// What was chosen for it, to choose the same again.
+    #[must_use]
+    pub fn choices(&self) -> Defaults {
+        Defaults {
+            agent: Some(self.agent.clone()),
+            model: self.model.clone(),
+            effort: self.effort.clone(),
+            access: self.access,
+            worktree: self.worktree,
+        }
+    }
+}
+
 /// An agent and one of its models; no model: the agent's default.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Picked {

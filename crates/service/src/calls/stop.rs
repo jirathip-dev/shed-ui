@@ -3,6 +3,7 @@ use std::time::Instant;
 
 use shed_client::Calls as _;
 use shed_client::proto::{ErrorCode, EventKind};
+use shed_ui_core::deed::EARLY;
 use shed_ui_core::{Event, Status, Thread};
 
 use super::launch::JITTER;
@@ -11,8 +12,6 @@ use crate::db::{Asked, Record, new_key};
 use crate::hub::{Hub, Live, World};
 use crate::{Error, fail, now};
 
-/// Why a thread stands as failed that was stopped before its turn.
-pub const EARLY: &str = "Stopped before the agent started";
 const STOPPED: &str = "The agent was stopped before it said whether it got your message. Work it still had in the \
     background ended with it";
 const SILENT: &str = "The agent did not say for 2 minutes whether it got your message, so it was stopped. Work it \
@@ -121,7 +120,7 @@ impl World {
     /// Whether the turn that was named as it began still runs.
     pub fn runs(&self, id: &str, turn: u64) -> Result<(), Error> {
         let live = self.threads.get(id);
-        if live.is_some_and(|l| l.began == turn && l.record.thread.status.busy()) {
+        if live.is_some_and(|l| l.record.began == turn && l.record.thread.status.busy()) {
             Ok(())
         } else {
             fail("That turn is over")

@@ -4,6 +4,7 @@ use crate::rig::{Rig, kept, rig, rows, serve, until};
 use reqwest::blocking::{Client, Response};
 use reqwest::redirect::Policy;
 use serde_json::{Value, json};
+use shed_client::proto::Method;
 use shed_ui_core::Status;
 use std::process::{Command as Shell, Output};
 
@@ -215,7 +216,7 @@ fn a_stop_that_names_no_real_turn_is_refused() {
     rig.emit(id, json!({"event": "turn", "prompt": "Fix it", "agent": []}));
     is(&rig, id, Status::Working);
     let (again, ..) = serve(&rig.shed, &kept(&rig));
-    assert!(turn > 0 && again.world().live(id).unwrap().began == 0);
+    assert_eq!(again.world().live(id).unwrap().record.began, turn);
 
     let stop = |turn: Value| call(&rig, &full, "thread_stop", &json!({"thread": id, "turn": turn}));
     let odd = [
@@ -267,4 +268,38 @@ fn a_terminal_starts_a_thread_and_waits_for_its_answer() {
     let lost = terminal(&rig, &["thread", "send", "nowhere", "Hello"]);
     assert_eq!(lost.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&lost.stderr).contains("thread"));
+}
+
+#[test]
+fn a_terminal_that_waits_for_a_stopped_thread_does_not_end_as_if_it_had_worked() {
+    let rig = rig();
+    let project = rig.project(false);
+    let ends = |id: &str| {
+        let done = terminal(&rig, &["thread", "wait", id]);
+        let said = String::from_utf8_lossy(&done.stderr).trim().to_owned();
+        (done.status.code(), said)
+    };
+    let id = rig.start(&project, false).id;
+    until("the agent", || (rig.prompts().len() == 1).then_some(()));
+    let turn = json!({"event": "turn", "prompt": "Fix the login page", "agent": []});
+    rig.emit(&id, turn);
+    is(&rig, &id, Status::Working);
+    rig.emit(&id, json!({"event": "text", "text": "I look at the form"}));
+    rig.emit(&id, json!({"event": "reply", "text": "", "stop_reason": "cancelled"}));
+    is(&rig, &id, Status::Idle);
+    assert_eq!(ends(&id), (Some(3), "stopped".into()));
+
+    rig.shed.hold(Method::Run, None);
+    let early = rig.start(&project, false).id;
+    rig.hub.stop(&early).unwrap();
+    rig.shed.release(Method::Run, None);
+    is(&rig, &early, Status::Failed);
+    assert_eq!(ends(&early), (Some(3), "stopped".into()));
+
+    rig.hub
+        .edit(&id, |r| {
+            (r.thread.status, r.thread.error) = (Status::Failed, Some("The disk is full".into()));
+        })
+        .unwrap();
+    assert_eq!(ends(&id), (Some(1), String::new()));
 }

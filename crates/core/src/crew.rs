@@ -38,7 +38,26 @@ impl Thread {
         own.agents
     }
 
-    /// The same in words, such as `Claude, then Codex`. Of many it names the last ones.
+    /// The agents to draw at its row: those it had, those that work for it now, and the current one last.
+    #[must_use]
+    pub fn marks(&self) -> Vec<Hand> {
+        let mut all = self.crew();
+        let last = all.len().saturating_sub(1);
+        all.splice(last..last, self.at_work.iter().cloned());
+        all
+    }
+
+    /// How many agents work for it now, in words.
+    #[must_use]
+    pub fn helped(&self) -> Option<String> {
+        match self.at_work.len() {
+            0 => None,
+            1 => Some("One agent works for it".to_owned()),
+            n => Some(format!("{n} agents work for it")),
+        }
+    }
+
+    /// The agents it had in words, such as `Claude, then Codex`. Of many it names the last ones.
     #[must_use]
     pub fn hands(&self) -> String {
         let crew = self.crew();
@@ -89,6 +108,26 @@ mod tests {
         }
         assert_eq!((thread.agents.len(), thread.agents[49].agent.as_str()), (50, "a199"));
         assert!(thread.hands().starts_with("…, then A194, then") && thread.hands().ends_with("then A199"));
+    }
+
+    #[test]
+    fn a_row_draws_who_works_for_the_thread_right_below_the_current_agent() {
+        let hand = |agent: &str| Hand {
+            agent: agent.into(),
+            model: None,
+        };
+        let mut thread = Thread {
+            agent: "claude-acp".into(),
+            agents: vec![hand("gemini"), hand("claude-acp")],
+            ..Thread::default()
+        };
+        assert_eq!(
+            (names(&thread.marks()).as_str(), thread.helped()),
+            ("Gemini/- Claude/-", None)
+        );
+        thread.at_work = vec![hand("codex-acp"), hand("codex-acp")];
+        assert_eq!(names(&thread.marks()), "Gemini/- Codex/- Codex/- Claude/-");
+        assert_eq!(thread.helped().as_deref(), Some("2 agents work for it"));
     }
 
     #[test]

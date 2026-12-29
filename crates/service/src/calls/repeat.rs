@@ -14,6 +14,8 @@ const REFUSED: &str = "refused once";
 const PLANNED: &str = "planned once";
 const TRIED: &str = "tried once";
 const STARTED: &str = "started once";
+const OPEN: &str = "sent once";
+const UNDER_WAY: &str = "open once";
 const KNOWN: usize = 300;
 
 /// The named commands that are being done now, and those over of which the disk took no note, with why one was refused.
@@ -43,10 +45,55 @@ impl Doing {
     }
 }
 
-fn push<T: Serialize + DeserializeOwned>(world: &World, key: &str, one: T) -> Result<(), Error> {
+/// The device or computer that gave something its name.
+pub fn owner(name: &str) -> &str {
+    let from = name.strip_prefix("start ").map_or(0, |_| "start ".len());
+    let end = name.get(from..).and_then(|rest| rest.find(' '));
+    end.and_then(|end| name.get(..from + end)).unwrap_or(name)
+}
+
+trait Named: Serialize + DeserializeOwned {
+    fn name(&self) -> &str;
+
+    fn owner(&self) -> &str {
+        owner(self.name())
+    }
+}
+
+impl Named for String {
+    fn name(&self) -> &str {
+        self
+    }
+}
+
+impl<T: Serialize + DeserializeOwned> Named for (String, T) {
+    fn name(&self) -> &str {
+        &self.0
+    }
+}
+
+fn push<T: Named>(world: &World, key: &str, one: T) -> Result<(), Error> {
     let mut all: VecDeque<T> = world.db.get(key)?.unwrap_or_default();
+    let open: Vec<String> = world.db.get(UNDER_WAY)?.unwrap_or_default();
+    let owner = one.owner().to_owned();
     all.push_back(one);
-    all.drain(..all.len().saturating_sub(KNOWN));
+    let mut spare = all.iter().filter(|o| o.owner() == owner).count().saturating_sub(KNOWN);
+    all.retain(|one| {
+        let start = one.name().split(" and ").next().unwrap_or_default();
+        let old = spare > 0 && one.owner() == owner && !open.iter().any(|o| o == start);
+        spare -= usize::from(old);
+        !old
+    });
+    world.db.set(key, &all)
+}
+
+fn drop_owner<T: Named>(world: &World, key: &str, owner: &str) -> Result<(), Error> {
+    let mut all: VecDeque<T> = world.db.get(key)?.unwrap_or_default();
+    let before = all.len();
+    all.retain(|one| one.owner() != owner);
+    if all.len() == before {
+        return Ok(());
+    }
     world.db.set(key, &all)
 }
 
@@ -88,8 +135,9 @@ impl Hub {
         };
         if noted.is_err() {
             let mut untold = self.doing.2.lock().unwrap_or_else(PoisonError::into_inner);
-            untold.insert(name, why);
+            untold.insert(name.clone(), why);
         }
+        self.under_way(&name, false).ok();
         done
     }
 
@@ -128,8 +176,21 @@ impl Hub {
             }
             other => return Ok(other),
         };
+        self.under_way(name, true)?;
         push(&self.world(), PLANNED, (name.to_owned(), plan.clone()))?;
         Ok(plan)
+    }
+
+    fn under_way(&self, name: &str, is: bool) -> Result<(), Error> {
+        let world = self.world();
+        let mut open: Vec<String> = world.db.get(UNDER_WAY)?.unwrap_or_default();
+        let known = open.iter().any(|n| n == name);
+        if known == is {
+            return Ok(());
+        }
+        open.retain(|n| n != name);
+        open.extend(is.then(|| name.to_owned()));
+        world.db.set(UNDER_WAY, &open)
     }
 
     /// The thread that took a prompt or a move under this name.
@@ -140,15 +201,41 @@ impl Hub {
         Some(found.thread.clone())
     }
 
-    /// Whether a start was asked of a computer that could not tell a repeated one. One that cannot (`!repeats`) is noted.
+    /// Note that a start is about to be sent to a computer, which can tell a repeated one (`repeats`) or not. Returns whether it was sent before and nobody can tell what became of it.
     pub fn tried(&self, name: &str, repeats: bool) -> Result<bool, Error> {
         let world = self.world();
-        let known: VecDeque<String> = world.db.get(TRIED)?.unwrap_or_default();
-        let tried = known.iter().any(|n| n == name);
-        if tried || repeats {
-            return Ok(tried);
+        let has = |key: &str| -> Result<bool, Error> {
+            let known: VecDeque<String> = world.db.get(key)?.unwrap_or_default();
+            Ok(known.iter().any(|n| n == name))
+        };
+        let sent = has(OPEN)?;
+        if has(TRIED)? || (sent && !repeats) {
+            return Ok(true);
         }
-        push(&world, TRIED, name.to_owned()).map(|()| false)
+        if sent {
+            return Ok(false);
+        }
+        push(&world, if repeats { OPEN } else { TRIED }, name.to_owned()).map(|()| false)
+    }
+
+    /// Whether anything of a start with this name was sent to another computer before.
+    pub fn was_sent(&self, once: &str) -> bool {
+        let world = self.world();
+        let first = format!("{once} and ");
+        [OPEN, TRIED].into_iter().any(|key| {
+            let known: Option<VecDeque<String>> = world.db.get(key).ok().flatten();
+            known.is_some_and(|all| all.iter().any(|n| n.starts_with(&first)))
+        })
+    }
+
+    /// Let go of everything that is known by name of a device that was removed.
+    pub fn forget_names(&self, device: &str) -> Result<(), Error> {
+        let world = self.world();
+        for key in [HEARD, TRIED, OPEN, UNDER_WAY] {
+            drop_owner::<String>(&world, key, device)?;
+        }
+        drop_owner::<(String, String)>(&world, REFUSED, device)?;
+        drop_owner::<(String, Command)>(&world, PLANNED, device)
     }
 
     /// The thread that a start by another computer made, or what is left of it.

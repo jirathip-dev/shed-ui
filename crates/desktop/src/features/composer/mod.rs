@@ -32,6 +32,7 @@ use crate::base::feature::{Feature, Key, Page};
 use crate::base::here::{Here, News, View, Wish};
 use crate::base::paper::Paper;
 use crate::base::part::{Asks, Part, Slot, on, open};
+use crate::base::posts::Posts;
 use crate::base::returned::Returned;
 use crate::base::stash::Stashed;
 use attach::Attached;
@@ -118,7 +119,7 @@ pub struct Composer {
     moded: Option<(String, String)>,
     secret: Secret,
     checked: (String, bool),
-    _held: [Subscription; 4],
+    _held: [Subscription; 5],
 }
 
 impl Asks for Composer {
@@ -150,6 +151,7 @@ impl Part for Composer {
                 cx.observe_global::<Begun>(Self::hear_desk),
                 cx.observe_global::<Returned>(Self::hear_returned),
                 cx.observe_global::<Paper>(Self::hear_paper),
+                cx.observe_global::<Posts>(|_, cx| cx.notify()),
             ],
             field,
             attached: Vec::new(),

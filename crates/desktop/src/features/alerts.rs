@@ -107,10 +107,8 @@ impl Alerts {
             let Some(was) = was.get(thread.id.as_str()) else {
                 continue;
             };
-            let Some(text) = thread.news(was.status) else {
-                continue;
-            };
-            if self.own.tells(thread.status) {
+            let mut all = thread.alerts(was).into_iter();
+            if let Some((_, text)) = all.find(|(now, _)| self.own.tells(*now)) {
                 cx.show_system_notification(SystemNotification {
                     tag: thread.id.clone().into(),
                     title: thread.title.clone().into(),

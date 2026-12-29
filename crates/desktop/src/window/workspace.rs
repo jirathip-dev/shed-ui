@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use gpui::prelude::*;
 use gpui::{App, Context, Entity, FocusHandle, Focusable, Subscription, Window};
-use shed_ui_client::Session;
+use shed_ui_client::{Link, Session};
 use shed_ui_core::{GitCall, Reply, Status, ThreadCall};
 use shed_ui_kit::{Theme, ends_with};
 
@@ -13,6 +13,7 @@ use crate::base::apart::main_window;
 use crate::base::here::{Dialog, Here, News, Open, Synced, View, Wish, fresh};
 use crate::base::paper::Paper;
 use crate::base::part::Asks;
+use crate::base::posts::{Line, has_line, hurry, keep_line};
 use crate::base::prefs::{Edge, Prefs};
 use crate::base::service;
 use crate::base::stops::{inside, up};
@@ -117,17 +118,23 @@ impl Workspace {
         self.trouble = None;
         let notify = Arc::new(tokio::sync::Notify::new());
         let wake = Arc::clone(&notify);
+        let first = !has_line(cx);
         let opening = cx.background_executor().spawn(async move {
-            let token = service::ensure()?;
-            let session = Session::open(&service::url(), &token, move || wake.notify_one());
-            session.map(Arc::new).map_err(|e| e.to_string())
+            let (url, token) = (service::url(), service::ensure()?);
+            let line = first.then(|| Line::open(&url, &token)).transpose();
+            let session = Session::open(&url, &token, move || wake.notify_one());
+            let both = session.and_then(|session| Ok((Arc::new(session), line?)));
+            both.map_err(|e| e.to_string())
         });
         cx.spawn_in(window, async move |this, cx| {
             let opened = opening.await;
             let online = this.update_in(cx, |this, window, cx| {
                 cx.notify();
                 match opened {
-                    Ok(session) => {
+                    Ok((session, line)) => {
+                        if let Some(line) = line {
+                            keep_line(line, cx);
+                        }
                         this.here.update(cx, |here, _| here.session = Some(session));
                         this.fetch(window, cx);
                         true
@@ -158,6 +165,9 @@ impl Workspace {
         let Some(synced) = self.here.update(cx, |here, _| take(here)) else {
             return;
         };
+        if synced.relinked && self.here.read(cx).link == Link::Online {
+            hurry(cx);
+        }
         if let Some(view) = self.here.read(cx).gone() {
             if self.here.read(cx).alone.is_some() {
                 self.close(window, cx);

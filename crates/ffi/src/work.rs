@@ -1,5 +1,5 @@
 use shed_ui_core::control;
-use shed_ui_core::home::{Headline, Tally};
+use shed_ui_core::home::{Happening, Headline, Tally};
 use shed_ui_core::repos::TINTS;
 use shed_ui_core::{
     Action, Agent, Defaults, Git, Hand, Home, Linked, ListKind, ListOrder, ListPart, Project, Pull, Pulls, RepoTag,
@@ -118,6 +118,20 @@ pub fn news(thread: Thread, was: Status) -> Option<String> {
     thread.news(was).map(str::to_owned)
 }
 
+/// What is worth telling when an agent on another computer begins to ask, by how the thread stood before.
+#[uniffi::export]
+#[must_use]
+pub fn far_news(thread: &Thread, was: &Thread) -> Option<String> {
+    thread.far_news(was)
+}
+
+/// What to call the way to the `place` of an entry of Home that has a thread too.
+#[uniffi::export]
+#[must_use]
+pub fn leads_to(entry: &Happening) -> String {
+    entry.leads_to().to_owned()
+}
+
 /// A link to a thread, for a prompt.
 #[uniffi::export]
 #[must_use]
@@ -185,7 +199,21 @@ pub fn thread_crew(thread: &Thread) -> Vec<Hand> {
     thread.crew()
 }
 
-/// The same in words, such as `Claude, then Codex`.
+/// The agents to draw at a row: those the thread had, those that work for it now, and the current one last.
+#[uniffi::export]
+#[must_use]
+pub fn thread_marks(thread: &Thread) -> Vec<Hand> {
+    thread.marks()
+}
+
+/// How many agents work for a thread now, in words.
+#[uniffi::export]
+#[must_use]
+pub fn thread_helped(thread: &Thread) -> Option<String> {
+    thread.helped()
+}
+
+/// The agents a thread had in words, such as `Claude, then Codex`.
 #[uniffi::export]
 #[must_use]
 pub fn thread_hands(thread: &Thread) -> String {

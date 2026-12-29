@@ -1,7 +1,7 @@
 use crate::rig::{Rig, rig, ring, rows, until};
 use axum::http::StatusCode;
 use serde_json::{Value, json};
-use shed_ui_core::{DeviceCall, Reply};
+use shed_ui_core::{DeviceCall, Helper, Reply, Stand, Status};
 use std::process::Command as Shell;
 use std::sync::{Arc, Mutex};
 
@@ -193,4 +193,42 @@ fn a_phone_hears_of_a_failure_with_either_switch() {
         "{page}"
     );
     drop(phones);
+}
+
+#[test]
+fn each_phone_hears_what_it_wants_when_a_thread_ends_as_an_agent_elsewhere_asks() {
+    let rig = rig();
+    let (address, letters) = apple(&rig);
+    assert!(set(&rig, &address, &made()));
+    let (mine, other) = (phone(&rig, "Phone"), phone(&rig, "Tablet"));
+    assert!(hear(&mine, "01", true, false) && hear(&other, "02", false, true));
+    let id = crate::queue::working(&rig);
+    rig.hub
+        .edit(&id, |r| {
+            (r.thread.status, r.thread.unread) = (Status::Idle, true);
+            r.thread.helpers.push(Helper {
+                on: "Studio".into(),
+                stand: Stand::NeedsYou,
+                ..Helper::default()
+            });
+        })
+        .unwrap();
+    until("both", || (letters.lock().unwrap().len() == 2).then_some(()));
+    let mut told: Vec<(String, String)> = letters
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|(path, _, body)| {
+            (
+                path[path.len() - 2..].to_owned(),
+                body["aps"]["alert"]["body"].to_string(),
+            )
+        })
+        .collect();
+    told.sort();
+    let want = [
+        ("01", "\"A thread finished\""),
+        ("02", "\"A thread needs your answer\""),
+    ];
+    assert_eq!(told, want.map(|(a, b)| (a.to_owned(), b.to_owned())));
 }

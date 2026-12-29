@@ -1,5 +1,6 @@
 use super::draw::LISTED;
 use super::*;
+use crate::Helper;
 use crate::linked::{Linked, Tie};
 use crate::model::{Limit, Status, Thread};
 use crate::needs::{COPIES, STEPS};
@@ -310,6 +311,37 @@ fn what_a_helper_or_a_side_chat_needs_shows_at_its_thread_beside_its_own_trouble
         child("h", "f", true, Status::Approval, 60),
     ];
     assert_eq!(ids(&shown(&away, &Written::default()).wrong), "h");
+}
+
+#[test]
+fn a_question_on_another_computer_shows_at_the_thread_it_works_for() {
+    let helper = |id: &str, stand| Helper {
+        id: id.into(),
+        computer: "c1".into(),
+        on: "Server".into(),
+        thread: Some(format!("t-{id}")),
+        title: "Slow tests".into(),
+        stand,
+        since: 60,
+        ..Helper::default()
+    };
+    let works = Thread {
+        helpers: vec![helper("a", Stand::NeedsYou), helper("b", Stand::Failed)],
+        ..thread("w", Status::Working, 10)
+    };
+    let away = Thread {
+        archived: true,
+        ..works.clone()
+    };
+    let home = shown(&[works], &Written::default());
+    let asks = &home.wrong[0];
+    assert_eq!(
+        (home.wrong.len(), home.count.asking, ids(&home.now)),
+        (1, 1, String::new())
+    );
+    assert_eq!((asks.title.as_str(), asks.place.as_deref()), ("Tw", Some("far/c1/t-a")));
+    assert_eq!(asks.line, "Its agent on Server asks. Answer it there: Slow tests");
+    assert_eq!(shown(&[away], &Written::default()).wrong, []);
 }
 
 #[test]

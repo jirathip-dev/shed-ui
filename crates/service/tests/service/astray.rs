@@ -19,7 +19,7 @@ use shed_client::proto::Method;
 use shed_ui_core::{Command, Outcome, Status, ThreadCall};
 
 #[derive(Clone, Copy, PartialEq)]
-enum Fate {
+pub enum Fate {
     Lose,
     LoseAnswer,
     Refuse,
@@ -27,15 +27,20 @@ enum Fate {
 
 #[derive(Default)]
 pub struct Road {
+    pub to: Mutex<String>,
+    pub shut: AtomicBool,
     fates: Mutex<Vec<(&'static str, Fate)>>,
     lost: Mutex<Vec<Vec<u8>>>,
     pub old: AtomicBool,
+    pub gate: Mutex<()>,
+    pub waits: AtomicBool,
+    pub answered: AtomicBool,
 }
 
 fn without(bytes: &[u8], word: &str) -> Vec<u8> {
     let (mut out, word) = (bytes.to_vec(), word.as_bytes());
     while let Some(at) = out.windows(word.len()).position(|w| w == word) {
-        out[at] = b'_';
+        out[at + 1] = b'_';
     }
     out
 }
@@ -56,12 +61,30 @@ fn request(from: &mut TcpStream) -> Vec<u8> {
 }
 
 impl Road {
-    fn carry(&self, mut near: TcpStream, to: &str) {
+    fn wait(&self, answer: Option<&TcpStream>) {
+        if self.answered.load(Ordering::SeqCst) != answer.is_some() {
+            return;
+        }
+        answer.map(|far| far.peek(&mut [0]).unwrap());
+        self.waits.store(true, Ordering::SeqCst);
+        drop(self.gate.lock().unwrap());
+    }
+
+    fn carry(&self, mut near: TcpStream) {
         let asked = request(&mut near);
+        let to = self.to.lock().unwrap().clone();
+        self.wait(None);
+        if self.shut.load(Ordering::SeqCst) {
+            return;
+        }
         let path = String::from_utf8_lossy(&asked[..asked.len().min(80)]).into_owned();
         let fate = {
             let mut fates = self.fates.lock().unwrap();
-            let at = fates.iter().position(|(p, _)| path.starts_with(&format!("POST {p} ")));
+            let body = String::from_utf8_lossy(&asked);
+            let said = |p: &str| !p.starts_with('/') && body.contains(p);
+            let at = fates
+                .iter()
+                .position(|(p, _)| said(p) || path.starts_with(&format!("POST {p} ")));
             at.map(|at| fates.remove(at).1)
         };
         if fate == Some(Fate::Lose) {
@@ -76,13 +99,19 @@ impl Road {
         }
         let mut far = TcpStream::connect(to).unwrap();
         if self.old.load(Ordering::SeqCst) {
+            if path.starts_with("POST /outside/helpers ") {
+                near.write_all(b"HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\nconnection: close\r\n\r\n")
+                    .unwrap();
+                return;
+            }
             let (line, rest) = asked.split_at(asked.windows(2).position(|w| w == b"\r\n").unwrap());
             let last = [line, b"\r\nconnection: close", &without(rest, "once")].concat();
             far.write_all(&last).unwrap();
             let mut answer = Vec::new();
             far.read_to_end(&mut answer).unwrap();
-            near.write_all(&without(&without(&answer, "repeats"), "turn\":"))
-                .unwrap();
+            let newer = ["repeats", "turn\":", "\"read\":", "\"last\":"];
+            let answer = newer.iter().fold(answer, |a, word| without(&a, word));
+            near.write_all(&answer).unwrap();
             return;
         }
         far.write_all(&asked).unwrap();
@@ -90,6 +119,7 @@ impl Road {
             far.read_exact(&mut [0]).unwrap();
             return;
         }
+        self.wait(Some(&far));
         let (mut up, mut on) = (near.try_clone().unwrap(), far.try_clone().unwrap());
         std::thread::spawn(move || {
             std::io::copy(&mut up, &mut on).ok();
@@ -102,19 +132,25 @@ impl Road {
     pub fn to(there: &Rig) -> (Arc<Self>, String) {
         let door = TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}", door.local_addr().unwrap());
-        let to = there.url.strip_prefix("http://").unwrap().to_owned();
         let road = Arc::new(Self::default());
+        road.leads_to(&there.url);
         let own = Arc::clone(&road);
         std::thread::spawn(move || {
             for near in door.incoming().flatten() {
-                let (road, to) = (Arc::clone(&own), to.clone());
-                std::thread::spawn(move || road.carry(near, &to));
+                let road = Arc::clone(&own);
+                std::thread::spawn(move || road.carry(near));
             }
         });
         (road, url)
     }
 
-    fn next(&self, path: &'static str, fate: Fate) {
+    pub fn leads_to(&self, url: &str) {
+        url.strip_prefix("http://")
+            .unwrap()
+            .clone_into(&mut self.to.lock().unwrap());
+    }
+
+    pub fn next(&self, path: &'static str, fate: Fate) {
         self.fates.lock().unwrap().push((path, fate));
     }
 }

@@ -4,7 +4,6 @@ use shed_client::proto::{MachineInfo, MemLevel, Proc, Sample, StatsParams};
 use shed_ui_core::{Action, Block, Glyph, Outcome, Page, Row, Tone, fmt};
 
 use super::{Args, Doors, details, go, line, long, section, sure, unknown};
-use crate::config::host;
 use crate::hub::Hub;
 use crate::{Error, fail, now};
 
@@ -92,7 +91,7 @@ fn process(p: &Proc) -> Block {
 impl Hub {
     pub(super) fn machines_page(&self) -> Result<Page, Error> {
         let mut blocks: Vec<Block> = vec![
-            Row::new(Glyph::Machine, host())
+            Row::new(Glyph::Machine, self.config.called())
                 .about("This computer")
                 .tone(Tone::Good)
                 .tag("Connected", Tone::Good)
@@ -149,7 +148,11 @@ impl Hub {
         }
         blocks.extend(details(more));
         Ok(Page {
-            title: if name.is_empty() { host() } else { name.to_owned() },
+            title: if name.is_empty() {
+                self.config.called()
+            } else {
+                name.to_owned()
+            },
             back: Some("machines".into()),
             actions,
             blocks,

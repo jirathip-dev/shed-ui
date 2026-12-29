@@ -13,10 +13,16 @@ use shed_ui_forge::{git, text};
 use super::room::{Room, Weight, best};
 use super::{Computer, SLOW, client, repository};
 use crate::hub::Hub;
-use crate::outside::{Level, MOST};
+use crate::outside::{Level, MOST, SILENT};
 use crate::{Error, fail};
 
 const PATIENCE: Duration = Duration::from_secs(5);
+
+fn unsure(name: &str) -> Error {
+    Error(format!(
+        "{name} cannot say whether this started there already. Look there, and start it again if it did not"
+    ))
+}
 
 struct Goal {
     computer: Computer,
@@ -168,37 +174,55 @@ impl Hub {
         })
     }
 
+    fn still_open(&self, wanted: &str, once: Option<&str>, why: Error) -> Error {
+        if !once.is_some_and(|once| self.was_sent(once)) {
+            return why;
+        }
+        let Ok(there) = self.computer(wanted) else {
+            return unsure("That computer");
+        };
+        match there.about(Level::Read, PATIENCE) {
+            Err(e) if e.0.contains(SILENT) => Error::open(&why.0),
+            _ => unsure(&there.name),
+        }
+    }
+
     fn send_out(&self, start: &StartThread, goal: &Goal, once: Option<&str>) -> Result<String, Error> {
         let needs = self.needs(start)?;
         let computer = &goal.computer;
+        let earlier = once.is_some_and(|once| self.was_sent(once));
         let mut new = Vec::new();
         for (index, picked) in needs.picked.iter().enumerate() {
             let same = picked.agent == start.agent;
-            let once = once.map(|once| format!("{once} and {index}"));
-            if let Some(name) = &once
+            let named = once.map(|once| format!("{once} and {index}"));
+            if let Some(name) = &named
                 && self.tried(name, goal.repeats)?
             {
-                return fail(format!(
-                    "{} cannot say whether this started there already. Look there, and start it again if it did not",
-                    computer.name
-                ));
+                return Err(unsure(&computer.name));
             }
+            let open = (earlier || index > 0) && once.is_some() && goal.repeats;
+            let no = |why: Error| match index {
+                _ if open && why.0.contains(SILENT) => Error::open(&why.0),
+                0 => why,
+                _ => Error(format!("Only {index} of them started. {}", why.0)),
+            };
             let files: Result<Vec<String>, Error> = start.files.iter().map(|f| self.lend(computer, f)).collect();
+            let files = files.map_err(|why| if open { Error::open(&why.0) } else { no(why) })?;
             let given = json!({
                 "project": goal.project.as_deref().unwrap_or_default(), "prompt": start.text,
-                "agent": picked.agent, "model": picked.model.as_deref().unwrap_or_default(), "files": files?,
+                "agent": picked.agent, "model": picked.model.as_deref().unwrap_or_default(), "files": files,
                 "effort": start.effort.as_deref().filter(|_| same).unwrap_or_default(),
                 "mode": start.mode.as_deref().filter(|_| same).unwrap_or_default(),
                 "worktree": needs.base.is_some(),
                 "base": needs.base.as_deref().unwrap_or_default(), "repos": start.repos,
                 "group": start.group.as_deref().unwrap_or_default(),
-                "once": once,
+                "once": named,
                 "access": if start.access == Access::Full { "full" } else { "ask" },
             });
-            match computer.call(needs.most, "thread_start", &given) {
-                Ok(told) => new.push(text(&told, "/structuredContent/thread")),
-                Err(e) if index > 0 => return fail(format!("Only {index} of them started. {}", e.0)),
-                Err(e) => return Err(e),
+            match computer.begin(needs.most, "thread_start", &given) {
+                Ok(told) => new.push(text(&told.map_err(no)?, "/structuredContent/thread")),
+                Err(lost) if goal.repeats && once.is_some() => return Err(Error::open(&lost.0)),
+                Err(_) => return Err(unsure(&computer.name)),
             }
         }
         Ok(new.into_iter().next().unwrap_or_default())
@@ -223,7 +247,10 @@ impl Hub {
         let goal = match start.on.as_deref() {
             None => None,
             Some(ANY) => self.roomiest(start)?,
-            Some(wanted) => Some(self.chosen(start, wanted)?),
+            Some(wanted) => Some(
+                self.chosen(start, wanted)
+                    .map_err(|why| self.still_open(wanted, once, why))?,
+            ),
         };
         let Some(goal) = goal else { return Ok(None) };
         if start.text.trim().is_empty() && start.files.is_empty() {

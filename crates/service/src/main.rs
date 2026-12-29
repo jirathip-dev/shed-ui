@@ -24,7 +24,8 @@ shed-ui-service mcp url
 
 PROJECT is a name, an id or a folder; `-` for none. A prompt of `-` is read from
 the standard input. --json prints everything as JSON. With --wait the answer is
-printed; the exit code is 1 when it failed and 2 when it waits for you.
+printed; the exit code is 1 when it failed, 2 when it waits for you and 3 when
+somebody stopped it.
 ";
 
 struct Args {
@@ -75,6 +76,7 @@ async fn serve(args: Args) -> Result<(), String> {
         .await
         .map_err(|e| format!("{address}: {e}"))?;
     let hub = Hub::open(Config {
+        name: None,
         home: args.home,
         data: args.data,
         shed: args.shed,

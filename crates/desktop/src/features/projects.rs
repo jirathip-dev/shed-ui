@@ -166,7 +166,9 @@ impl Adding {
             return;
         }
         let command = match self.way {
-            Way::Folder => ProjectCall::Add { path: first },
+            Way::Folder => ProjectCall::Add {
+                path: first.trim().to_owned(),
+            },
             Way::Clone => ProjectCall::Clone { url: first, parent },
             Way::New => ProjectCall::New {
                 name: first,

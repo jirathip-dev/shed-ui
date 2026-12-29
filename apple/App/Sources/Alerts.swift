@@ -29,21 +29,36 @@ final class Alerts: NSObject, UNUserNotificationCenterDelegate {
     static func remember(_ threads: [Thread]) {
         let known = Dictionary(threads.map { ($0.id, code($0.status)) }) { $1 }
         UserDefaults.standard.set(known, forKey: "statuses")
+        UserDefaults.standard.set(Dictionary(threads.map { ($0.id, far($0)) }) { $1 }.filter { !$0.value.isEmpty }, forKey: "farAsks")
     }
 
     static func tell(_ threads: [Thread], except shown: String?) {
         guard UIApplication.shared.applicationState == .active || !Pushes.reached else { return remember(threads) }
         let known = UserDefaults.standard.dictionary(forKey: "statuses") as? [String: Int] ?? [:]
+        let heard = UserDefaults.standard.dictionary(forKey: "farAsks") as? [String: [String: Int]]
         for thread in threads where thread.id != shown {
             guard let was = known[thread.id].flatMap(status) else { continue }
-            guard let text = news(thread: thread, was: was) else { continue }
-            guard thread.status == .approval ? asks : done || (asks && thread.status == .failed) else { continue }
+            let asked = asks ? farther(thread, heard.map { $0[thread.id] ?? [:] }) : nil
+            guard let text = asked ?? news(thread: thread, was: was) else { continue }
+            guard asked != nil || thread.status == .approval ? asks : done || (asks && thread.status == .failed) else { continue }
             let content = UNMutableNotificationContent()
             (content.title, content.body, content.sound) = (thread.title, text, .default)
             (content.threadIdentifier, content.userInfo) = (thread.id, ["thread": thread.id])
             UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: thread.id, content: content, trigger: nil))
         }
         remember(threads)
+    }
+
+    private static func far(_ thread: Thread) -> [String: Int] {
+        let asking = thread.helpers.filter { $0.stand == .needsYou && !$0.apart }
+        return Dictionary(asking.map { ($0.id, Int(clamping: $0.since)) }) { $1 }
+    }
+
+    private static func farther(_ thread: Thread, _ heard: [String: Int]?) -> String? {
+        guard let heard else { return nil }
+        var before = thread
+        before.helpers = thread.helpers.filter { heard[$0.id] == Int(clamping: $0.since) }
+        return farNews(thread: thread, was: before)
     }
 
     private static let statuses: [Status] = [.idle, .starting, .working, .approval, .failed]

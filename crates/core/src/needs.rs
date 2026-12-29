@@ -1,8 +1,9 @@
 use std::collections::BTreeMap;
 
 use crate::deed::Stand;
+use crate::helpers::Helper;
 use crate::model::{Status, Thread};
-use crate::row::{Row, Section};
+use crate::row::{Row, Seat, Section};
 use crate::shelf::Tops;
 
 /// Something for which the person has to do something: a question, a failure, or work that does not go on by itself.
@@ -15,6 +16,8 @@ pub struct Need<'a> {
     /// [`Stand::NeedsYou`] or [`Stand::Failed`].
     pub stand: Stand,
     pub since: u64,
+    /// The agent on another computer that asks, when it is one that works for `of`.
+    pub far: Option<&'a Helper>,
 }
 
 const fn listed(thread: &Thread) -> bool {
@@ -39,9 +42,28 @@ pub fn needs<'a>(threads: &[&'a Thread]) -> Vec<Need<'a>> {
             Stand::NeedsYou => of.held_up().is_none() || !away(at),
             _ => !away(of) && !away(at),
         };
-        (counts && listed(at)).then_some(Need { of, at, stand, since })
+        (counts && listed(at)).then_some(Need {
+            of,
+            at,
+            stand,
+            since,
+            far: None,
+        })
     };
-    threads.iter().copied().filter_map(need).collect()
+    let mut all: Vec<Need<'a>> = threads.iter().copied().filter_map(need).collect();
+    for of in threads.iter().copied().filter(|t| listed(t)) {
+        for helper in of.helpers.iter().filter(|h| h.asks()) {
+            let at = tops.of(of);
+            all.extend(listed(at).then_some(Need {
+                of,
+                at,
+                stand: Stand::NeedsYou,
+                since: helper.since,
+                far: Some(helper),
+            }));
+        }
+    }
+    all
 }
 
 /// The threads that stand open in the lists, also one that was settled or snoozed and needs the person again. The apps show these and the service orders them.
@@ -55,14 +77,31 @@ pub fn standing<'a>(threads: &[&'a Thread]) -> Vec<&'a Thread> {
     threads.iter().filter(open).copied().collect()
 }
 
-/// What needs the person, by the thread of the lists where it shows. Every row that says how a thread stands asks here first.
+/// What needs the person and who works, by the thread of the lists where it shows. Every row that says how a thread stands asks here first.
 #[derive(Debug, Clone, Default)]
-pub struct Raised<'a>(BTreeMap<&'a str, Call>);
+pub struct Raised<'a>(BTreeMap<&'a str, Call>, BTreeMap<&'a str, Vec<Seat<'a>>>);
 
 #[derive(Debug, Clone, Copy, Default)]
 struct Call {
     asks: Option<u64>,
     failed: Option<u64>,
+}
+
+fn at_work<'a>(threads: &[&'a Thread]) -> BTreeMap<&'a str, Vec<Seat<'a>>> {
+    let mut all: BTreeMap<&str, Vec<Seat<'a>>> = BTreeMap::new();
+    for thread in threads {
+        let above = thread.parent.as_deref().filter(|_| thread.task && thread.status.busy());
+        if let Some(above) = above.filter(|_| !thread.archived) {
+            let seat = Seat(&thread.agent, thread.model.as_deref());
+            all.entry(step(above)).or_default().push(seat);
+        }
+        let mut far = thread.helpers.iter().filter(|h| h.runs()).peekable();
+        if far.peek().is_some() {
+            let own = all.entry(step(thread.id.as_str())).or_default();
+            own.extend(far.map(|h| Seat(&h.agent, h.model.as_deref())));
+        }
+    }
+    all
 }
 
 impl<'a> Raised<'a> {
@@ -73,12 +112,12 @@ impl<'a> Raised<'a> {
             let call = all.entry(step(&need.at.id)).or_default();
             let since = match need.stand {
                 Stand::Failed => &mut call.failed,
-                _ if need.of.id == need.at.id => continue,
+                _ if need.far.is_none() && need.of.id == need.at.id => continue,
                 _ => &mut call.asks,
             };
             *since = Some(need.since).max(*since);
         }
-        Self(all)
+        Self(all, at_work(threads))
     }
 
     /// Whether it, a side chat or a helper of it needs the person.
@@ -100,22 +139,28 @@ impl<'a> Raised<'a> {
         call.failed.filter(|_| !own).map(|since| (Status::Failed, since))
     }
 
-    pub(crate) fn row<'t>(&self, thread: &'t Thread) -> Row<'t> {
+    fn seats(&self, thread: &Thread) -> &[Seat<'a>] {
+        self.1.get(step(thread.id.as_str())).map_or(&[], Vec::as_slice)
+    }
+
+    pub(crate) fn row<'t>(&'t self, thread: &'t Thread) -> Row<'t> {
         Row {
             thread,
             over: self.over(thread),
+            seats: self.seats(thread),
         }
     }
 
     /// The thread as a list shows it.
     #[must_use]
     pub fn raise(&self, thread: &Thread) -> Thread {
-        shown(thread, self.over(thread))
+        shown(thread, self.over(thread), self.seats(thread))
     }
 }
 
-pub(crate) fn shown(thread: &Thread, over: Option<(Status, u64)>) -> Thread {
+pub(crate) fn shown(thread: &Thread, over: Option<(Status, u64)>, seats: &[Seat<'_>]) -> Thread {
     let mut out = copy(thread).clone();
+    out.at_work = seats.iter().map(Seat::hand).collect();
     if let Some((status, since)) = over {
         (out.status, out.stood) = (status, Some(since));
     }
@@ -207,6 +252,38 @@ mod tests {
         assert_eq!(told(store.raised()), want);
     }
 
+    #[test]
+    fn a_row_knows_who_works_for_its_thread_here_and_elsewhere() {
+        let task = |id: &str, agent: &str, status, task| Thread {
+            id: id.into(),
+            agent: agent.into(),
+            parent: Some("t".into()),
+            status,
+            task,
+            ..Thread::default()
+        };
+        let far = |agent: &str, stand| Helper {
+            agent: agent.into(),
+            stand,
+            ..Helper::default()
+        };
+        let own = Thread {
+            id: "t".into(),
+            helpers: vec![far("codex-acp", Stand::Testing), far("gemini", Stand::Done)],
+            ..Thread::default()
+        };
+        let store = store(vec![
+            task("a", "claude-acp", Status::Working, true),
+            task("b", "other", Status::Idle, true),
+            task("c", "beside", Status::Working, false),
+            own,
+        ]);
+        let row = &store.sections("", None).open[0];
+        let names: Vec<&str> = row.at_work.iter().map(|h| h.agent.as_str()).collect();
+        assert_eq!(names, ["claude-acp", "codex-acp"]);
+        assert_eq!(store.thread("t").unwrap().at_work, []);
+    }
+
     fn thousand() -> Store {
         let status = [Status::Idle, Status::Working, Status::Approval, Status::Failed];
         let one = |n: usize| Thread {
@@ -242,6 +319,24 @@ mod tests {
         let all = store.sections("", None);
         let shown = all.open.len() + all.working.len() + all.settled.len() + all.snoozed.len();
         assert_eq!((shown, COPIES.get(), KEYS.get()), (500, 500, 500));
+        COPIES.set(0);
+        let all: Vec<&Thread> = store.snapshot.threads.iter().collect();
+        assert_eq!((standing(&all).len(), COPIES.get()), (500, 0));
+    }
+
+    #[test]
+    fn the_agents_of_a_thread_are_copied_only_for_a_row_that_is_shown() {
+        let mut store = thousand();
+        for thread in &mut store.snapshot.threads {
+            thread.helpers = vec![Helper {
+                stand: Stand::Working,
+                ..Helper::default()
+            }];
+        }
+        COPIES.set(0);
+        let rows = store.parts("", None, ListOrder::State);
+        let seats: usize = rows.iter().flat_map(|p| &p.threads).map(|t| t.at_work.len()).sum();
+        assert_eq!((seats, COPIES.get()), (500, 1_000));
         COPIES.set(0);
         let all: Vec<&Thread> = store.snapshot.threads.iter().collect();
         assert_eq!((standing(&all).len(), COPIES.get()), (500, 0));

@@ -82,6 +82,19 @@ pub struct Happening {
     pub actions: Vec<Action>,
 }
 
+impl Happening {
+    /// What to call the way to its `place`.
+    #[must_use]
+    pub fn leads_to(&self) -> &'static str {
+        let far = self.place.as_ref().is_some_and(|p| p.starts_with("far/"));
+        if far {
+            "Open its agent there"
+        } else {
+            "Open the pull request"
+        }
+    }
+}
+
 /// A card an agent or an app made.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]

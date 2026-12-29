@@ -27,6 +27,10 @@ pub struct Waiting {
     pub text: Option<String>,
     pub files: Vec<String>,
     pub refused: Option<String>,
+    /// What stands beside it: why it was refused, or what it waits for.
+    pub says: String,
+    /// Whether to offer to edit or remove it. Not while it may have arrived.
+    pub can_come_back: bool,
 }
 
 impl From<&Letter> for Waiting {
@@ -37,6 +41,8 @@ impl From<&Letter> for Waiting {
             text: letter.text().map(str::to_owned),
             files: letter.files.clone(),
             refused: letter.refused.clone(),
+            says: letter.says().to_owned(),
+            can_come_back: letter.can_come_back(),
         }
     }
 }

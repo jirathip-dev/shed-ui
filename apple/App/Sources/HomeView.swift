@@ -115,7 +115,7 @@ struct HomeView: View {
         let thread = model.raised.first { $0.id == entry.thread }
         let button = Button { go(entry) } label: { HappeningRow(entry: entry) }.buttonStyle(.plain)
         if let thread {
-            button.modifier(Holding(thread: thread, held: $held))
+            button.modifier(Holding(thread: thread, held: $held, lead: entry.place.map { (leadsTo(entry: entry), $0) }))
         } else {
             button.contextMenu { buttons(entry.actions) }
         }

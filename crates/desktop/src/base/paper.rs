@@ -45,10 +45,6 @@ pub struct Paper {
 
 impl Global for Paper {}
 
-fn same(sent: &Kept, draft: &Kept) -> bool {
-    sent.text.trim() == draft.text.trim() && sent.files == draft.files
-}
-
 impl Paper {
     fn open(folder: PathBuf, before: impl FnOnce() -> Vec<Stashed>) -> Self {
         let (lock, closed) = match claim(&folder) {
@@ -90,7 +86,7 @@ impl Paper {
         self.disk = drafts;
         self.doubts = self.now.values().filter(|k| k.key.starts_with(SENT)).cloned().collect();
         for sent in &self.doubts {
-            if self.now.get(&sent.to).is_some_and(|draft| same(sent, draft)) {
+            if self.now.get(&sent.to).is_some_and(|draft| sent.covers(draft)) {
                 self.now.remove(&sent.to);
             }
         }
@@ -575,6 +571,27 @@ mod tests {
         let mut again = open(&dir);
         assert_eq!((again.get("t1"), again.get("t2")), (None, Some(&kept("t2", "Another"))));
         assert_eq!(again.doubts().len(), 2);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_draft_like_the_sent_one_stays_with_its_file_that_still_uploads() {
+        let dir = place("more");
+        let mut paper = open(&dir);
+        let draft = Kept {
+            lost: vec![("plan.png".into(), "/tmp/plan.png".into())],
+            ..kept("t1", "Send this")
+        };
+        let sent = Kept {
+            to: "t1".into(),
+            ..kept("sent/1", "Send this")
+        };
+        paper.put(draft.clone(), false);
+        paper.put(sent, false);
+        save(&mut paper);
+        drop(paper);
+        let mut again = open(&dir);
+        assert_eq!((again.doubts().len(), again.get("t1")), (1, Some(&draft)));
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

@@ -1,8 +1,8 @@
 use std::sync::Arc;
 
-use gpui::{App, Context};
+use gpui::{App, Context, Window};
 use shed_ui_client::Link;
-use shed_ui_core::keys;
+use shed_ui_core::{Command, ThreadCall, keys};
 
 use super::attach::Attached;
 use super::drafts::{Draft, Sent as _, is_empty, project_of};
@@ -11,6 +11,7 @@ use crate::base::apart::main_window;
 use crate::base::here::{Here, fresh};
 use crate::base::paper::{self, Kept, Paper, SENT, SIDE};
 use crate::base::part::Asks;
+use crate::base::posts::{bring_home, settled, take_back};
 use crate::base::prefs::Prefs;
 use crate::base::returned::{Back, Returned, give_back};
 use crate::base::stash::{Stashed, put_aside};
@@ -95,35 +96,9 @@ pub(super) fn file_drafts(cx: &mut App) {
 }
 
 fn found_out(kept: Kept, arrived: Option<bool>, cx: &mut App) {
-    let once = kept.key.strip_prefix(SENT).unwrap_or_default().to_owned();
     match arrived {
-        Some(true) => paper::answered(&once, cx),
-        Some(false) => {
-            let (why, there) = (Some(LEFT.to_owned()), paper::paper(cx).get(&kept.to).is_some());
-            if is_draft(&kept.to) {
-                came_back(&kept.to, (kept.text, attached(kept.files)), why, cx);
-            } else if there {
-                let back = Back {
-                    text: kept.text,
-                    files: kept.files,
-                    why,
-                    ..Back::default()
-                };
-                give_back(back, cx);
-            } else {
-                let key = kept.to;
-                paper::put(
-                    Kept {
-                        key,
-                        to: String::new(),
-                        ..kept
-                    },
-                    false,
-                    cx,
-                );
-            }
-            paper::answered(&once, cx);
-        }
+        Some(true) => paper::answered(kept.key.strip_prefix(SENT).unwrap_or_default(), cx),
+        Some(false) => bring_home(kept, Some(LEFT.to_owned()), cx),
         None => paper::paper(cx).doubt_again(kept),
     }
 }
@@ -278,6 +253,29 @@ impl Composer {
             self.hear_returned(cx);
             self.hear_desk(cx);
         }
+    }
+
+    pub(super) fn take_letter(&mut self, once: &str, edit: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let (kept, asked) = match take_back(once, cx) {
+            Ok(both) => both,
+            Err(why) => return self.notice(why, false, cx),
+        };
+        let empty = self.field.read(cx).text().trim().is_empty() && self.attached.is_empty();
+        let sent = kept.clone();
+        if edit && empty && self.held.as_ref() == Some(&kept.to) {
+            if let Command::Thread(ThreadCall::Start(start)) = asked {
+                self.choose_again(start, cx);
+            }
+            let (text, files) = draft(kept);
+            self.attached = files;
+            self.field.update(cx, |c, cx| c.set(text, cx));
+            self.write_down(cx);
+            self.focus(window, cx);
+        } else if edit {
+            self.put_aside(draft(kept), TAKEN, cx);
+        }
+        settled(&sent, cx);
+        cx.notify();
     }
 
     pub(super) fn sweep(&mut self, cx: &mut Context<Self>) {

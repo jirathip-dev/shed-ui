@@ -97,7 +97,7 @@ pub fn doing(was: Doing, steps: &[Step], now: u64) -> Doing {
     is
 }
 
-/// How a thread stands, as a row says it. One that a newer service knows reads as plain work.
+/// How a thread stands, as a row says it. Stopped: its last turn did not come to its own end. One that a newer service knows reads as plain work.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Stand {
@@ -109,10 +109,14 @@ pub enum Stand {
     Testing,
     Reviewing,
     Done,
+    Stopped,
     #[default]
     #[serde(other)]
     Working,
 }
+
+/// Why a thread stands as failed that was stopped before its turn.
+pub const EARLY: &str = "Stopped before the agent started";
 
 impl Stand {
     /// The word both apps show for it.
@@ -128,7 +132,14 @@ impl Stand {
             Self::Testing => "Testing",
             Self::Reviewing => "Reviewing",
             Self::Done => "Done",
+            Self::Stopped => "Stopped",
         }
+    }
+
+    /// Whether nothing more comes of it.
+    #[must_use]
+    pub const fn over(self) -> bool {
+        matches!(self, Self::Done | Self::Failed | Self::Stopped)
     }
 }
 
@@ -177,6 +188,18 @@ impl Thread {
                 .held_up()
                 .map_or((Stand::Done, stood), |(_, since)| (Stand::NeedsYou, since)),
         }
+    }
+
+    /// The same, but a turn that somebody stopped is not called done or failed. An agent that works for another one is shown this way.
+    #[must_use]
+    pub fn outcome(&self) -> (Stand, u64) {
+        let (stand, since) = self.stand();
+        let stopped = match stand {
+            Stand::Done => self.stood.is_some() && self.finished.is_none(),
+            Stand::Failed => self.error.as_deref() == Some(EARLY),
+            _ => false,
+        };
+        (if stopped { Stand::Stopped } else { stand }, since)
     }
 
     /// What is worth telling about a thread that stood at `was` before.

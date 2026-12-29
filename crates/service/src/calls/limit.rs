@@ -33,7 +33,8 @@ fn planned(record: &mut Record, wishes: &Limits, resets: Option<u64>, now: u64) 
     }
 }
 
-fn free(record: &Record) -> bool {
+/// Whether a thread that stands at a usage limit may go on by itself.
+pub fn free(record: &Record) -> bool {
     let thread = &record.thread;
     thread.status == Status::Idle && !thread.archived && !thread.settled && !record.parked
 }

@@ -1,8 +1,12 @@
 use shed_ui_core::shared::{Extent, Modules};
-use shed_ui_core::{Defaults, Layout, Project, ProjectCall, Script, Shared};
+use shed_ui_core::{Defaults, Dir, Entry, Found, Inside, Layout, Project, ProjectCall, Script, Shared};
 
 #[uniffi::remote(Enum)]
 pub enum ProjectCall {
+    Find,
+    Look {
+        path: Option<String>,
+    },
     Add {
         path: String,
     },
@@ -93,4 +97,29 @@ pub struct Shared {
     pub files: Option<Extent>,
     pub tests: Vec<String>,
     pub wrong: Option<String>,
+}
+
+#[uniffi::remote(Record)]
+pub struct Found {
+    pub projects: Vec<Dir>,
+    pub all: bool,
+}
+
+#[uniffi::remote(Record)]
+pub struct Dir {
+    pub name: String,
+    pub path: String,
+    pub shown: String,
+    pub git: bool,
+    pub used: Option<u64>,
+    pub folders: Option<u32>,
+    pub added: Option<String>,
+}
+
+#[uniffi::remote(Record)]
+pub struct Inside {
+    pub path: String,
+    pub shown: String,
+    pub above: Vec<Entry>,
+    pub folders: Vec<Dir>,
 }

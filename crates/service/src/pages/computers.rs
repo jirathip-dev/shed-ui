@@ -6,7 +6,6 @@ use shed_ui_core::{Action, Block, Glyph, Input, Outcome, Page, Row, Tone, fmt};
 use shed_ui_forge::text as at;
 
 use super::{Args, Doors, details, done, empty, go, joined, line, long, section, sure, text, unknown};
-use crate::config::host;
 use crate::far::{Computer, Weight, repository};
 use crate::hub::Hub;
 use crate::outside::Level;
@@ -51,6 +50,7 @@ fn state(thread: &Value) -> (&'static str, Tone) {
         "working" => ("Working", Tone::Info),
         "starting" => ("Starting", Tone::Info),
         "settled" => ("Settled", Tone::Plain),
+        "stopped" => ("Stopped", Tone::Plain),
         _ => ("Done", Tone::Good),
     }
 }
@@ -108,7 +108,7 @@ impl Hub {
             .act(Action::new(turn, "computer.spread").arg("on", (!spread.on).to_string()));
         let mut out = vec![section("New threads", ""), head.into()];
         if spread.on {
-            let here = (String::new(), format!("{} (this computer)", host()));
+            let here = (String::new(), format!("{} (this computer)", self.config.called()));
             let fits = all.iter().filter(|c| c.level > Level::Read);
             let all = std::iter::once(here).chain(fits.map(|c| (c.id.clone(), c.name.clone())));
             out.extend(all.map(|(id, name)| {
@@ -339,7 +339,7 @@ impl Hub {
                 Ok(go(format!("far/{}/{new}", computer.id)))
             }
             "send" => {
-                call("thread_send", json!({"thread": thread, "text": args.need("text")?}))?;
+                self.send_there(None, (&computer, computer.level), thread, args.need("text")?)?;
                 Ok(done("Sent"))
             }
             "stop" => {

@@ -12,6 +12,7 @@ extension Stand {
         case .testing: "checklist"
         case .reviewing: "eye"
         case .done: "checkmark.circle"
+        case .stopped: "stop.circle"
         }
     }
 
@@ -23,6 +24,7 @@ extension Stand {
         case .testing: Tone.check
         case .reviewing: Tone.review
         case .done: Tone.ok
+        case .stopped: Tone.muted
         }
     }
 }
@@ -117,14 +119,14 @@ struct Crew: View {
     var most = 3
 
     var body: some View {
-        let hands = threadCrew(thread: thread)
+        let hands = threadMarks(thread: thread)
         HStack(spacing: -5) {
             ForEach(Array(hands.suffix(most).enumerated()), id: \.offset) { at, hand in
                 AgentMark(agent: hand.agent).zIndex(Double(at))
             }
         }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(threadHands(thread: thread))
+        .accessibilityLabel([threadHands(thread: thread), threadHelped(thread: thread)].compactMap(\.self).joined(separator: ". "))
     }
 }
 
@@ -226,6 +228,7 @@ struct ThreadDetails: View {
             line(
                 "arrow.left.arrow.right", hands.count > 1 ? "\(hands.count) agents worked here" : "One agent worked here", [threadHands(thread: thread)]
             )
+            if let helped = threadHelped(thread: thread) { line("person.2", helped, []) }
             let pulls = threadPulls(thread: thread)
             ForEach(pulls.prefix(6), id: \.link) { pull in
                 line("arrow.triangle.pull", "\(pull.name) \(pull.title)", [pull.state?.capitalized], color: pullColor(pull.state))

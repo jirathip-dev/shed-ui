@@ -120,6 +120,7 @@ impl Composer {
             .gap(px(8.))
             .children(self.failure(cx))
             .children(self.queue(cx))
+            .children(self.waiting_letters(cx))
             .children(
                 self.here
                     .read(cx)

@@ -1,5 +1,6 @@
 use gpui::{App, Context, Window};
 use shed_ui_core::call::{Picked, StartThread};
+use shed_ui_core::fleet::HERE;
 use shed_ui_core::{Named, Reply, ThreadCall, keys};
 
 use super::Composer;
@@ -47,6 +48,14 @@ impl Composer {
             also: self.also.clone(),
             on: self.goal(cx),
         })
+    }
+
+    pub(super) fn choose_again(&mut self, start: StartThread, cx: &mut Context<Self>) {
+        self.here.update(cx, |here, _| here.choice = start.choices());
+        self.moded = start.mode.map(|mode| (start.agent, mode));
+        self.on = Some(start.on.unwrap_or_else(|| HERE.to_owned()));
+        (self.base, self.repos) = (start.base, start.repos);
+        (self.joining, self.also) = (start.group, start.also);
     }
 
     pub(super) fn offered(&self, cx: &App) -> (Vec<Named>, Option<String>) {
@@ -107,7 +116,7 @@ impl Composer {
         };
         self.tell_all(News::Sent, cx);
         let gone = unsent.clone();
-        let then = |_: &mut Self, result: Result<Reply, String>, _: &mut Window, cx: &mut Context<Self>| {
+        let then = |_: &mut Self, result: Result<Option<Reply>, String>, _: &mut Window, cx: &mut Context<Self>| {
             if let Err(why) = result {
                 unsent.refused(why, cx);
             }
@@ -142,9 +151,10 @@ impl Composer {
         let then = move |this: &mut Self, result, _: &mut Window, cx: &mut Context<Self>| {
             this.starting = false;
             let (view, said) = match result {
-                Ok(Reply::Thread { thread }) => (Some(View::Thread(thread.id)), None),
-                Ok(Reply::Outcome { outcome }) => (outcome.place.map(View::Page), outcome.text),
-                Ok(_) => (None, None),
+                Ok(None) => return this.also.clear(),
+                Ok(Some(Reply::Thread { thread })) => (Some(View::Thread(thread.id)), None),
+                Ok(Some(Reply::Outcome { outcome })) => (outcome.place.map(View::Page), outcome.text),
+                Ok(Some(_)) => (None, None),
                 Err(why) => return unsent.refused(why, cx),
             };
             if behind {

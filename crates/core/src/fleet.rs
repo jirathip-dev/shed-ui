@@ -15,6 +15,22 @@ pub struct Fleet {
     pub spread: bool,
 }
 
+/// The other computer a thread moved to.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Moved {
+    pub name: String,
+    /// The page that shows it there.
+    pub place: String,
+}
+
+impl Moved {
+    /// Whether the other computer did not say yet that the thread arrived.
+    #[must_use]
+    pub fn under_way(&self) -> bool {
+        self.place.starts_with("computer/")
+    }
+}
+
 impl Fleet {
     /// What a new thread is told, from what the person chose; none: this computer.
     #[must_use]

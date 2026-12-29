@@ -323,7 +323,11 @@ fn a_stop_that_a_helper_did_not_hear_of_yet_is_kept_over_a_restart() {
     assert_eq!(given(&rig, "Now fix it"), 0);
 }
 
-fn elsewhere(slow: impl FnOnce(&Path) -> PathBuf, before_the_door: impl FnOnce(&Path)) -> (Rig, (bool, String)) {
+fn elsewhere(
+    tool: &str,
+    slow: impl FnOnce(&Path) -> PathBuf,
+    before_the_door: impl FnOnce(&Path),
+) -> (Rig, (bool, String)) {
     let (here, there) = (rig(), rig());
     let far = link(&here, &there, "full");
     let at: PathBuf = project(&there).path.into();
@@ -338,7 +342,7 @@ fn elsewhere(slow: impl FnOnce(&Path) -> PathBuf, before_the_door: impl FnOnce(&
     let slow = slow(&at);
     let work = json!({"computer": far, "prompt": WORK, "wait": false});
     let said = std::thread::scope(|scope| {
-        let asking = scope.spawn(|| agent.call("delegate", &work));
+        let asking = scope.spawn(|| agent.call(tool, &work));
         while_read(&slow, || {
             before_the_door(&at);
             here.hub.stop(&id).unwrap();
@@ -360,18 +364,20 @@ fn no_work_starts_on_another_computer_for_an_agent_that_was_stopped_meanwhile() 
     let back = |at: &Path| {
         std::fs::copy(at.join("config"), at.join(".git/config")).unwrap();
     };
-    let (there, (fine, said)) = elsewhere(include, back);
-    assert!(!fine && said.contains("The person stopped this turn"), "{said}");
-    assert_eq!(there.hub.snapshot().threads, []);
+    for tool in ["delegate", "thread_start"] {
+        let (there, (fine, said)) = elsewhere(tool, include, back);
+        assert!(!fine && said.contains("The person stopped this turn"), "{said}");
+        assert_eq!(there.hub.snapshot().threads, []);
 
-    let (there, (fine, said)) = elsewhere(slow_folder, |_| ());
-    assert!(!fine && said.contains("The person stopped this turn"), "{said}");
-    let started = there.hub.snapshot().threads;
-    assert_eq!((started.len(), given(&there, WORK)), (1, 0));
-    assert!(!started[0].status.busy());
+        let (there, (fine, said)) = elsewhere(tool, slow_folder, |_| ());
+        assert!(!fine && said.contains("The person stopped this turn"), "{said}");
+        let started = there.hub.snapshot().threads;
+        assert_eq!((started.len(), given(&there, WORK)), (1, 0));
+        assert!(!started[0].status.busy());
+    }
 }
 
-fn started_late(old: bool, meanwhile: impl FnOnce(&Rig, &str)) -> (Rig, String, (bool, String)) {
+fn started_late(tool: &str, old: bool, meanwhile: impl FnOnce(&Rig, &str)) -> (Rig, String, (bool, String)) {
     let (here, there) = (rig(), rig());
     let (road, url) = Road::to(&there);
     let far = link_at(&here, &there, &url, "full");
@@ -381,7 +387,7 @@ fn started_late(old: bool, meanwhile: impl FnOnce(&Rig, &str)) -> (Rig, String, 
     let agent = Agent::of(&here, &id);
     let work = json!({"computer": far, "project": "repo", "prompt": WORK, "wait": false});
     let (new, said) = std::thread::scope(|scope| {
-        let asking = scope.spawn(|| agent.call("delegate", &work));
+        let asking = scope.spawn(|| agent.call(tool, &work));
         let world = while_read(&slow, || {
             here.hub.stop(&id).unwrap();
             here.hub.world()
@@ -394,14 +400,24 @@ fn started_late(old: bool, meanwhile: impl FnOnce(&Rig, &str)) -> (Rig, String, 
         drop(world);
         (new, asking.join().unwrap())
     });
+    let listed = here.hub.world().thread(&id).unwrap().helpers.clone();
+    let listed: Vec<_> = listed.into_iter().map(|h| h.thread).collect();
+    let kept = if tool == "delegate" {
+        vec![Some(new.clone())]
+    } else {
+        vec![]
+    };
+    assert_eq!(listed, kept);
     (there, new, said)
 }
 
 #[test]
 fn work_that_started_late_elsewhere_is_stopped_only_in_its_own_turn() {
-    let (there, new, (fine, said)) = started_late(false, |_, _| ());
-    assert!(!fine && said.ends_with("The person stopped this turn"), "{said}");
-    assert_eq!(cancels(&there, &new), 1);
+    for tool in ["delegate", "thread_start"] {
+        let (there, new, (fine, said)) = started_late(tool, false, |_, _| ());
+        assert!(!fine && said.ends_with("The person stopped this turn"), "{said}");
+        assert_eq!(cancels(&there, &new), 1);
+    }
 
     let next = |there: &Rig, new: &str| {
         ends(there, new);
@@ -421,11 +437,11 @@ fn work_that_started_late_elsewhere_is_stopped_only_in_its_own_turn() {
         is(there, new, Status::Working);
     };
     let late = [
-        (started_late(false, next), Status::Working),
-        (started_late(false, own), Status::Working),
-        (started_late(false, ended), Status::Idle),
-        (started_late(true, next), Status::Working),
-        (started_late(true, |_, _| ()), Status::Working),
+        (started_late("delegate", false, next), Status::Working),
+        (started_late("delegate", false, own), Status::Working),
+        (started_late("delegate", false, ended), Status::Idle),
+        (started_late("thread_start", true, next), Status::Working),
+        (started_late("delegate", true, |_, _| ()), Status::Working),
     ];
     for ((there, new, (fine, said)), status) in late {
         assert!(!fine && said.contains(&format!("as thread {new} on ")), "{said}");

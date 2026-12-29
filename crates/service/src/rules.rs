@@ -119,16 +119,14 @@ impl Hub {
                 std::thread::sleep(Duration::from_secs(3));
                 finisher.mind_settled();
                 finisher.mind_moves();
+                finisher.mind_helpers();
             }
         });
         std::thread::spawn(move || {
             let git = shed_ui_forge::fit::unfit();
             loop {
                 nurse.mark_online(now()).ok();
-                nurse.feel(Reading {
-                    git: git.clone(),
-                    ..Reading::now(&nurse.config.data)
-                });
+                nurse.feel(Reading::now(&nurse.config.data).with_git(&git));
                 std::thread::sleep(Duration::from_secs(30));
             }
         });

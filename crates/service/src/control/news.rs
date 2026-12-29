@@ -1,14 +1,16 @@
 use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
+use shed_ui_core::deed::EARLY;
 use shed_ui_core::home::plain;
 use shed_ui_core::shelf::top;
 use shed_ui_core::{Approval, Status, Thread};
 
 use crate::auth::hash;
-use crate::calls::EARLY;
 use crate::db::Record;
+use crate::far::Word;
 use crate::hub::{Live, World};
+use crate::now;
 
 const LONG: usize = 200;
 const AT_ONCE: usize = 20;
@@ -59,6 +61,26 @@ pub struct Line {
     /// For how many it stands, when a long list was put together; 0 for one.
     #[serde(default)]
     pub times: u32,
+    /// What it tells of an agent on another computer that works for the thread.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub far: Option<Word>,
+}
+
+impl Line {
+    /// The line for something that happened to an agent elsewhere.
+    pub fn from_afar(thread: &str, top: &str, word: Word) -> Option<Self> {
+        Some(Self {
+            id: 0,
+            thread: thread.to_owned(),
+            top: top.to_owned(),
+            kind: word.entry.what.kind()?,
+            at: now(),
+            card: None,
+            why: String::new(),
+            times: 0,
+            far: Some(word),
+        })
+    }
 }
 
 fn mark(card: &Approval) -> String {
@@ -128,6 +150,9 @@ fn happened(was: &Thread, record: &Record, open: &[&Approval]) -> Option<Found> 
 
 fn told(line: &Line, of: &Live, last: bool) -> String {
     let thread = &of.record.thread;
+    if let Some(word) = &line.far {
+        return word.for_control(&of.record);
+    }
     let because = if line.why.is_empty() {
         String::new()
     } else {
@@ -157,7 +182,7 @@ fn told(line: &Line, of: &Live, last: bool) -> String {
 }
 
 impl World {
-    fn top_of<'a>(&'a self, thread: &'a Thread) -> &'a Thread {
+    pub(crate) fn top_of<'a>(&'a self, thread: &'a Thread) -> &'a Thread {
         top(thread, |id| self.thread(id).ok())
     }
 
@@ -174,6 +199,7 @@ impl World {
         let open: Vec<&Approval> = cards(record, own).collect();
         let mut all = asked(record, &open);
         all.extend(happened(was, record, &open));
+        let asks = all.iter().any(|found| found.kind == Kind::Asks);
         let marks: Vec<String> = open.into_iter().map(mark).collect();
         let thread = &record.thread;
         let other = was.session.as_ref().is_some_and(|s| thread.session.as_ref() != Some(s));
@@ -185,6 +211,7 @@ impl World {
             let new: Vec<String> = new.collect();
             record.called.extend(new);
         }
+        record.logs(asks);
         let (thread, top) = (&record.thread, self.top_of(&record.thread));
         let line = |found: Found| Line {
             id: 0,
@@ -195,6 +222,7 @@ impl World {
             card: found.card,
             why: plain(&found.why, LONG),
             times: 0,
+            far: None,
         };
         all.into_iter().map(line).collect()
     }

@@ -1,3 +1,4 @@
+mod team;
 mod view;
 
 use std::collections::BTreeSet;
@@ -14,6 +15,7 @@ use crate::base::feature::{Feature, Key, Offer, Panel, Slash};
 use crate::base::here::{Here, News, View, Wish};
 use crate::base::paper::{self, Kept, Paper, SIDE as SIDE_KEY, leaves};
 use crate::base::part::{Asks, Part, Slot, on, open};
+use crate::base::posts::{Posts, settled, take_back};
 use crate::base::returned::{Back, give_back};
 use crate::base::text::Parsed;
 
@@ -59,8 +61,9 @@ pub struct Aside {
     folds: BTreeSet<u64>,
     starting: bool,
     empty: bool,
+    earlier: bool,
     scroll: ScrollHandle,
-    _held: Subscription,
+    _held: [Subscription; 2],
 }
 
 impl Asks for Aside {
@@ -78,17 +81,21 @@ impl Part for Aside {
             here,
             shown: None,
             held: None,
-            _held: cx.subscribe_in(&field, window, |this: &mut Self, _, event, window, cx| match event {
-                FieldEvent::Changed => this.write_down(cx),
-                FieldEvent::Submit => this.submit(window, cx),
-                FieldEvent::Escape => this.wish(Wish::Dismiss, cx),
-                _ => {}
-            }),
+            _held: [
+                cx.subscribe_in(&field, window, |this: &mut Self, _, event, window, cx| match event {
+                    FieldEvent::Changed => this.write_down(cx),
+                    FieldEvent::Submit => this.submit(window, cx),
+                    FieldEvent::Escape => this.wish(Wish::Dismiss, cx),
+                    _ => {}
+                }),
+                cx.observe_global::<Posts>(|_, cx| cx.notify()),
+            ],
             field,
             parsed: Parsed::default(),
             folds: BTreeSet::new(),
             starting: false,
             empty: false,
+            earlier: false,
             scroll: ScrollHandle::new(),
         }
     }
@@ -329,7 +336,7 @@ impl Aside {
                 this.starting = false;
             }
             match result {
-                Ok(Reply::Thread { thread }) if here => this.pick(Some(thread.id), window, cx),
+                Ok(Some(Reply::Thread { thread })) if here => this.pick(Some(thread.id), window, cx),
                 Ok(_) => {}
                 Err(why) if here => this.refused(text, None, why, cx),
                 Err(why) => put_aside(text, Some(why), cx),
@@ -341,6 +348,23 @@ impl Aside {
                 put_aside(gone, Some(why), cx);
             }
         });
+    }
+
+    fn take_letter(&mut self, once: &str, edit: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let kept = match take_back(once, cx) {
+            Ok((kept, _)) => kept,
+            Err(why) => return self.notice(why, false, cx),
+        };
+        let empty = self.field.read(cx).text().trim().is_empty();
+        if edit && empty && self.held.as_ref() == Some(&kept.to) {
+            self.field.update(cx, |c, cx| c.set(kept.text.clone(), cx));
+            self.write_down(cx);
+            self.focus(window, cx);
+        } else if edit {
+            put_aside(kept.text.clone(), None, cx);
+        }
+        settled(&kept, cx);
+        cx.notify();
     }
 
     fn put_away(&mut self, thread: String, window: &Window, cx: &mut Context<Self>) {

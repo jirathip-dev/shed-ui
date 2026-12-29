@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 use shed_ui_core::call::StartThread;
 use shed_ui_core::shelf::group_name;
-use shed_ui_core::{Access, Agent, Body, Reply, Status, Thread};
+use shed_ui_core::{Access, Agent, Body, Reply, Stand, Thread};
 
 use super::{Tool, flag, text};
 use crate::calls::Since;
@@ -197,12 +197,13 @@ fn list(hub: &Arc<Hub>, own: &str, given: &Value) -> Result<String, Error> {
         writeln!(out, "- {}: {}", agent.id, models.join(", "))?;
     }
     out.push_str("\nThreads:\n");
-    let mut threads: Vec<&Thread> = world.threads.values().map(|l| &l.record.thread).collect();
-    threads.retain(|t| !t.archived && t.title.to_lowercase().contains(&query));
-    threads.sort_by_key(|t| std::cmp::Reverse(t.updated));
-    for thread in threads.into_iter().take(40) {
+    let mut records: Vec<&Record> = world.threads.values().map(|l| &l.record).collect();
+    records.retain(|r| !r.thread.archived && r.thread.title.to_lowercase().contains(&query));
+    records.sort_by_key(|r| std::cmp::Reverse(r.thread.updated));
+    for record in records.into_iter().take(40) {
+        let thread = &record.thread;
         let mark = if thread.id == own { ", this one" } else { "" };
-        let state = state(thread);
+        let state = state(record);
         let group = thread.group.as_ref().map_or_default(|g| format!(", in group {g}"));
         writeln!(
             out,
@@ -213,15 +214,16 @@ fn list(hub: &Arc<Hub>, own: &str, given: &Value) -> Result<String, Error> {
     Ok(out)
 }
 
-/// How a thread stands, in words.
-pub const fn state(thread: &Thread) -> &'static str {
-    match thread.status {
-        Status::Idle if thread.settled => "settled",
-        Status::Idle => "done",
-        Status::Starting => "starting",
-        Status::Working => "working",
-        Status::Approval => "waits for the person",
-        Status::Failed => "failed",
+/// How a thread stands, in one word for agents and programs.
+pub fn state(record: &Record) -> &'static str {
+    match record.outlook() {
+        Stand::NeedsYou => "waits for the person",
+        Stand::Failed => "failed",
+        Stand::Starting => "starting",
+        Stand::Stopped => "stopped",
+        Stand::Done if record.thread.settled => "settled",
+        Stand::Done => "done",
+        _ => "working",
     }
 }
 
@@ -342,7 +344,8 @@ impl World {
         mine.cloned().collect()
     }
 
-    fn may_begin(&self, own: &str, access: Access, task: bool, since: Since) -> Result<(), Error> {
+    /// Whether the agent of a thread may start another one now, as a helper when it is a `task`.
+    pub fn may_begin(&self, own: &str, access: Access, task: bool, since: Since) -> Result<(), Error> {
         self.still(own, since)?;
         if self.thread(own)?.access < access {
             return fail("The person changed what this thread may do. Try again");
@@ -350,8 +353,10 @@ impl World {
         if task { self.room_under(own) } else { Ok(()) }
     }
 
-    fn room_under(&self, above: &str) -> Result<(), Error> {
-        let running = self.tasks(above).into_iter().filter(|t| t.status.busy()).count();
+    /// Whether one more agent may work for a thread.
+    pub fn room_under(&self, above: &str) -> Result<(), Error> {
+        let here = self.tasks(above).into_iter().filter(|t| t.status.busy()).count();
+        let running = here + self.thread(above)?.helpers.iter().filter(|h| h.runs()).count();
         if running >= AT_ONCE {
             return fail(format!(
                 "{running} agents already work for one thread. Wait for one first"
@@ -428,12 +433,12 @@ impl Hub {
         }
     }
 
-    /// Whether its agent works or a message waits for it.
+    /// Whether its agent works, or goes on by itself with a message or after a usage limit.
     pub fn working(&self, id: &str) -> Result<bool, Error> {
         let mut world = self.world();
-        let live = world.live(id)?;
-        let waits = live.record.goes_on().is_some();
-        Ok(live.record.thread.status.busy() || waits)
+        let record = &world.live(id)?.record;
+        let stand = record.outlook();
+        Ok(record.thread.status.busy() || !(stand.over() || stand == Stand::NeedsYou))
     }
 
     fn told_when_done(&self, own: &str, id: &str) -> Result<String, Error> {
@@ -458,8 +463,9 @@ impl Hub {
 
     fn told_of(&self, id: &str) -> Result<String, Error> {
         let (thread, path) = self.written(id)?;
-        let last = {
+        let (last, state) = {
             let mut world = self.world();
+            let state = state(&world.live(id)?.record);
             let items = &world.fold(id)?.items;
             let said = |b: &Body| {
                 if let Body::Assistant { text } = b {
@@ -468,19 +474,15 @@ impl Hub {
                     None
                 }
             };
-            items.iter().rev().find_map(|i| said(&i.body)).unwrap_or_default()
+            let last = items.iter().rev().find_map(|i| said(&i.body));
+            (last.unwrap_or_default(), state)
         };
-        let mut out = format!(
-            "Thread {id} \"{}\": {}\nFolder: {}\n",
-            thread.title,
-            state(&thread),
-            thread.cwd
-        );
+        let mut out = format!("Thread {id} \"{}\": {state}\nFolder: {}\n", thread.title, thread.cwd);
         if let Some(branch) = &thread.branch {
             writeln!(out, "Branch: {branch}")?;
         }
         writeln!(out, "Whole conversation: {}", path.display())?;
-        if let Some(why) = &thread.error {
+        if let Some(why) = thread.error.as_ref().filter(|_| state != "stopped") {
             writeln!(out, "It failed: {why}")?;
         }
         write!(out, "\nIts last answer:\n\n{last}")?;

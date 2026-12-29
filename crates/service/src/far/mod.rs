@@ -1,11 +1,16 @@
 mod after;
 mod arrive;
 mod begin;
+mod crew;
+mod errand;
 mod held;
 mod room;
+mod seen;
 mod send;
 mod ssh;
 mod tools;
+mod watch;
+mod word;
 
 use std::path::Path;
 use std::time::Duration;
@@ -18,12 +23,15 @@ use shed_ui_core::Event;
 
 pub use after::{Way, brought};
 pub use arrive::{LARGEST, bring, given, take_file};
+pub use errand::{Entry, Errand};
 pub use room::{Weight, fleet};
+pub use seen::{helpers, start_name};
 pub use send::{Trip, Went};
 pub use ssh::{shell, warm};
 pub use tools::{ABOUT, CARRIED, carried};
+pub use watch::Desk;
+pub use word::Word;
 
-use crate::config::host;
 use crate::hub::Hub;
 use crate::outside::{Ask, Back, Door, Level, Me};
 use crate::{Error, fail};
@@ -116,7 +124,7 @@ impl Hub {
         let ask = Ask {
             code: code.to_owned(),
             from: self.own_id(),
-            name: host(),
+            name: self.config.called(),
             level,
             back,
         };
@@ -137,12 +145,14 @@ impl Hub {
             token: me.token,
             ssh: None,
         };
-        let world = self.world();
+        let mut world = self.world();
         let mut all: Vec<Computer> = world.db.get(PLACE)?.unwrap_or_default();
         all.retain(|c| c.id != new.id);
         all.push(new.clone());
         all.sort_by_key(|c| c.name.to_lowercase());
         world.db.set(PLACE, &all)?;
+        world.away.remove(&new.id);
+        world.follow_links()?;
         self.emit(Event::Resync);
         Ok((new, me.trouble))
     }
@@ -153,10 +163,12 @@ impl Hub {
         let told = client(QUICK)?.delete(format!("{}/outside/link", gone.url));
         told.bearer_auth(&gone.token).send().ok();
         {
-            let world = self.world();
+            let mut world = self.world();
             let mut all: Vec<Computer> = world.db.get(PLACE)?.unwrap_or_default();
             all.retain(|c| c.id != gone.id);
             world.db.set(PLACE, &all)?;
+            world.away.remove(&gone.id);
+            world.follow_links()?;
         }
         self.emit(Event::Resync);
         Ok(())
@@ -177,14 +189,24 @@ impl Computer {
     }
 
     fn call_within(&self, limit: Duration, most: Level, tool: &str, given: &Value) -> Result<Value, Error> {
-        let door = Door {
+        let door = self.door(limit, most)?;
+        door.call(tool, given)
+            .map_err(|e| Error(format!("{}: {}", self.name, e.0)))
+    }
+
+    fn begin(&self, most: Level, tool: &str, given: &Value) -> Result<Result<Value, Error>, Error> {
+        let told = |e: Error| Error(format!("{}: {}", self.name, e.0));
+        let door = self.door(SLOW, most)?;
+        Ok(door.reach(tool, given).map_err(told)?.map_err(told))
+    }
+
+    fn door(&self, limit: Duration, most: Level) -> Result<Door, Error> {
+        Ok(Door {
             url: format!("{}/mcp", self.url),
             token: self.token.clone(),
             client: client(limit)?,
             most: Some(most.min(self.level)),
-        };
-        door.call(tool, given)
-            .map_err(|e| Error(format!("{}: {}", self.name, e.0)))
+        })
     }
 
     fn projects(&self, most: Level) -> Result<Vec<Value>, Error> {

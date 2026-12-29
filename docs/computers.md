@@ -49,11 +49,36 @@ The service works on a Linux computer as it does on a Mac. It needs Git 2.31 or 
 
 The tool `computers` lists the linked ones. With one as `computer`, the tools `delegate`, `threads`, `thread_start`, `thread_read`, `thread_send`, `thread_stop` and `thread_change` work there. An agent never gets more there than the link allows, and never more than its own thread may do here. The project is found by the repository it comes from, so the folders can have different names. The other computer has its own copy, so an agent has to push what the work there needs.
 
+### Agents that work there for a thread here
+
+An agent that a thread hands work to with `delegate` stays part of that thread. The list "Agents" beside the thread holds the ones on this computer and on others: the title, the computer, what it does and for how long. The ones that are done are under "Previous agents". A click opens the agent's thread, wherever it runs.
+
+| | |
+| --- | --- |
+| It asks for something | The thread here shows "Needs you", also on Home and in an alert, and says on which computer to answer |
+| It is done, fails, asks or is stopped there | The agent here is told of each event once, when its turn is over: two questions are two events. Not when it waited for the answer or read it already. The control thread hears when it asks or fails, as with helpers here |
+| It rests | Only then it is over: nothing runs or is queued there, and it does not go on by itself after a usage limit. That computer decides it. Stopped is not called done |
+| Another thread, or you, write to it | It is followed again for the thread that started it, and that one is told |
+| The computer does not answer | The list says so and keeps what was known last. Nothing is started a second time |
+| The answer to a start or a message is lost | Each has a name that is saved before it is sent. shed-ui asks what became of that name and never sends it again. When it did not arrive after five minutes, the agent here is told so |
+| An older shed-ui there can't say that | After five minutes the row says "Not known whether it began on" that computer. It counts as over, and a click shows what is there. The agent here is told the same |
+| It is done and gets a message | It is at work again, and takes a place like a new one |
+| You stop the thread here | The agents elsewhere work on. The list offers to stop them, each only in the turn it was in when you saw the offer. The agent here hears of them again when you go on |
+| The thread is to move to another computer | Not while one of them works or something is still to be told, also when its computer does not answer. The reason says which |
+| How many at once | Eight for each thread, on all computers together |
+| The computer is forgotten, or its link may only read or was ended there | The agent moves to "Previous agents". Nothing more is heard of it, and what was not told yet is told to nobody |
+
+A linked computer hears all the time only of threads it started itself, and only over a link that may do more than read. With an older shed-ui there, this computer asks every 20 seconds.
+
+A thread that another computer started keeps a log for it: that it asked, failed, was done or was stopped, each under a number and in the same save as the change. The other computer keeps the last number it has, and asks which of the names it sent have arrived. So nothing is lost or told twice, whichever of the two starts again in between. When the numbers there went back, it begins again from how the thread stands. `far/errand.rs` has the rules, `Record.words` what an agent still has to be told.
+
 When you name a computer that is not linked, the agent can put a card for it in the thread.
 
 ## Start a thread there
 
 Once a computer is linked, a new thread has a choice of where it starts, next to the project. It needs a link that may do more than read. The thread begins at the same commit as here, so push that first. Without a worktree it works in the folder the project has there, as it is. Attachments go along. The page of the thread there opens.
+
+When the answer of that computer gets lost, your message keeps waiting and is asked for again under the same name, so it starts once. A real refusal gives it back to you. An older shed-ui there can't tell a repeated start: then the message comes back at once and says to look there first.
 
 The project has to be there too. With full access, Add a project on the computer's page clones it, beside the other projects.
 

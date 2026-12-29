@@ -93,12 +93,19 @@ impl std::fmt::Display for Error {
 impl std::error::Error for Error {}
 
 const DATABASE: &str = "database: ";
+const OPEN: &str = "not known yet: ";
 
 impl Error {
-    /// Whether the service itself failed, so that this says nothing about what was asked.
+    /// One that leaves open whether it was done, so that it is asked again under the same name.
+    #[must_use]
+    pub fn open(why: &str) -> Self {
+        Self(format!("{OPEN}{why}"))
+    }
+
+    /// Whether this says nothing about what was asked: the service itself failed, or nobody knows yet whether it was done.
     #[must_use]
     pub fn is_own(&self) -> bool {
-        self.0.starts_with(DATABASE)
+        self.0.starts_with(DATABASE) || self.0.starts_with(OPEN)
     }
 }
 

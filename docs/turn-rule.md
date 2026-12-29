@@ -84,6 +84,7 @@ What a person sends starts at once when no turn runs. **Everything that starts b
 | A message of another agent, or of an app outside | `send_itself` | it is queued |
 | "Continue where you left off" after a usage limit | `accept_itself`, when the thread is still at its limit, due and not stopped | nothing is sent. The service looks again |
 | News of a pull request | `accept_itself`, when the thread still watches the same one | nothing is sent or noted. The next look tells it |
+| News of the agents that work for it on other computers | `tell_of_helpers`, which notes in one step that it was told and queues it for `send_due` | nothing is told or noted. After a stop it is told only when the person goes on |
 | A move to another computer that was planned for the end of the turn | `claim`, when the move is still planned | nothing moves. The service looks again. After a stop that was taken or had no answer the thread stays here and says so |
 
 A new thread has nothing to hold back: a side chat, the work an agent hands to another one, a task with a new thread each time. An answer to an agent's tool call is no prompt.
@@ -99,6 +100,7 @@ A new thread has nothing to hold back: a side chat, the work an agent hands to a
 | `rests` on a waiting prompt: it was queued when the thread was stopped | a stop that was taken or had no answer; shed not taking a prompt; the service stopping while a prompt was on its way | the person goes on |
 | `by_hand` on a waiting prompt: the agent may have it already, or it was meant for another computer | the agent being gone with B open; shed saying that B did not get into the turn (`failed`); a move that did not happen | "Send now" or Resume on that prompt |
 | `parked` on the thread: it neither moves nor goes on after a usage limit | a stop that was taken or had no answer | the person goes on, or plans a move |
+| `left` on an agent elsewhere, and `rests` on what its thread still has to be told: nothing of it is told here | a stop that was taken or had no answer | the person goes on |
 | `asked`: the marks of the stops that are meant for the turn | Stop, and the 2 minutes | a refusal, only its own; the end of the turn; a turn that the person begins; a message of the person that goes into the turn, or "Send now", unless an answer is still awaited |
 | `going`: a move is planned | the person | a message of the person, also one that goes into the turn; "stay here"; the move itself. When it can't move, its words stay in the queue and a note says why |
 

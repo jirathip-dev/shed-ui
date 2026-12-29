@@ -13,7 +13,6 @@ use shed_ui_forge::parcel::{self, Berth};
 use super::after::{fresh, receipt};
 use super::repository;
 use super::send::{Arrived, Code, Load};
-use crate::config::host;
 use crate::db::{Carry, Held, Record};
 use crate::hub::{Hub, Live, Seat};
 use crate::outside::{Level, Outsider};
@@ -170,7 +169,7 @@ impl Hub {
             return fail(format!(
                 "{} is not installed on {}",
                 fmt::agent_name(&load.agent),
-                host()
+                self.config.called()
             ));
         };
         let known = |m: &String| agent.models.iter().any(|k| k.id == *m);

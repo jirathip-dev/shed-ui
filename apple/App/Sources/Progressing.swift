@@ -44,6 +44,7 @@ extension Glance.State {
         case .needsYou: .asking
         case .failed: .failed
         case .done: thread.unread && thread.finished != nil ? .done : .quiet
+        case .stopped: .quiet
         case .starting, .working, .reading, .writing, .testing, .reviewing: .working
         }
     }
@@ -58,7 +59,7 @@ extension Glance.Doing {
         case .testing: .testing
         case .reviewing: .reviewing
         case .working: .working
-        case .needsYou, .failed, .starting, .done: nil
+        case .needsYou, .failed, .starting, .done, .stopped: nil
         }
         guard let deed else { return nil }
         self.init(deed: deed, since: Date(timeIntervalSince1970: Double(standing.since)))

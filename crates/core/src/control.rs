@@ -87,7 +87,7 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::Moved;
+    use crate::Moved;
     use crate::{ListKind, ListOrder};
 
     fn store(control: bool) -> Store {

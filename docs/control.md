@@ -6,7 +6,7 @@ computer, and only a person can choose it: agents and other apps have no tool fo
 | What | How |
 |---|---|
 | Place | Above every list, in every order. No rule settles it, and it cannot be settled or snoozed. Archiving it makes it a normal thread, and so does a move to another computer once it arrived |
-| News | A saved list. A line comes on it when a thread fails, needs you, reaches its usage limit or is done, in the same save as that change. A helper counts for the thread it works for. The control thread's own helpers, and a thread that somebody stopped, are no news |
+| News | A saved list. A line comes on it when a thread fails, needs you, reaches its usage limit or is done, in the same save as that change. A helper counts for the thread it works for, also one on another computer: its line says on which one it is, and that only the person can answer it there. That a helper is done is told to the thread it works for and not here. The control thread's own helpers, and a thread that somebody stopped, are no news |
 | Its number | Every line gets a number that no other ever had or gets. A message names the numbers it carries, and only those leave the list |
 | Telling | One message for several lines, at most 20, the oldest first, each with a link. A line leaves the list only when the agent has that message. When something is over by then, the line says so |
 | When | Only while it rests: a minute after its last turn, with nothing waiting, no stop that is not settled, and not while you write to it, also right after a restart. At most one message in 5 minutes, which you can change |

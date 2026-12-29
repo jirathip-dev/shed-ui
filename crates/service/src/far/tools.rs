@@ -4,10 +4,11 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use shed_ui_core::mention::FAR_LINK;
-use shed_ui_core::{Access, Thread, mention};
+use shed_ui_core::{Access, Thread, fmt, mention};
 use shed_ui_forge::text as at;
 
 use super::Computer;
+use super::crew::once;
 use crate::calls::Since;
 use crate::hub::Hub;
 use crate::outside::Level;
@@ -27,10 +28,12 @@ pub const CARRIED: &[&str] = &[
 
 /// What agents read about the parameter that names one.
 pub const ABOUT: &str = "Do it on this linked computer: its name or id, from the tool computers. Left out: here. \
-    It has its own copy of the project, so push what the work there needs";
+    It has its own copy of the project, so push what the work there needs. With delegate and wait false you are told \
+    here when it is done, fails or needs the person";
 
 const PATIENCE: Duration = Duration::from_mins(20);
 const TURN: u64 = 15;
+const TOLD: &str = "this thread is told what becomes of it";
 
 struct Far<'a> {
     hub: &'a Arc<Hub>,
@@ -86,31 +89,36 @@ impl<'a> Far<'a> {
                 there.as_object_mut().and_then(|t| t.remove("computer"));
                 self.call("thread_change", &there).map(|t| said(&t))
             }
-            "thread_stop" => self.call("thread_stop", &json!({"thread": thread})).map(|t| said(&t)),
+            "thread_stop" => {
+                let done = self.call("thread_stop", &json!({"thread": thread}))?;
+                self.hub.stopped_there(&self.own.id, &self.computer.id, thread);
+                Ok(said(&done))
+            }
             "thread_read" if waits(false) => self.wait(thread),
             "thread_read" => self.read(thread),
             "thread_send" => {
-                self.still()?;
-                self.call("thread_send", &json!({"thread": thread, "text": text(given, "text")}))?;
+                let by = Some((self.own.id.as_str(), self.since));
+                let there = (&self.computer, self.most());
+                self.hub.send_there(by, there, thread, text(given, "text"))?;
                 if waits(false) {
                     self.wait(thread)
                 } else {
                     Ok("Sent".into())
                 }
             }
-            _ => {
-                let thread = self.start(given)?;
-                if tool == "delegate" && waits(true) {
+            "delegate" => {
+                let thread = self.delegate(given)?;
+                if waits(true) {
                     return self.wait(&thread);
                 }
-                let title = Some(text(given, "title"))
-                    .filter(|t| !t.is_empty())
-                    .unwrap_or("the thread");
-                Ok(format!(
-                    "Started as thread {thread} on {}. Read it with thread_read and the same computer. A link for the person: {}",
-                    self.computer.name,
-                    self.link(title, &thread)
-                ))
+                let told = "You are told here when it is done, fails or needs the person.";
+                Ok(format!("{} {told}", self.started(given, &thread)))
+            }
+            _ => {
+                let ask = self.ask(given)?;
+                self.still()?;
+                let thread = self.kept(&self.call("thread_start", &ask)?)?;
+                Ok(self.started(given, &thread))
             }
         }
     }
@@ -119,7 +127,47 @@ impl<'a> Far<'a> {
         mention::link(title, &format!("{FAR_LINK}{}/{thread}", self.computer.id))
     }
 
-    fn start(&self, given: &Value) -> Result<String, Error> {
+    fn started(&self, given: &Value, thread: &str) -> String {
+        let title = Some(text(given, "title")).filter(|t| !t.is_empty());
+        format!(
+            "Started as thread {thread} on {}. Read it with thread_read and the same computer. A link for the person: {}",
+            self.computer.name,
+            self.link(title.unwrap_or("the thread"), thread)
+        )
+    }
+
+    fn delegate(&self, given: &Value) -> Result<String, Error> {
+        let (own, mut ask) = (&self.own.id, self.ask(given)?);
+        let title = Some(text(given, "title")).filter(|t| !t.is_empty());
+        let title = title.map_or_else(|| fmt::title_from(text(given, "prompt")), str::to_owned);
+        let agent = Some(text(given, "agent"))
+            .filter(|a| !a.is_empty())
+            .unwrap_or(&self.own.agent);
+        let id = self
+            .hub
+            .enlist((&self.own, self.since), &self.computer, (&title, agent))?;
+        if let Some(ask) = ask.as_object_mut() {
+            ask.insert("once".into(), once(&id).into());
+        }
+        match self.computer.begin(self.most(), "thread_start", &ask) {
+            Ok(Ok(told)) => {
+                let thread = at(&told, "/structuredContent/thread");
+                let turn = told.pointer("/structuredContent/turn").and_then(Value::as_u64);
+                self.hub.began(own, &id, &thread, turn.unwrap_or_default())?;
+                self.kept(&told)
+            }
+            Ok(Err(no)) => {
+                self.hub.dismiss(own, &id)?;
+                Err(no)
+            }
+            Err(e) => fail(format!(
+                "{}. Nobody knows yet whether it started, so do not start it again: {TOLD}",
+                e.0
+            )),
+        }
+    }
+
+    fn ask(&self, given: &Value) -> Result<Value, Error> {
         if self.own.task {
             return fail("You already work for another agent. Do this yourself");
         }
@@ -140,13 +188,16 @@ impl<'a> Far<'a> {
                 }
             }
         }
-        self.still()?;
-        let begun = self.call("thread_start", &ask)?;
-        let thread = at(&begun, "/structuredContent/thread");
+        Ok(ask)
+    }
+
+    fn kept(&self, begun: &Value) -> Result<String, Error> {
+        let thread = at(begun, "/structuredContent/thread");
         let Err(stopped) = self.still() else { return Ok(thread) };
         let turn = begun.pointer("/structuredContent/turn").filter(|t| t.is_u64());
         if turn.is_some_and(|turn| {
             let only = json!({"thread": thread, "turn": turn});
+            self.hub.stopped_there(&self.own.id, &self.computer.id, &thread);
             self.call("thread_stop", &only).is_ok()
         }) {
             return Err(stopped);
@@ -170,6 +221,9 @@ impl<'a> Far<'a> {
 
     fn shown(&self, thread: &str, told: &Value) -> String {
         let title = at(told, "/structuredContent/title");
+        if let Some(told) = told.get("structuredContent") {
+            self.hub.read_there(&self.own.id, &self.computer.id, thread, told);
+        }
         format!(
             "On {}, {}\n\n{}",
             self.computer.name,

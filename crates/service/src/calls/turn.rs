@@ -256,7 +256,7 @@ impl Hub {
             }
         };
         let live = world.live(&id)?;
-        let (thread, turn) = (live.record.thread.clone(), live.began);
+        let (thread, turn) = (live.record.thread.clone(), live.record.began);
         drop(world);
         let group = start.group.clone();
         if !matches!(seat, Seat::Pull { .. }) {

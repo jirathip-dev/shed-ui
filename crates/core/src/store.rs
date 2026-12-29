@@ -367,7 +367,7 @@ impl Store {
         Raised::new(&self.snapshot.threads.iter().collect::<Vec<_>>())
     }
 
-    fn rows<'a>(&'a self, calls: &Raised<'_>, query: &str, project: Option<&str>) -> Vec<Row<'a>> {
+    fn rows<'a>(&'a self, calls: &'a Raised<'_>, query: &str, project: Option<&str>) -> Vec<Row<'a>> {
         let query = query.trim().to_lowercase();
         let has = |text: &str| text.to_lowercase().contains(&query);
         let named = self.snapshot.projects.iter().filter(|p| has(&p.name));
@@ -387,7 +387,8 @@ impl Store {
     /// The threads that match `query`, in `project` when one is given, sorted into the sidebar's sections.
     #[must_use]
     pub fn sections(&self, query: &str, project: Option<&str>) -> Sections {
-        let mut rows = self.rows(&self.calls(), query, project);
+        let calls = self.calls();
+        let mut rows = self.rows(&calls, query, project);
         let heights = Heights::new(rows.iter().map(|r| r.thread));
         rows.sort_by_cached_key(|r| heights.key(r.thread));
         let mut out = Sections::default();

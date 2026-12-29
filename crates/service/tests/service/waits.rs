@@ -3,8 +3,8 @@ use crate::own::Agent;
 use crate::rig::{Rig, allow, rig, until};
 use serde_json::json;
 use shed_ui_client::{Error, Link, Session};
+use shed_ui_core::Moved;
 use shed_ui_core::call::StartThread;
-use shed_ui_core::model::Moved;
 use shed_ui_core::{BoardCall, Poke, Slab, ThreadCall};
 
 fn kept_files(rig: &Rig) -> usize {
@@ -22,23 +22,28 @@ fn what_was_refused_stays_refused_also_when_the_phone_forgot_that() {
         });
         rig.hub.edit(&thread, |r| r.thread.moved = moved).unwrap();
     };
-    let port = free();
-    let phone = away(&rig, port);
+    let (between, phone) = through(&rig);
+    between.go_away(true);
+    until("the service is away", || (phone.link() != Link::Online).then_some(()));
     let write = |phone: &Session| {
         let sent = phone.post(send(&thread, "And the hall").into(), Vec::new());
         rig.runtime.block_on(sent)
     };
-    write(&phone).unwrap();
+    assert_eq!(write(&phone).unwrap(), None);
+    moved(true);
+    between.hold("And the hall");
+    between.go_away(false);
+    phone.retry();
+    between.wait();
     let full = rig.dir.path().join("phone/letters.json.half");
     std::fs::create_dir(&full).unwrap();
-    moved(true);
-    back(&rig, port);
+    between.release();
     let why = |phone: &Session| until("the reason", || phone.letters().first()?.refused.clone());
     let first = why(&phone);
     drop(phone);
     std::fs::remove_dir(&full).unwrap();
     moved(false);
-    let phone = away(&rig, port);
+    let phone = away(&rig, between.port);
     assert_eq!(phone.letters()[0].refused, None);
     assert_eq!(why(&phone), first);
     assert_eq!(prompted(&rig, "And the hall"), 0);

@@ -22,7 +22,7 @@ pub use git::{Commit, DiffScope, GitCall};
 pub use glass::GlassCall;
 pub use limit::LimitCall;
 pub use page::PageCall;
-pub use project::ProjectCall;
+pub use project::{Dir, Found, Inside, ProjectCall};
 pub use shelf::ShelfCall;
 pub use terminal::TerminalCall;
 pub use thread::{Picked, StartThread, ThreadCall};
@@ -118,6 +118,8 @@ impl Command {
 pub enum Reply {
     Done,
     Project { project: Box<Project> },
+    Found { found: Found },
+    Inside { inside: Inside },
     Thread { thread: Box<Thread> },
     Detail { detail: Box<Detail> },
     Git { git: Git },
@@ -157,6 +159,11 @@ mod tests {
                 r#"{"area":"thread","do":"stop","thread":"t"}"#,
             ),
             (DeviceCall::List.into(), r#"{"area":"device","do":"list"}"#),
+            (ProjectCall::Find.into(), r#"{"area":"project","do":"find"}"#),
+            (
+                ProjectCall::Look { path: None }.into(),
+                r#"{"area":"project","do":"look","path":null}"#,
+            ),
         ] {
             assert_eq!(serde_json::to_string(&command).unwrap(), wire);
             assert_eq!(serde_json::from_str::<Command>(wire).unwrap(), command);
@@ -164,5 +171,47 @@ mod tests {
         let start = Command::from(ThreadCall::Start(StartThread::default()));
         let wire = serde_json::to_string(&start).unwrap();
         assert_eq!(serde_json::from_str::<Command>(&wire).unwrap(), start);
+    }
+
+    #[test]
+    fn folders_are_told_under_their_own_names() {
+        let dir = Dir {
+            name: "atlas".into(),
+            git: true,
+            used: Some(7),
+            ..Dir::default()
+        };
+        let found = Found {
+            projects: vec![dir.clone()],
+            all: true,
+        };
+        let inside = Inside {
+            folders: vec![dir],
+            ..Inside::default()
+        };
+        for (reply, start) in [
+            (Reply::Found { found }, r#"{"reply":"found","found":{"projects":[{"#),
+            (Reply::Inside { inside }, r#"{"reply":"inside","inside":{"path":"#),
+        ] {
+            let wire = serde_json::to_string(&reply).unwrap();
+            assert!(wire.starts_with(start), "{wire}");
+            assert_eq!(serde_json::from_str::<Reply>(&wire).unwrap(), reply);
+        }
+    }
+
+    #[test]
+    fn what_was_chosen_for_a_new_thread_can_be_chosen_again() {
+        let start = StartThread {
+            agent: "one".into(),
+            model: Some("large".into()),
+            effort: Some("high".into()),
+            access: crate::Access::Full,
+            worktree: true,
+            ..StartThread::default()
+        };
+        let choices = start.choices();
+        assert_eq!(choices.agent.as_deref(), Some("one"));
+        assert_eq!((choices.model, choices.effort), (start.model, start.effort));
+        assert_eq!((choices.access, choices.worktree), (start.access, true));
     }
 }

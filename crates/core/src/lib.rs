@@ -15,6 +15,7 @@ pub mod folders;
 mod git;
 pub mod glass;
 pub mod graph;
+pub mod helpers;
 pub mod highlight;
 pub mod home;
 pub mod job;
@@ -52,15 +53,16 @@ pub const TUNNEL: &str = "shed-ui-tunnel";
 pub use applet::Applet;
 pub use board::{Board, Poke, Push, Slab};
 pub use call::{
-    AppletCall, BoardCall, BrowserCall, Command, DeviceCall, FilesCall, GitCall, GlassCall, LimitCall, PageCall,
-    ProjectCall, Reply, ShelfCall, TerminalCall, ThreadCall, WriteCall,
+    AppletCall, BoardCall, BrowserCall, Command, DeviceCall, Dir, FilesCall, Found, GitCall, GlassCall, Inside,
+    LimitCall, PageCall, ProjectCall, Reply, ShelfCall, TerminalCall, ThreadCall, WriteCall,
 };
 pub use crew::Hand;
 pub use deed::{Before, Deed, Doing, Stand};
-pub use fleet::Fleet;
+pub use fleet::{Fleet, Moved};
 pub use git::*;
 pub use glass::{Glass, Touch};
 pub use graph::Graph;
+pub use helpers::{Helper, Team, Worker};
 pub use home::Home;
 pub use job::{Did, Job, Work};
 pub use linked::{Linked, Pull, Pulls, Tie};

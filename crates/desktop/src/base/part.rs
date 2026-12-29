@@ -1,20 +1,15 @@
 use std::rc::Rc;
-use std::sync::Arc;
-use std::time::Duration;
 
 use gpui::prelude::*;
-use gpui::{Action, AnyElement, App, Context, Div, Entity, ListState, Window};
+use gpui::{Action, AnyElement, App, AsyncApp, Context, Div, Entity, ListState, Window};
 use serde::Serialize;
-use shed_ui_client::Session;
 use shed_ui_core::{Action as Act, Applet, Board, Command, PageCall, Reply, Sketch};
 
 use crate::base::apart::own_window;
 use crate::base::here::{Dialog, Here, News, View, Wish};
 use crate::base::paper::answered;
+use crate::base::posts::post;
 use crate::base::prefs::Prefs;
-
-const PAUSE: Duration = Duration::from_secs(3);
-const OPEN: &str = "No answer from the service yet. Your message is kept, and arrives once when it is back";
 
 /// A page shown inside a thread.
 #[derive(Clone)]
@@ -171,68 +166,65 @@ pub trait Asks: Sized + 'static {
         then: impl FnOnce(&mut Self, Result<Reply, String>, &mut Window, &mut Context<Self>) + 'static,
         gone: impl FnOnce(Result<Reply, String>, &mut App) + 'static,
     ) {
+        let session = self.here().read(cx).session.clone();
         let command = command.into();
-        self.work_until(
-            move |session| session.call(command.clone()),
-            false,
-            window,
-            cx,
-            then,
-            gone,
-        );
+        let work = cx.background_executor().spawn(async move {
+            let session = session.ok_or("The service is not running yet")?;
+            session.call(command).map_err(|e| e.to_string())
+        });
+        self.hand_in(async move |_| work.await, window, cx, then, gone);
     }
 
     fn send_safely(
         &self,
         (once, command): (String, Command),
         window: &Window,
-        cx: &Context<Self>,
-        then: impl FnOnce(&mut Self, Result<Reply, String>, &mut Window, &mut Context<Self>) + 'static,
-        gone: impl FnOnce(Result<Reply, String>, &mut App) + 'static,
+        cx: &mut Context<Self>,
+        then: impl FnOnce(&mut Self, Result<Option<Reply>, String>, &mut Window, &mut Context<Self>) + 'static,
+        gone: impl FnOnce(Result<Option<Reply>, String>, &mut App) + 'static,
     ) {
+        let session = self.here().read(cx).session.clone();
         let (name, last) = (once.clone(), once.clone());
-        let work = move |session: &Session| session.call_as(&name, command.clone());
-        let then = move |this: &mut Self, result, window: &mut Window, cx: &mut Context<Self>| {
+        let asked = session.as_ref().map(|s| s.store().asks());
+        let answer = post(name, command, cx);
+        let work = async move |_: &mut AsyncApp| {
+            let done = answer.await;
+            if let (Ok(Some(reply)), Some((session, asked))) = (&done, session.zip(asked)) {
+                session.learn(reply, asked);
+            }
+            done
+        };
+        let then = move |this: &mut Self,
+                         result: Result<Option<Reply>, String>,
+                         window: &mut Window,
+                         cx: &mut Context<Self>| {
+            let waits = matches!(result, Ok(None));
             then(this, result, window, cx);
-            answered(&once, cx);
+            if !waits {
+                answered(&once, cx);
+            }
         };
-        let gone = move |result, cx: &mut App| {
+        let gone = move |result: Result<Option<Reply>, String>, cx: &mut App| {
+            let waits = matches!(result, Ok(None));
             gone(result, cx);
-            answered(&last, cx);
+            if !waits {
+                answered(&last, cx);
+            }
         };
-        self.work_until(work, true, window, cx, then, gone);
+        self.hand_in(work, window, cx, then, gone);
     }
 
-    fn work_until(
+    fn hand_in<T: 'static>(
         &self,
-        ask: impl Fn(&Session) -> Result<Reply, shed_ui_client::Error> + Send + Sync + 'static,
-        again: bool,
+        work: impl AsyncFnOnce(&mut AsyncApp) -> T + 'static,
         window: &Window,
         cx: &Context<Self>,
-        then: impl FnOnce(&mut Self, Result<Reply, String>, &mut Window, &mut Context<Self>) + 'static,
-        gone: impl FnOnce(Result<Reply, String>, &mut App) + 'static,
+        then: impl FnOnce(&mut Self, T, &mut Window, &mut Context<Self>) + 'static,
+        gone: impl FnOnce(T, &mut App) + 'static,
     ) {
-        let (here, own, ask) = (self.here().clone(), window.window_handle(), Arc::new(ask));
-        let session = here.read(cx).session.clone();
+        let own = window.window_handle();
         cx.spawn(async move |this, cx| {
-            let mut told = false;
-            let result = loop {
-                let Some(session) = session.clone() else {
-                    break Err("The service is not running yet".to_owned());
-                };
-                let ask = Arc::clone(&ask);
-                let one = cx.background_executor().spawn(async move { ask(&session) }).await;
-                match one {
-                    Err(why) if again && why.leaves_open() => {
-                        if !std::mem::replace(&mut told, true) {
-                            here.update(cx, |_, cx| cx.emit(Wish::Notice(OPEN.to_owned(), false)));
-                        }
-                        cx.background_executor().timer(PAUSE).await;
-                    }
-                    one => break one.map_err(|e| e.to_string()),
-                }
-            };
-            let mut waits = Some((result, then));
+            let mut waits = Some((work(cx).await, then));
             let told = own.update(cx, |_, window, cx| {
                 this.update(cx, |this, cx| {
                     if let Some((result, then)) = waits.take() {

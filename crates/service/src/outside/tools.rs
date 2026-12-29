@@ -11,7 +11,8 @@ use shed_ui_core::{Access, Project, Status, Thread};
 
 use super::{Level, Outsider};
 use crate::calls::spoken;
-use crate::db::Held;
+use crate::db::{Held, Record};
+use crate::far::start_name;
 use crate::hub::{Hub, Seat, World};
 use crate::own::{change_when, changes, flag, pick, state, stopped, text};
 use crate::{Error, fail};
@@ -60,7 +61,7 @@ pub const TOOLS: &[Tool] = &[
         },
         needs: &["thread"],
         level: Level::Read,
-        run: |hub, _, given| hub.shown(text(given, "thread"), number(given, "messages").unwrap_or(6)),
+        run: |hub, who, given| hub.shown(who, text(given, "thread"), number(given, "messages").unwrap_or(6)),
     },
     Tool {
         name: "thread_wait",
@@ -117,14 +118,7 @@ pub const TOOLS: &[Tool] = &[
         takes: || json!({"thread": {"type": "string", "description": "Its id"}, "text": {"type": "string"}}),
         needs: &["thread", "text"],
         level: Level::Ask,
-        run: |hub, who, given| {
-            let (id, text) = (text(given, "thread"), text(given, "text").to_owned());
-            hub.accept_itself(id, Held::new(text, Vec::new()), |world| {
-                who.reach(world, id)?;
-                world.has_room(id)
-            })?;
-            Ok(short("Sent", id))
-        },
+        run: send,
     },
     Tool {
         name: "thread_stop",
@@ -204,9 +198,10 @@ fn turn(given: &Value) -> Result<Option<u64>, Error> {
     }
 }
 
-fn told(thread: &Thread) -> Value {
+fn told(record: &Record) -> Value {
+    let thread = &record.thread;
     json!({
-        "id": thread.id, "title": thread.title, "status": state(thread), "project": thread.project,
+        "id": thread.id, "title": thread.title, "status": state(record), "project": thread.project,
         "folder": thread.cwd, "branch": thread.branch, "agent": thread.agent, "model": thread.model,
         "settled": thread.settled, "updated": thread.updated, "error": thread.error,
         "full_access": thread.access == Access::Full,
@@ -229,10 +224,10 @@ fn list(hub: &Arc<Hub>, _: &Outsider, given: &Value) -> Result<Said, Error> {
         "" => None,
         wanted => Some(project(&world.projects, wanted)?.id.clone()),
     };
-    let mut threads: Vec<&Thread> = world.threads.values().map(|l| &l.record.thread).collect();
-    threads.retain(|t| !t.archived && t.title.to_lowercase().contains(&query));
-    threads.retain(|t| only.is_none() || t.project == only);
-    threads.sort_by_key(|t| std::cmp::Reverse(t.updated));
+    let mut threads: Vec<&Record> = world.threads.values().map(|l| &l.record).collect();
+    threads.retain(|r| !r.thread.archived && r.thread.title.to_lowercase().contains(&query));
+    threads.retain(|r| only.is_none() || r.thread.project == only);
+    threads.sort_by_key(|r| std::cmp::Reverse(r.thread.updated));
     threads.truncate(60);
     let mut out = String::from("Projects:\n");
     for project in &world.projects {
@@ -245,8 +240,9 @@ fn list(hub: &Arc<Hub>, _: &Outsider, given: &Value) -> Result<Said, Error> {
         writeln!(out, "- {}: {}", agent.id, models.join(", "))?;
     }
     out.push_str("\nThreads:\n");
-    for thread in &threads {
-        writeln!(out, "- {}: {} ({})", thread.id, thread.title, state(thread))?;
+    for record in &threads {
+        let thread = &record.thread;
+        writeln!(out, "- {}: {} ({})", thread.id, thread.title, state(record))?;
     }
     let projects = world.projects.iter();
     let projects = projects.map(
@@ -272,7 +268,7 @@ fn list(hub: &Arc<Hub>, _: &Outsider, given: &Value) -> Result<Said, Error> {
     Ok(Said { text: out, data })
 }
 
-fn wait(hub: &Arc<Hub>, _: &Outsider, given: &Value) -> Result<Said, Error> {
+fn wait(hub: &Arc<Hub>, who: &Outsider, given: &Value) -> Result<Said, Error> {
     let id = text(given, "thread");
     let seconds = number(given, "seconds").unwrap_or(USUAL).clamp(1, LONGEST);
     let mut events = hub.listen();
@@ -285,7 +281,42 @@ fn wait(hub: &Arc<Hub>, _: &Outsider, given: &Value) -> Result<Said, Error> {
         let next = async { tokio::time::timeout(left.min(LOOK), events.recv()).await };
         tokio::runtime::Handle::current().block_on(next).ok();
     }
-    hub.shown(id, 1)
+    hub.shown(who, id, 1)
+}
+
+fn send(hub: &Arc<Hub>, who: &Outsider, given: &Value) -> Result<Said, Error> {
+    let (id, words) = (text(given, "thread"), text(given, "text").to_owned());
+    let once = Some(text(given, "once")).filter(|once| !once.is_empty());
+    let once = who.computer.as_ref().zip(once);
+    let once = once.map(|(from, once)| start_name(from, once));
+    let _alone = once.as_ref().map(|name| hub.doing.alone(name));
+    if let Some(name) = &once {
+        let mut world = hub.world();
+        who.reach(&world, id)?;
+        if world.live(id)?.record.took.contains(name) {
+            return Ok(short("Sent", id));
+        }
+    }
+    let prompt = Held {
+        once,
+        ..Held::new(words, Vec::new())
+    };
+    let mut last = 0;
+    hub.accept_itself(id, prompt, |world| {
+        who.reach(world, id)?;
+        let record = &world.live(id)?.record;
+        last = record
+            .log
+            .last()
+            .filter(|_| record.by == who.computer)
+            .map_or(0, |e| e.n);
+        world.has_room(id)
+    })?;
+    let mut said = short("Sent", id);
+    if let Some(data) = said.data.as_object_mut().filter(|_| last > 0) {
+        data.insert("last".into(), last.into());
+    }
+    Ok(said)
 }
 
 fn detailed(start: &mut StartThread, who: &Outsider, given: &Value) -> Result<(), Error> {
@@ -316,15 +347,15 @@ fn start(hub: &Arc<Hub>, who: &Outsider, given: &Value) -> Result<Said, Error> {
     let Some((from, once)) = who.computer.as_ref().zip(once) else {
         return start_as(hub, who, given, None);
     };
-    let name = format!("start {from} {}", once.chars().take(200).collect::<String>());
+    let name = start_name(from, once);
     let _alone = hub.doing.alone(&name);
     if let Some(thread) = hub.started(&name)? {
         return Ok(begun(&thread));
     }
-    start_as(hub, who, given, Some(name))
+    start_as(hub, who, given, Some(&name))
 }
 
-fn start_as(hub: &Arc<Hub>, who: &Outsider, given: &Value, name: Option<String>) -> Result<Said, Error> {
+fn start_as(hub: &Arc<Hub>, who: &Outsider, given: &Value, name: Option<&str>) -> Result<Said, Error> {
     let (named, part) = parted(text(given, "project"));
     let wanted = match named {
         "" => None,
@@ -358,12 +389,12 @@ fn start_as(hub: &Arc<Hub>, who: &Outsider, given: &Value, name: Option<String>)
     detailed(&mut start, who, given)?;
     let title = text(given, "title").to_owned();
     let (by, review) = (who.computer.clone(), flag(given, "review") == Some(true));
-    let named = |record: &mut crate::db::Record| {
+    let named = |record: &mut Record| {
         if !title.is_empty() {
             record.thread.title = title;
         }
         (record.by, record.review) = (by, review);
-        record.took.extend(name);
+        record.note_name(name);
     };
     let (thread, turn) = hub.launch_as(start, Seat::New, named, |_| Ok(()))?;
     let mut said = begun(&thread);
@@ -391,9 +422,13 @@ impl Outsider {
 }
 
 impl Hub {
-    fn shown(&self, id: &str, count: u64) -> Result<Said, Error> {
+    fn shown(&self, who: &Outsider, id: &str, count: u64) -> Result<Said, Error> {
         let mut world = self.world();
-        let thread = world.thread(id)?.clone();
+        let record = &world.live(id)?.record;
+        let thread = record.thread.clone();
+        let started = who.computer.is_some() && record.by == who.computer;
+        let read = record.log.last().filter(|_| started).map(|e| e.n);
+        let (state, mut data) = (state(record), told(record));
         let count = usize::try_from(count).unwrap_or(1).clamp(1, 200);
         let said = world.fold(id)?.items.iter().rev();
         let said = said.filter_map(|i| Some((i.at, spoken(&i.body)?)));
@@ -407,16 +442,11 @@ impl Hub {
             .collect();
         said.reverse();
         drop(world);
-        let mut out = format!(
-            "Thread {id} \"{}\": {}\nFolder: {}\n",
-            thread.title,
-            state(&thread),
-            thread.cwd
-        );
+        let mut out = format!("Thread {id} \"{}\": {state}\nFolder: {}\n", thread.title, thread.cwd);
         if let Some(branch) = &thread.branch {
             writeln!(out, "Branch: {branch}")?;
         }
-        if let Some(why) = &thread.error {
+        if let Some(why) = thread.error.as_ref().filter(|_| state != "stopped") {
             writeln!(out, "It failed: {why}")?;
         }
         for one in &said {
@@ -427,9 +457,9 @@ impl Hub {
             };
             write!(out, "\n## {who}\n\n{}\n", text(one, "text"))?;
         }
-        let mut data = told(&thread);
         if let Some(data) = data.as_object_mut() {
             data.insert("messages".into(), json!(said));
+            data.extend(read.map(|n| ("read".to_owned(), json!(n))));
         }
         Ok(Said { text: out, data })
     }

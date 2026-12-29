@@ -29,6 +29,11 @@ impl Kept {
     pub fn is_empty(&self) -> bool {
         self.text.trim().is_empty() && self.files.is_empty() && self.lost.is_empty()
     }
+
+    /// Whether nothing of this draft is missing from what was sent, also no file that still uploads.
+    pub fn covers(&self, draft: &Self) -> bool {
+        draft.lost.is_empty() && self.text.trim() == draft.text.trim() && self.files == draft.files
+    }
 }
 
 pub type Sheets = BTreeMap<String, Kept>;

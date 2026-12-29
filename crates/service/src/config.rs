@@ -3,6 +3,8 @@ use std::path::PathBuf;
 /// Where the service keeps its data and finds shed.
 #[derive(Debug, Clone)]
 pub struct Config {
+    /// What to call this computer; its own name when left out.
+    pub name: Option<String>,
     /// Where agents keep their own files.
     pub home: PathBuf,
     pub data: PathBuf,
@@ -23,6 +25,13 @@ pub struct Config {
     pub relay: Option<PathBuf>,
 }
 
+impl Config {
+    /// What this computer is called.
+    pub fn called(&self) -> String {
+        self.name.clone().unwrap_or_else(host)
+    }
+}
+
 fn scutil() -> Option<String> {
     let out = std::process::Command::new("/usr/sbin/scutil")
         .args(["--get", "ComputerName"])
@@ -39,7 +48,7 @@ fn on_linux(info: &str, network: &str) -> Option<String> {
     names.find(|n| !n.is_empty()).map(str::to_owned)
 }
 
-pub fn host() -> String {
+fn host() -> String {
     let name = if cfg!(target_os = "macos") {
         scutil()
     } else {

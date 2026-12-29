@@ -95,7 +95,7 @@ impl Hub {
     /// Make a folder with a repository in it and add it as a project.
     pub fn new_project(&self, name: &str, parent: &Path, publish: bool) -> Result<Reply, Error> {
         let at = publish::start(name, parent)?;
-        let reply = self.add_project(&at)?;
+        let reply = self.take_project(&at)?;
         if publish {
             let name = plain(name);
             let fresh = Fresh {

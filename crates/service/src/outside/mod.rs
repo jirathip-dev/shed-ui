@@ -15,7 +15,7 @@ use axum::response::{IntoResponse, Response};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-pub use cli::{Door, run as cli};
+pub use cli::{Door, ENDED, SILENT, run as cli};
 pub use door::{Gate, about, enter, given, register, resource, ticket};
 pub use link::{Ask, Back, Me, join, part};
 

@@ -1,8 +1,8 @@
 use shed_ui_core::call::{Picked, StartThread};
 use shed_ui_core::store::Sections;
 use shed_ui_core::{
-    Access, Approval, Before, Choice, Deed, Defaults, Doing, Hand, Limit, Linked, Moved, Pull, Pulls, Stand, Status,
-    Thread, ThreadCall, Tie, WorkedIn,
+    Access, Action, Approval, Before, Choice, Deed, Defaults, Doing, Hand, Helper, Limit, Linked, Moved, Pull, Pulls,
+    Stand, Status, Team, Thread, ThreadCall, Tie, WorkedIn, Worker,
 };
 
 #[uniffi::remote(Enum)]
@@ -200,7 +200,49 @@ pub struct Thread {
     pub finished: Option<u64>,
     pub merged: Option<u64>,
     pub agents: Vec<Hand>,
+    pub helpers: Vec<Helper>,
+    pub at_work: Vec<Hand>,
     pub repos: Vec<WorkedIn>,
+}
+
+#[uniffi::remote(Record)]
+pub struct Helper {
+    pub id: String,
+    pub computer: String,
+    pub on: String,
+    pub thread: Option<String>,
+    pub title: String,
+    pub agent: String,
+    pub model: Option<String>,
+    pub stand: Stand,
+    pub since: u64,
+    pub turn: u64,
+    pub unknown: bool,
+    pub lost: Option<u64>,
+    pub apart: bool,
+    pub left: bool,
+}
+
+#[uniffi::remote(Record)]
+pub struct Worker {
+    pub id: String,
+    pub title: String,
+    pub who: String,
+    pub stand: Stand,
+    pub word: String,
+    pub since: u64,
+    pub note: Option<String>,
+    pub lost: bool,
+    pub thread: Option<String>,
+    pub place: Option<String>,
+}
+
+#[uniffi::remote(Record)]
+pub struct Team {
+    pub count: String,
+    pub running: Vec<Worker>,
+    pub previous: Vec<Worker>,
+    pub offers: Vec<Action>,
 }
 
 #[uniffi::remote(Record)]
@@ -259,6 +301,7 @@ pub enum Stand {
     Testing,
     Reviewing,
     Done,
+    Stopped,
 }
 
 #[uniffi::remote(Record)]

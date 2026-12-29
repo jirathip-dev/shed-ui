@@ -17,6 +17,7 @@ pub mod noting;
 pub mod paper;
 pub mod part;
 pub mod picture;
+pub mod posts;
 pub mod prefs;
 pub mod returned;
 pub mod seeking;

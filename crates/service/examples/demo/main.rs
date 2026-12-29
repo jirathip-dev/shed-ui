@@ -1,6 +1,7 @@
 #![expect(clippy::print_stdout, reason = "the address and the code are for whoever ran it")]
 
 mod scenes;
+mod studio;
 
 use std::collections::BTreeSet;
 use std::error::Error;
@@ -209,6 +210,7 @@ fn script(shed: &Server, full: bool) {
     shed.handle(Method::Run, |w, p| {
         let params: RunParams = serde_json::from_value(p).unwrap_or_default();
         let agent = params.acp.is_some();
+        studio::learn(&params);
         let name = w.run(params)?.name;
         if agent {
             w.write(&name, "ACP session ready\n");
@@ -273,20 +275,24 @@ fn repository(dir: &Path, name: &str) -> Result<PathBuf, Box<dyn Error>> {
     Ok(repo)
 }
 
-#[tokio::main]
-async fn main() -> Result<(), Box<dyn Error>> {
-    let full = std::env::args().nth(2).is_some_and(|word| word == "full");
-    let port: u16 = std::env::args().nth(1).map_or(Ok(7797), |p| p.parse())?;
-    let dir = tempfile::tempdir()?;
-    let repo = repository(dir.path(), "hello")?;
-    let gh = dir.path().join("gh");
+struct Computer {
+    shed: Server,
+    hub: Arc<Hub>,
+    port: u16,
+}
+
+async fn computer(at: &Path, name: Option<&str>, wanted: u16, full: bool) -> Result<Computer, Box<dyn Error>> {
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", wanted)).await?;
+    let port = listener.local_addr()?.port();
+    let gh = at.join("gh");
     std::fs::write(&gh, GH)?;
     std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755))?;
     let shed = Server::start()?;
     script(&shed, full);
     let hub = Hub::open(Config {
-        home: dir.path().join("home"),
-        data: dir.path().join("data"),
+        name: name.map(str::to_owned),
+        home: at.join("home"),
+        data: at.join("data"),
         shed: shed.socket().to_owned(),
         gh,
         op: "op".into(),
@@ -298,28 +304,43 @@ async fn main() -> Result<(), Box<dyn Error>> {
     })?;
     Arc::clone(&hub).follow();
     Arc::clone(&hub).keep();
-    hub.call(
-        ProjectCall::Add {
-            path: repo.display().to_string(),
-        },
-        "local",
-    )?;
+    let app = router(Arc::clone(&hub));
+    tokio::spawn(async move { axum::serve(listener, app).await });
+    Ok(Computer { shed, hub, port })
+}
+
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn Error>> {
+    let full = std::env::args().nth(2).is_some_and(|word| word == "full");
+    let port: u16 = std::env::args().nth(1).map_or(Ok(7797), |p| p.parse())?;
+    let dir = tempfile::tempdir()?;
+    let repo = repository(dir.path(), "hello")?;
+    let own = computer(dir.path(), None, port, full).await?;
+    let hub = &own.hub;
+    let path = repo.display().to_string();
+    hub.call(ProjectCall::Add { path }, "local")?;
     let Reply::Code { code, .. } = hub.call(DeviceCall::PairingCode, "local")? else {
         return Err("no pairing code".into());
     };
+    let mut others = Vec::new();
     if full {
-        let (hub, at) = (Arc::clone(&hub), dir.path().to_owned());
-        let filled = tokio::task::spawn_blocking(move || scenes::fill(&hub, &at).map_err(|e| e.to_string()));
+        let at = dir.path().join("studio");
+        std::fs::create_dir(&at)?;
+        let studio = computer(&at, Some("Studio"), 0, true).await?;
+        let (here, there) = (Arc::clone(hub), (Arc::clone(&studio.hub), studio.port));
+        let at = dir.path().to_owned();
+        let filled = tokio::task::spawn_blocking(move || {
+            let done = scenes::fill(&here, &at).and_then(|()| studio::fill(&here, &there.0, there.1, &at));
+            done.map_err(|e| e.to_string())
+        });
         filled.await??;
+        others.push(studio);
     }
-    let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await?;
     println!(
         "address http://127.0.0.1:{port}\ncode {code}\ndata {}",
         dir.path().join("data").display()
     );
-    tokio::select! {
-        done = async { axum::serve(listener, router(hub)).await } => done?,
-        _ = tokio::signal::ctrl_c() => {}
-    }
+    tokio::signal::ctrl_c().await?;
+    drop((own.shed, others));
     Ok(())
 }

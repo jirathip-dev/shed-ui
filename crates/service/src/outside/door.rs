@@ -12,7 +12,6 @@ use serde_json::{Value, json};
 
 use super::{LIFE, Level};
 use crate::auth::{Pairing, hash, hex, new_token, sealed};
-use crate::config::host;
 use crate::hub::Hub;
 use crate::oauth::{page, plain, proof_of};
 use crate::{Error, fail, now};
@@ -242,7 +241,7 @@ fn guarded(status: StatusCode, body: Html<String>) -> Response {
     (status, rules, body).into_response()
 }
 
-fn form(client: &Client, said: &Said, trouble: &str) -> Html<String> {
+fn form(host: &str, client: &Client, said: &Said, trouble: &str) -> Html<String> {
     let kept = said.iter().filter(|(k, _)| *k != "pairing" && *k != "level");
     let kept: Vec<String> = kept
         .map(|(k, v)| format!("<input type=hidden name=\"{}\" value=\"{}\">", plain(k), plain(v)))
@@ -280,7 +279,7 @@ fn form(client: &Client, said: &Said, trouble: &str) -> Html<String> {
          <form method=post>{}{}<p>Make a code in shed-ui under Settings, Devices and other apps, and enter it here.</p>\
          <input name=pairing aria-label=Code autocomplete=off autofocus required><button>Allow</button></form></main>",
         plain(&client.name),
-        plain(&host()),
+        plain(host),
         plain(&back),
         kept.join(""),
         levels.join("")
@@ -291,7 +290,7 @@ fn form(client: &Client, said: &Said, trouble: &str) -> Html<String> {
 pub async fn enter(State(hub): State<Arc<Hub>>, request: Request) -> Response {
     let said = said(request.uri().query().unwrap_or_default());
     match hub.requested(&said) {
-        Ok(client) => guarded(StatusCode::OK, form(&client, &said, "")),
+        Ok(client) => guarded(StatusCode::OK, form(&hub.config.called(), &client, &said, "")),
         Err(e) => guarded(StatusCode::BAD_REQUEST, page("That did not work", &e.0)),
     }
 }
@@ -308,7 +307,7 @@ pub async fn given(State(hub): State<Arc<Hub>>, body: String) -> Response {
     let done = tokio::task::spawn_blocking(move || own.agreed(&kept)).await;
     match done.unwrap_or_else(|_| fail("That did not work")) {
         Ok(back) => (StatusCode::SEE_OTHER, [(LOCATION, back)]).into_response(),
-        Err(e) => guarded(StatusCode::FORBIDDEN, form(&client, &said, &e.0)),
+        Err(e) => guarded(StatusCode::FORBIDDEN, form(&hub.config.called(), &client, &said, &e.0)),
     }
 }
 

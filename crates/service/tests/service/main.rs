@@ -5,6 +5,7 @@
     reason = "a failed step fails the test"
 )]
 
+mod afar;
 mod again;
 mod answers;
 mod applets;
@@ -24,6 +25,7 @@ mod crew;
 mod deeds;
 mod devices;
 mod doubt;
+mod errands;
 mod front;
 mod git;
 mod github;
@@ -33,6 +35,7 @@ mod guides;
 mod health;
 mod heard;
 mod helped;
+mod helpers;
 mod holds;
 mod home;
 mod hooks;
@@ -64,6 +67,7 @@ mod remarks;
 mod repos;
 mod rig;
 mod schedules;
+mod search;
 mod seldom;
 mod shared;
 mod shelf;
@@ -76,6 +80,8 @@ mod ssh;
 mod stacks;
 mod starts;
 mod stops;
+mod strict;
+mod takeback;
 mod terminals;
 mod threads;
 mod told;

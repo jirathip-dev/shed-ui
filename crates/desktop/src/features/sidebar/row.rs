@@ -133,7 +133,7 @@ impl Rest {
     fn of(thread: &Thread, cx: &App) -> Self {
         Self {
             pulls: thread.pulled(),
-            crew: thread.crew(),
+            crew: thread.marks(),
             pinned: thread.pinned,
             apart: own_window(&thread.id, cx).is_some(),
         }

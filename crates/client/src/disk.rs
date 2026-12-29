@@ -160,6 +160,7 @@ mod tests {
             command: send(id),
             files: Vec::new(),
             refused: None,
+            begun: false,
         };
         let all = serde_json::to_string(&[letter("1"), letter("2"), letter("3")]).unwrap();
         let ids = |text: &str| {
@@ -203,6 +204,7 @@ mod tests {
             command: send(id),
             files: Vec::new(),
             refused: None,
+            begun: false,
         };
         let whole = serde_json::to_string(&[letter("1"), letter("2")]).unwrap();
         let damaged = whole.replacen("\"id\":\"2\"", "\"id\":2", 1);
@@ -236,6 +238,7 @@ mod tests {
             command: send(id),
             files: Vec::new(),
             refused: None,
+            begun: false,
         };
         let all = serde_json::to_string(&[letter("1"), letter("2")]).unwrap();
         std::fs::write(dir.join("letters-1.json"), format!("{all}?")).unwrap();
@@ -270,6 +273,7 @@ mod tests {
             command: send("x"),
             files: Vec::new(),
             refused: None,
+            begun: false,
         };
         let (one, two) = (letter("1"), letter("2"));
         std::fs::write(&half, serde_json::to_vec(&[&one]).unwrap()).unwrap();

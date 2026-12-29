@@ -12,10 +12,11 @@ use rusqlite::{Connection, Transaction, params};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use shed_ui_core::shelf::group_name;
-use shed_ui_core::{Approval, Body, Item, Project, Status, Thread, WorkedIn};
+use shed_ui_core::{Approval, Body, Item, Project, Stand, Status, Thread, WorkedIn};
 
+use crate::calls::owner;
 use crate::early::{ROOM, Start};
-use crate::far::{Trip, Way};
+use crate::far::{Entry, Errand, Trip, Way, Word};
 use crate::watch::Watch;
 use crate::{Error, fail, now};
 use held::LAST;
@@ -181,6 +182,16 @@ pub struct Record {
     pub unmade: bool,
     /// Which repositories its worktree has to hold, by name, from before it is removed until it is whole again.
     pub trees: BTreeMap<String, Tree>,
+    /// Names the turn it is in, or was in last, unlike any other of any thread. 0: none that is known.
+    pub began: u64,
+    /// What only the service knows of its helpers on other computers, by their ids.
+    pub errands: BTreeMap<String, Errand>,
+    /// What its agent still has to be told of them.
+    pub words: Vec<Word>,
+    /// What happened to it, for the computer that started it.
+    pub log: Vec<Entry>,
+    /// How it stood for that computer last.
+    pub shown: Option<Stand>,
     /// It reads and judges work, until it changes files itself.
     pub review: bool,
     /// Its agent has changed files.
@@ -195,7 +206,7 @@ pub struct Record {
     pub firsts: Vec<(String, String)>,
 }
 
-const TOOK: usize = 40;
+const TOOK: usize = 300;
 const FIRSTS: usize = 40;
 const MARK: usize = 16;
 
@@ -222,10 +233,14 @@ impl Record {
 
     /// Remember the name of something that was done here, so that it is not done again.
     pub fn note_name(&mut self, name: Option<&str>) {
-        let new = name.filter(|name| self.took.iter().all(|t| t != name));
-        self.took.extend(new.map(str::to_owned));
-        if self.took.len() > TOOK {
-            self.took.remove(1);
+        let Some(name) = name.filter(|name| self.took.iter().all(|t| t != name)) else {
+            return;
+        };
+        self.took.push(name.to_owned());
+        let from = owner(name);
+        let mut same = (1..self.took.len()).filter(|at| self.took.get(*at).is_some_and(|n| owner(n) == from));
+        if let Some(oldest) = same.next().filter(|_| same.count() >= TOOK) {
+            self.took.remove(oldest);
         }
     }
 
@@ -385,7 +400,15 @@ fn set(tx: &Transaction<'_>, kept: Option<(&str, String)>) -> Result<(), Error> 
 }
 
 fn keep(tx: &Transaction<'_>, record: &Record) -> Result<(), Error> {
-    let json = serde_json::to_string(record)?;
+    let tied = record.thread.helpers.iter().any(|h| h.apart || h.lost.is_some());
+    let bare = tied.then(|| {
+        let mut bare = record.clone();
+        for helper in &mut bare.thread.helpers {
+            helper.tie(true, None);
+        }
+        bare
+    });
+    let json = serde_json::to_string(bare.as_ref().unwrap_or(record))?;
     tx.execute(
         "REPLACE INTO threads (id, json) VALUES (?1, ?2)",
         params![record.thread.id, json],

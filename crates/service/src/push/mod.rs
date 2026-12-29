@@ -51,31 +51,41 @@ pub struct Desk {
     trouble: Mutex<Option<String>>,
 }
 
-type Stands = BTreeMap<String, Status>;
+type Stands = BTreeMap<String, Thread>;
+
+fn stand(thread: &Thread) -> Thread {
+    Thread {
+        status: thread.status,
+        helpers: thread.helpers.clone(),
+        ..Thread::default()
+    }
+}
 
 struct News {
     thread: String,
     title: String,
-    text: &'static str,
+    text: String,
     now: Status,
 }
 
 impl News {
-    fn of(thread: &Thread, was: Status) -> Option<Self> {
-        Some(Self {
+    fn of(thread: &Thread, was: &Thread) -> Vec<Self> {
+        let news = |(now, text)| Self {
             thread: thread.id.clone(),
             title: thread.title.clone(),
-            text: thread.news(was)?,
-            now: thread.status,
-        })
+            text,
+            now,
+        };
+        thread.alerts(was).into_iter().map(news).collect()
     }
 
     fn body(&self, titles: bool) -> Value {
         let text = match self.text.split_at_checked(1) {
+            _ if self.now == Status::Approval && !titles => "A thread needs your answer".to_owned(),
             Some((first, rest)) if !titles => {
                 format!("A thread {}{rest}", first.to_lowercase())
             }
-            _ => self.text.to_owned(),
+            _ => self.text.clone(),
         };
         let title = if titles { self.title.as_str() } else { "shed-ui" };
         json!({
@@ -177,16 +187,19 @@ impl Hub {
         Ok(token)
     }
 
-    fn send_push(&self, news: &News) -> Result<usize, Error> {
+    fn send_push(&self, all: &[News]) -> Result<usize, Error> {
         let Some(sender) = self.sender() else { return Ok(0) };
-        let mut phones = self.push_phones()?;
-        phones.retain(|_, p| news.thread == TEST || p.wants(news.now));
-        if phones.is_empty() {
+        let phones = self.push_phones()?;
+        let first = |p: &Phone| all.iter().find(|news| news.thread == TEST || p.wants(news.now));
+        let hear = phones.iter().filter_map(|(id, phone)| Some((id, phone, first(phone)?)));
+        let hear: Vec<_> = hear.collect();
+        if hear.is_empty() {
             return Ok(0);
         }
-        let (bearer, body) = (self.bearer(&sender)?, news.body(sender.titles));
+        let bearer = self.bearer(&sender)?;
         let (mut taken, mut wrong) = (0, None);
-        for (id, phone) in &phones {
+        for (id, phone, news) in hear {
+            let body = news.body(sender.titles);
             let letter = Letter {
                 phone,
                 address: &sender.address,
@@ -205,8 +218,8 @@ impl Hub {
         wrong.map_or(Ok(taken), fail)
     }
 
-    fn push_and_note(&self, news: &News) -> Result<usize, Error> {
-        let done = self.send_push(news);
+    fn push_and_note(&self, all: &[News]) -> Result<usize, Error> {
+        let done = self.send_push(all);
         let why = done.as_ref().err().map(|e| e.0.clone());
         if let Some(why) = &why {
             self.health
@@ -219,17 +232,18 @@ impl Hub {
 
     /// Send every phone an alert that says nothing but that it works.
     pub fn push_test(&self) -> Result<usize, Error> {
-        self.push_and_note(&News {
+        self.push_and_note(&[News {
             thread: TEST.into(),
             title: "shed-ui".into(),
-            text: "A notification from your computer",
+            text: "A notification from your computer".into(),
             now: Status::Idle,
-        })
+        }])
     }
 
     fn push_news(&self, thread: &Thread, stands: &mut Stands) {
-        let was = stands.insert(thread.id.clone(), thread.status);
-        if let Some(news) = was.and_then(|was| News::of(thread, was)) {
+        let was = stands.insert(thread.id.clone(), stand(thread));
+        let news = was.map_or_default(|was| News::of(thread, &was));
+        if !news.is_empty() {
             self.push_and_note(&news).ok();
         }
     }
@@ -241,11 +255,11 @@ impl Hub {
             let world = hub.world();
             world.threads.values().map(|l| l.record.thread.clone()).collect()
         };
-        let mut stands: Stands = all(&self).iter().map(|t| (t.id.clone(), t.status)).collect();
+        let mut stands: Stands = all(&self).iter().map(|t| (t.id.clone(), stand(t))).collect();
         loop {
             match events.blocking_recv() {
                 Ok((_, Event::Thread { thread })) => {
-                    if stands.get(&thread.id) != Some(&thread.status) {
+                    if stands.get(&thread.id) != Some(&stand(&thread)) {
                         self.push_news(&thread, &mut stands);
                     }
                 }
@@ -267,7 +281,7 @@ mod tests {
         let news = News {
             thread: "a1".into(),
             title: "Secret plan".into(),
-            text: "Needs your answer",
+            text: "Needs your answer".into(),
             now: Status::Approval,
         };
         let quiet = news.body(false);

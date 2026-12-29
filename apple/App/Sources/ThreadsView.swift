@@ -235,10 +235,12 @@ struct Held {
 struct Holding: ViewModifier {
     let thread: Thread
     @Binding var held: Held
+    var lead: (name: String, place: String)?
     @Environment(Model.self) private var model
 
     func body(content: Content) -> some View {
         content.contextMenu {
+            if let lead { Button(lead.name, systemImage: "arrow.right.circle") { held.sharing = Shown(place: lead.place) } }
             ThreadMenu(
                 thread: thread, rename: { held.renaming = thread }, delete: { held.deleting = thread }, group: { held.grouping = [thread] },
                 nap: { held.napping = thread }, use: { held.using = thread }, open: { held.sharing = Shown(place: $0) }, ask: { held.asking = Asked(action: $0) }

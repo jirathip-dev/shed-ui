@@ -116,20 +116,27 @@ struct LetterRow: View {
         return text.isEmpty ? letter.files.joined(separator: ", ") : text
     }
 
+    private var symbol: String {
+        if letter.refused != nil { return "exclamationmark.triangle" }
+        return letter.canComeBack ? "wifi.slash" : "arrow.up.circle"
+    }
+
     var body: some View {
         HStack {
-            Image(systemName: letter.refused == nil ? "wifi.slash" : "exclamationmark.triangle")
+            Image(systemName: symbol)
                 .foregroundStyle(letter.refused == nil ? Tone.faint : Tone.bad)
             VStack(alignment: .leading, spacing: 2) {
                 Text(text).lineLimit(2)
-                Text(letter.refused ?? "Goes out when your computer can be reached")
+                Text(letter.says)
                     .font(.caption)
                     .foregroundStyle(letter.refused == nil ? Tone.muted : Tone.bad)
             }
             Spacer()
             Menu("Kept message", systemImage: "ellipsis") {
                 Button("Copy", systemImage: "doc.on.doc") { UIPasteboard.general.string = letter.text }
-                Button("Remove", systemImage: "xmark", role: .destructive) { model.takeBack(letter) }
+                if letter.canComeBack {
+                    Button("Remove", systemImage: "xmark", role: .destructive) { model.takeBack(letter) }
+                }
             }
             .labelStyle(Reachable())
             .padding(-10)

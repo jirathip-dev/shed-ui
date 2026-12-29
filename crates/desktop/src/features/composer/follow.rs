@@ -1,5 +1,5 @@
 use gpui::prelude::*;
-use gpui::{App, Context, Div, Focusable as _, SharedString, Window, div, px};
+use gpui::{App, Context, Div, Focusable as _, SharedString, Stateful, Window, div, px};
 use serde::{Deserialize, Serialize};
 use shed_ui_core::{Reply, ThreadCall, fmt};
 use shed_ui_kit::{Icon, Kind, ROUND, Relief, Theme, button, icon, icon_button};
@@ -9,7 +9,9 @@ use super::attach::Attached;
 use super::desk::came_back;
 use crate::base::feature::slashes;
 use crate::base::here::{News, View, fresh};
+use crate::base::look::letter_row;
 use crate::base::part::Asks;
+use crate::base::posts::letters;
 
 /// What a message does while the agent works.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -162,6 +164,19 @@ impl Composer {
                 small("unqueue", Icon::Close, "Remove")
                     .on_click(cx.listener(move |this, _, window, cx| this.take_back(named, false, window, cx))),
             )
+    }
+
+    pub(super) fn waiting_letters(&self, cx: &Context<Self>) -> Option<Div> {
+        let rows = letters(cx, self.held.as_deref()).into_iter().map(|letter| {
+            let click = |edit: bool, button: Stateful<Div>| {
+                let once = letter.id.clone();
+                button.on_click(cx.listener(move |this, _, window, cx| this.take_letter(&once, edit, window, cx)))
+            };
+            letter_row(&letter, click, cx)
+        });
+        let rows: Vec<Div> = rows.collect();
+        let whole = div().px(px(12.)).py(px(4.)).rounded(px(ROUND)).raised(cx);
+        (!rows.is_empty()).then(|| whole.children(rows))
     }
 
     pub(super) fn queue(&self, cx: &Context<Self>) -> Option<Div> {

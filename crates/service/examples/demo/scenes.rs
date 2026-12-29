@@ -14,9 +14,9 @@ use shed_ui_service::{By, Hub, now};
 
 use crate::{call, end, repository, say};
 
-type Outcome<T> = Result<T, Box<dyn Error>>;
+pub type Outcome<T> = Result<T, Box<dyn Error>>;
 
-const CLAUDE: &str = "claude-acp";
+pub const CLAUDE: &str = "claude-acp";
 const CODEX: &str = "codex-acp";
 const PATIENCE: Duration = Duration::from_secs(20);
 const LATER: u64 = 1_000;
@@ -30,7 +30,7 @@ pub enum Act {
 }
 
 /// A tool call, and how many seconds it takes when it ends.
-pub struct Work(&'static str, &'static str, Option<u64>);
+pub struct Work(pub &'static str, pub &'static str, pub Option<u64>);
 
 struct Scene {
     project: &'static str,
@@ -42,7 +42,7 @@ struct Scene {
 
 static ACTS: Mutex<VecDeque<Act>> = Mutex::new(VecDeque::new());
 
-fn acts<T>(change: impl FnOnce(&mut VecDeque<Act>) -> T) -> T {
+pub fn acts<T>(change: impl FnOnce(&mut VecDeque<Act>) -> T) -> T {
     change(&mut ACTS.lock().unwrap_or_else(PoisonError::into_inner))
 }
 
@@ -175,7 +175,7 @@ fn scenes() -> Vec<Scene> {
     all
 }
 
-fn wait(hub: &Hub, id: &str, ready: impl Fn(&Thread) -> bool) -> Outcome<()> {
+pub fn wait(hub: &Hub, id: &str, ready: impl Fn(&Thread) -> bool) -> Outcome<()> {
     let from = Instant::now();
     while from.elapsed() < PATIENCE {
         if hub.snapshot().threads.iter().any(|t| t.id == id && ready(t)) {
@@ -186,7 +186,7 @@ fn wait(hub: &Hub, id: &str, ready: impl Fn(&Thread) -> bool) -> Outcome<()> {
     Err(format!("the thread {id} did not get there").into())
 }
 
-fn started(hub: &Arc<Hub>, project: Option<String>, title: &str, agent: &str, act: Act) -> Outcome<String> {
+pub fn started(hub: &Arc<Hub>, project: Option<String>, title: &str, agent: &str, act: Act) -> Outcome<String> {
     acts(|a| a.push_back(act));
     let start = StartThread {
         project,

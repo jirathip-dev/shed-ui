@@ -109,6 +109,15 @@ impl Reading {
         }
     }
 
+    /// The same with why its git cannot be used.
+    #[must_use]
+    pub fn with_git(self, git: &Option<Unfit>) -> Self {
+        Self {
+            git: git.clone(),
+            ..self
+        }
+    }
+
     /// What the person should know about. A computer that is only busy says nothing.
     #[must_use]
     pub fn strains(&self) -> Vec<Strain> {

@@ -62,6 +62,7 @@ final class Model {
     private var connection: Connection?
     private var following: Task<Void, Never>?
     private var collecting = false
+    private var told = false
     private var tiling = false
     private var tiledAgain = false
     private var offered: Set<String> = []
@@ -188,10 +189,14 @@ final class Model {
                 let there = Set(latest.threads.map(\.id))
                 attached = attached.filter { there.contains($0.key) || $0.key == current }
             }
-            Alerts.tell(latest.threads, except: UIApplication.shared.applicationState == .active ? current : nil)
+            told = false
             Glance.show(latest, threads: raised)
             Progressing.shared.follow(Glance.load())
             sort()
+        }
+        if link == .online, !told {
+            told = true
+            Alerts.tell(latest.threads, except: UIApplication.shared.applicationState == .active ? current : nil)
         }
         read()
         if let terminal {
@@ -347,6 +352,11 @@ final class Model {
 
     func asides(of thread: String) -> [Thread] {
         snapshot == nil ? [] : connection?.asides(thread: thread) ?? []
+    }
+
+    func team(of thread: String) -> Team {
+        let known = snapshot == nil ? nil : connection?.team(thread: thread)
+        return known ?? Team(count: "", running: [], previous: [], offers: [])
     }
 
     func toggle(_ row: UInt64) {

@@ -21,7 +21,7 @@ struct ThreadView: View {
     private var attachments: Attachments { model.attachments(of: id) }
 
     enum Panel: Hashable, Identifiable {
-        case changes, files, terminal, browser, glass
+        case changes, files, terminal, browser, glass, team
         case pull(String)
         case file(Aimed)
         var id: Self { self }
@@ -69,6 +69,7 @@ struct ThreadView: View {
                     case .terminal: TerminalView(thread: id)
                     case .browser: BrowserView(thread: id, browser: browser, attachments: attachments)
                     case .glass: GlassView(thread: id) { self.panel = .pull($0) }
+                    case .team: TeamView(thread: id) { self.panel = .pull($0) }
                     case let .file(aimed): FilesView(thread: id, aimed: aimed)
                     case let .pull(place): PullSheet(place: place) { self.panel = nil }
                     }
@@ -92,6 +93,7 @@ struct ThreadView: View {
             if conversation?.thread.glass != nil {
                 Button("Live screen", systemImage: "eye") { panel = .glass }
             }
+            Button("Agents", systemImage: "person.2") { panel = .team }
             Button("Simulators and phones", systemImage: "iphone") { panel = .pull("phones/\(id)") }
             Button("New side chat", systemImage: "bubble.left") { side = Side(thread: id) }
             Menu("Session", systemImage: "arrow.triangle.branch") {
@@ -165,6 +167,7 @@ struct ThreadView: View {
                     if let approval = conversation.approval { ApprovalCard(thread: id, approval: approval) { panel = .pull($0) } }
                     if let git = model.git, git.repo { gitRow(git, conversation.thread) }
                     pullRow(conversation.thread)
+                    TeamRow(team: model.team(of: id)) { panel = .team }
                     SideChats(thread: conversation.thread)
                     if let name = conversation.thread.glass { GlassCard(name: name) { panel = .glass } }
                     if reader.item != nil { ReaderBar(reader: reader) }

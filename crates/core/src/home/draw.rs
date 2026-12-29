@@ -5,6 +5,7 @@ use super::{Card, Happening, Headline, Home, Own, Saying, Tally, Who, Written, p
 use crate::board::Board;
 use crate::deed::Stand;
 use crate::fmt;
+use crate::helpers::Helper;
 use crate::linked::{Pull, item};
 use crate::model::{Project, Status, Thread};
 use crate::needs::{Need, copy, needs, step};
@@ -130,7 +131,26 @@ impl Given<'_> {
         }
     }
 
+    fn elsewhere(&self, helper: &Helper, top: &Thread) -> Happening {
+        let line = format!("Its agent on {} asks. Answer it there: {}", helper.on, helper.title);
+        Happening {
+            id: format!("helper/{}/{}", top.id, helper.id),
+            stand: Stand::NeedsYou,
+            word: Stand::NeedsYou.word().to_owned(),
+            project: self.project(top),
+            title: top.title.clone(),
+            line: plain(&line, LINE),
+            since: helper.since,
+            thread: Some(top.id.clone()),
+            place: helper.place(),
+            ..Happening::default()
+        }
+    }
+
     fn trouble(&self, need: &Need<'_>, asks: Option<&str>) -> Happening {
+        if let Some(helper) = need.far {
+            return self.elsewhere(helper, need.at);
+        }
         let why = match (need.stand, need.of.held_up()) {
             (Stand::Failed, _) => need.of.error.as_deref(),
             (_, Some((why, _))) => Some(why),

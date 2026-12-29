@@ -163,10 +163,12 @@ impl Ledger {
             });
             return true;
         }
-        let mut same: BTreeMap<(&str, Kind), Vec<u64>> = BTreeMap::new();
+        let mut same: BTreeMap<(&str, Option<&String>, Kind), Vec<u64>> = BTreeMap::new();
         let again = self.lines.iter().filter(free);
         for line in again.filter(|l| matches!(l.kind, Kind::Fails | Kind::Limit)) {
-            same.entry((&line.thread, line.kind)).or_default().push(line.id);
+            same.entry((&line.thread, line.far.as_ref().map(|n| &n.helper), line.kind))
+                .or_default()
+                .push(line.id);
         }
         let most = same.into_values().max_by_key(Vec::len).filter(|ids| ids.len() > 1);
         most.is_some_and(|ids| {
@@ -242,6 +244,14 @@ impl Ledger {
         }
     }
 
+    /// Let go of all that agents did on computers that may not be watched any more.
+    pub fn follow_links(&mut self, watched: &BTreeSet<String>) {
+        let gone = |l: &Line| l.far.as_ref().is_some_and(|w| !watched.contains(&w.computer));
+        if self.lines.iter().any(gone) {
+            Arc::make_mut(&mut self.lines).retain(|l| !gone(l));
+        }
+    }
+
     /// Note that a turn begins, or that something goes into the one that runs.
     pub fn begins(&mut self, thread: &str, prompt: &Held) {
         let Some(charge) = self.of(thread) else { return };
@@ -306,6 +316,7 @@ mod tests {
             card: None,
             why: why.into(),
             times: 0,
+            far: None,
         }
     }
 

@@ -31,7 +31,7 @@ enum Meanwhile {
 }
 use Meanwhile::{Changed, New, Over, Stop, Writes};
 
-fn sent(rig: &Rig) -> Vec<(String, String)> {
+pub fn sent(rig: &Rig) -> Vec<(String, String)> {
     let seen = rig.shed.seen().into_iter().filter(|(m, _)| *m == Method::Send);
     let text = |p: &Value| plain(p["text"].as_str().unwrap());
     let all = seen.map(|(_, p)| {
@@ -64,7 +64,7 @@ fn answers(rig: &Rig, hub: &Hub, (id, text): &(String, String)) {
     until("the end", || (!busy(hub, id)).then_some(()));
 }
 
-fn tells(rig: &Rig, hub: &Arc<Hub>, id: &str, at: u64) {
+pub fn tells(rig: &Rig, hub: &Arc<Hub>, id: &str, at: u64) {
     let before = sent(rig).len();
     hub.mind_control(at);
     if busy(hub, id) {

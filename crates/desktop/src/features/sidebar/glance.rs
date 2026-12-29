@@ -121,7 +121,9 @@ impl Sidebar {
         let glyph = if thread.worktree { Icon::Tree } else { Icon::Branch };
         let branch = thread.branch.clone().map(|branch| line(glyph, t.muted, branch));
         let pulls = thread.pulls();
-        let count = shown(self.tall, pulls.len());
+        let helped = thread.helped().map(|text| line(Icon::Person, t.muted, text));
+        let tall = self.tall - if helped.is_some() { LINE } else { 0. };
+        let count = shown(tall, pulls.len());
         let left = pulls.len() - count;
         let shown = pulls.iter().take(count).map(|pull| pull_line(pull, &t));
         let body = div()
@@ -147,6 +149,7 @@ impl Sidebar {
             .children(branch)
             .child(line(mark, color, thread.goes(now())))
             .child(line(Icon::Spark, t.muted, thread.hands()))
+            .children(helped)
             .when(!pulls.is_empty(), |s| s.child(div().py(px(7.)).child(rule(cx))))
             .children(shown)
             .when(left > 0, |s| {

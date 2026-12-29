@@ -10,7 +10,7 @@ use super::launch::{By, GONE, JITTER};
 use super::stop::Since;
 use crate::db::{Held, Joining};
 use crate::fold::Change;
-use crate::hub::{Hub, World};
+use crate::hub::{Hub, Live, World};
 use crate::uploads::Unsent;
 use crate::{Error, fail, now};
 
@@ -57,6 +57,14 @@ impl Entering<'_> {
     }
 }
 
+impl Entering<'_> {
+    fn keeps_out(&self, live: &Live, prompt: &Held) -> bool {
+        let record = &live.record;
+        let itself = self.by == By::Itself;
+        live.overtaken(self.since) || (itself && (!record.asked.is_empty() || record.comes_after(prompt)))
+    }
+}
+
 impl Drop for Entering<'_> {
     fn drop(&mut self) {
         self.looks(&mut self.hub.world(), false);
@@ -82,7 +90,7 @@ impl World {
         self.fold(id)?;
         let live = self.live(id)?;
         let (mut record, awaits) = (live.record.clone(), !live.flying.is_empty());
-        if live.overtaken(way.since) || (way.by == By::Itself && !record.asked.is_empty()) {
+        if way.keeps_out(live, prompt) {
             return Ok(None);
         }
         let status = record.thread.status;
@@ -155,11 +163,13 @@ impl World {
 }
 
 impl Hub {
-    pub(super) fn unqueue(&self, id: &str, named: (u32, Option<u64>)) -> Result<Reply, Error> {
+    pub(super) fn unqueue(self: &Arc<Self>, id: &str, named: (u32, Option<u64>)) -> Result<Reply, Error> {
         let mut world = self.world();
         let (at, Held { text, files, .. }) = world.waiting(id, named)?;
         world.edit(id, &|e| self.emit(e), |r| drop(r.held.remove(at)))?;
         self.emit(world.live(id)?.waits(id));
+        drop(world);
+        self.release(id, false);
         Ok(Reply::Prompt { text, files })
     }
 

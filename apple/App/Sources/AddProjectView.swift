@@ -324,6 +324,7 @@ struct BrowseView: View {
         .overlay { empty }
         .modifier(Graphite())
         .safeAreaInset(edge: .bottom) { if let inside, !inside.above.isEmpty { own(inside) } }
+        .ignoresSafeArea(.keyboard)
         .navigationTitle(inside.map(name) ?? "")
         .navigationSubtitle(model.snapshot?.host ?? "")
         .navigationBarTitleDisplayMode(.inline)

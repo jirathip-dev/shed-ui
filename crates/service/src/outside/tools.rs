@@ -310,7 +310,7 @@ fn send(hub: &Arc<Hub>, who: &Outsider, given: &Value) -> Result<Said, Error> {
     }
     let prompt = Held {
         once,
-        ..Held::new(words, Vec::new())
+        ..Held::new(words, Vec::new()).sent_by(who.sender())
     };
     let mut last = 0;
     hub.accept_itself(id, prompt, |world| {
@@ -407,7 +407,7 @@ fn start_as(hub: &Arc<Hub>, who: &Outsider, given: &Value, name: Option<&str>) -
         (record.by, record.review) = (by, review);
         record.note_name(name);
     };
-    let (thread, turn) = hub.launch_as(start, Seat::New, named, |_| Ok(()))?;
+    let (thread, turn) = hub.launch_as(start, Seat::New, Some(who.sender()), named, |_| Ok(()))?;
     let mut said = begun(&thread);
     if let Some(data) = said.data.as_object_mut() {
         data.insert("turn".into(), turn.into());
@@ -416,6 +416,11 @@ fn start_as(hub: &Arc<Hub>, who: &Outsider, given: &Value, name: Option<&str>) -
 }
 
 impl Outsider {
+    fn sender(&self) -> String {
+        let own = || format!("app {}", self.id);
+        self.computer.as_ref().map_or_else(own, |c| format!("computer {c}"))
+    }
+
     /// A thread that this app may direct, or why not. What it then does to it goes under the same lock.
     pub fn reach<'a>(&self, world: &'a World, id: &str) -> Result<&'a Thread, Error> {
         let thread = world.thread(id)?;

@@ -67,6 +67,7 @@ pub struct Charge {
     /// The threads it wants no news of.
     pub muted: BTreeSet<String>,
     pub(super) last: u64,
+    pub(super) told: bool,
     pub(super) briefed: String,
     /// Until when the person is taken to write to it.
     pub writes: u64,
@@ -250,6 +251,14 @@ impl Ledger {
         if self.lines.iter().any(gone) {
             Arc::make_mut(&mut self.lines).retain(|l| !gone(l));
         }
+    }
+
+    /// Note that a turn begins, and whether it is one for news, whatever goes into it later.
+    pub fn starts(&mut self, thread: &str, prompt: &Held) {
+        if let Some(charge) = self.of(thread) {
+            charge.told = prompt.news.is_some();
+        }
+        self.begins(thread, prompt);
     }
 
     /// Note that a turn begins, or that something goes into the one that runs.

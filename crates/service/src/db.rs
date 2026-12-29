@@ -281,7 +281,7 @@ impl Record {
         }
         let prepared = !self.unready || self.thread.status != Status::Starting;
         if !prepared {
-            (self.thread.unread, self.due) = (true, self.first_free().is_some());
+            (self.thread.unread, self.due) = (true, self.is_free());
             self.ends(Status::Idle, false);
         }
         !prepared

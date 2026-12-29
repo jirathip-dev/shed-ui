@@ -17,13 +17,24 @@ const PROJECT: &str = "harbour";
 static DOORS: Mutex<BTreeMap<String, (String, String)>> = Mutex::new(BTreeMap::new());
 
 pub(crate) fn fills_up(hub: &Arc<Hub>, there: &Arc<Hub>) {
-    there.feel(Reading {
-        disk: Some(4_200_000_000),
-        ..Reading::default()
-    });
+    let low = |there: &Hub| {
+        there.feel(Reading {
+            disk: Some(4_200_000_000),
+            ..Reading::default()
+        });
+    };
+    low(there);
     for computer in hub.snapshot().fleet.computers {
         hub.ask_how(&computer.id);
     }
+    let there = Arc::downgrade(there);
+    std::thread::spawn(move || {
+        while let Some(there) = there.upgrade() {
+            low(&there);
+            drop(there);
+            std::thread::sleep(Duration::from_millis(200));
+        }
+    });
 }
 
 /// Remember where the agent of a thread finds the tools of shed-ui.

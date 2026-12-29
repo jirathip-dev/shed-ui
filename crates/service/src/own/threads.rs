@@ -235,10 +235,14 @@ fn read(hub: &Arc<Hub>, own: &str, given: &Value) -> Result<String, Error> {
     hub.told_of(id)
 }
 
+fn sender(own: &str) -> String {
+    format!("agent {own}")
+}
+
 fn send(hub: &Arc<Hub>, own: &str, given: &Value) -> Result<String, Error> {
     let (id, prompt) = (
         text(given, "thread"),
-        Held::new(text(given, "text").to_owned(), Vec::new()),
+        Held::new(text(given, "text").to_owned(), Vec::new()).sent_by(sender(own)),
     );
     let since = hub.world().live(own)?.since();
     hub.accept_itself(id, prompt, |world| {
@@ -427,7 +431,7 @@ impl Hub {
             record.thread.task = task;
             record.thread.parent = task.then(|| own.to_owned());
         };
-        match self.launch_when(start, seat, change, may)? {
+        match self.launch_when(start, seat, Some(sender(own)), change, may)? {
             Reply::Thread { thread } => Ok(*thread),
             _ => fail("The thread did not start"),
         }

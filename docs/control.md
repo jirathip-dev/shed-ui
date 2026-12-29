@@ -9,7 +9,7 @@ computer, and only a person can choose it: agents and other apps have no tool fo
 | News | A saved list. A line comes on it when a thread fails, needs you, reaches its usage limit or is done, in the same save as that change. A helper counts for the thread it works for, also one on another computer: its line says on which one it is, and that only the person can answer it there. That a helper is done is told to the thread it works for and not here. The control thread's own helpers, and a thread that somebody stopped, are no news |
 | Its number | Every line gets a number that no other ever had or gets. A message names the numbers it carries, and only those leave the list |
 | Telling | One message for several lines, at most 20, the oldest first, each with a link. A line leaves the list only when the agent has that message. When something is over by then, the line says so |
-| When | Only while it rests: a minute after its last turn, with nothing waiting, no stop that is not settled, and not while you write to it, also right after a restart. At most one message in 5 minutes, which you can change |
+| When | Never during a turn. While it rests: a minute after its last turn, with nothing waiting. Between two turns: right after one that ended well, when the oldest line is at least a minute old. Then the news goes before the next message of an agent, a task or an app, so a thread that is written to all the time hears it too. What you wrote goes first. None goes while a stop is not settled, it asks you something, it is at its usage limit, or you write to it, also right after a restart. Two messages with news are at least 5 minutes apart, at rest and between turns. You can change that on the page, down to one minute. After a turn for news a message that waits always goes first, so news and messages take turns however long a turn is |
 | Choosing | You choose the kinds. With `control_hear` it can leave some out, or mute threads. What is left out leaves the list too, and does not come later |
 | Orders | Your own text. A new session hears it, with what is open now and the note it wrote with `control_note`. It hears them again when you change them |
 | Starting over | By hand, or by itself when its context is 80 % full. See below |
@@ -30,11 +30,14 @@ thread; see [computers.md](computers.md).
 
 | What happens | The lines in it |
 |---|---|
-| shed refuses it, or the agent does not start | stay on the list. They are told again after 30 minutes |
+| shed refuses it, or the agent does not start | stay on the list. They are told again after 30 minutes, or after a turn that ends well before that |
 | shed does not answer | stay, unless the agent begins a turn with exactly that message |
 | The service restarts meanwhile | the same |
 | You press Stop before the agent has it | stay |
 | Another thread becomes the control thread meanwhile | go to the new one too |
+
+Messages that waited behind it then wait for you, as behind any other message that did not go. Until you send or remove them
+the news waits as well.
 
 ## Starting over by itself
 

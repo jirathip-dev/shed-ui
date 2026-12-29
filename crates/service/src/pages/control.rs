@@ -117,7 +117,7 @@ impl Hub {
             &wishes.rules,
             "Nothing yet. It hears this whenever its session starts",
         ));
-        blocks.push(section("What it hears", "In one message, and only while it rests"));
+        blocks.push(section("What it hears", "In one message, never during a turn"));
         if waits > 0 {
             blocks.push(Row::new(Glyph::None, "News that wait").side(waits.to_string()).into());
         }

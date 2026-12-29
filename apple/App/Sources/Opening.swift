@@ -8,12 +8,26 @@ struct HostMark: View {
         let on = model.link == .online
         HStack(spacing: 6) {
             Circle().fill(on ? Tone.ok : Tone.faint).frame(width: 8, height: 8)
-            Text(model.snapshot?.host ?? model.service?.host ?? "").lineLimit(1)
+            UpTo(most: 180) { Text(model.snapshot?.host ?? model.service?.host ?? "").lineLimit(1) }
         }
         .font(.subheadline.weight(.medium))
         .foregroundStyle(on ? Tone.ok : Tone.muted)
+        .dynamicTypeSize(...DynamicTypeSize.accessibility1)
         .accessibilityElement(children: .combine)
         .accessibilityValue(on ? "Connected" : "Not connected")
+    }
+}
+
+private struct UpTo: SwiftUI.Layout {
+    let most: CGFloat
+
+    func sizeThatFits(proposal _: ProposedViewSize, subviews: Subviews, cache _: inout ()) -> CGSize {
+        let whole = subviews.first?.sizeThatFits(.unspecified) ?? .zero
+        return CGSize(width: min(whole.width, most), height: whole.height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal _: ProposedViewSize, subviews: Subviews, cache _: inout ()) {
+        subviews.first?.place(at: bounds.origin, proposal: ProposedViewSize(bounds.size))
     }
 }
 

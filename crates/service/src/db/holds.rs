@@ -204,15 +204,55 @@ impl Record {
         self.goes_on().is_none() && (stays || self.held.iter().any(|h| h.by_hand))
     }
 
-    /// The first held prompt that does not wait for the person.
+    /// Whether any held prompt does not wait for the person, even when something of its sender has to go before it.
+    pub fn is_free(&self) -> bool {
+        self.held.iter().any(|h| !h.by_hand && !h.rests)
+    }
+
+    /// The first held prompt that does not wait for the person, and before which nothing of its sender waits.
     pub fn first_free(&self) -> Option<usize> {
-        self.held.iter().position(|h| !h.by_hand && !h.rests)
+        let mut all = self.held.iter().enumerate();
+        let free = all.find(|(at, h)| !h.by_hand && !h.rests && !self.held.iter().take(*at).any(|e| h.follows(e)));
+        free.map(|(at, _)| at)
+    }
+
+    /// Whether something of the same sender waits already, so that this has to go after it.
+    pub fn comes_after(&self, prompt: &Held) -> bool {
+        self.held.iter().any(|h| prompt.follows(h))
+    }
+
+    /// Have a prompt wait before all others, but after what waits of its sender.
+    pub fn put_first(&mut self, prompt: Held) {
+        let last = self.held.iter().rposition(|h| prompt.follows(h));
+        self.held.insert(last.map_or(0, |at| at + 1), prompt);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_waits_of_one_sender_keeps_its_order() {
+        let from = |by: &str, text: &str| Held::new(text.into(), Vec::new()).sent_by(by.into());
+        let held = |rests| Held {
+            rests,
+            ..from("agent a", "one")
+        };
+        let mut record = Record {
+            held: vec![held(true), from("agent a", "two"), from("agent b", "three")],
+            due: true,
+            ..Record::default()
+        };
+        assert_eq!((record.goes_on(), record.is_free()), (Some(2), true));
+        record.put_first(from("agent a", "four"));
+        record.put_first(from("agent c", "five"));
+        record.put_first(Held::new("six".into(), Vec::new()));
+        assert_eq!(record.queued(), ["six", "five", "one", "two", "four", "three"]);
+        record.held.truncate(5);
+        record.held.drain(..2);
+        assert_eq!((record.goes_on(), record.waits_for_person()), (None, true));
+    }
 
     #[test]
     fn what_an_older_service_held_waits_for_the_person_still() {

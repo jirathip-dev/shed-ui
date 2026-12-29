@@ -32,6 +32,9 @@ pub struct Held {
     /// What the service tells the control thread with it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub news: Option<News>,
+    /// The agent, the task or the app that sent it by itself. What waits of one sender goes in order.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub by: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -50,6 +53,8 @@ struct Saved {
     rests: bool,
     #[serde(default)]
     news: Option<News>,
+    #[serde(default)]
+    by: Option<String>,
 }
 
 impl From<Saved> for Held {
@@ -62,6 +67,7 @@ impl From<Saved> for Held {
             by_hand: saved.by_hand || saved.alone,
             rests: saved.rests,
             news: saved.news,
+            by: saved.by,
         }
     }
 }
@@ -76,6 +82,7 @@ impl Default for Held {
             by_hand: false,
             rests: false,
             news: None,
+            by: None,
         }
     }
 }
@@ -150,6 +157,19 @@ impl Held {
             files,
             ..Self::default()
         }
+    }
+
+    /// The same, sent by an agent, a task or an app.
+    pub fn sent_by(self, sender: String) -> Self {
+        Self {
+            by: Some(sender),
+            ..self
+        }
+    }
+
+    /// Whether both come from the same agent, task or app. What a person sends has no such order.
+    pub fn follows(&self, earlier: &Self) -> bool {
+        self.by.is_some() && self.by == earlier.by
     }
 
     /// Whether it is the same prompt, whatever it waits for.

@@ -184,6 +184,10 @@ fn unix(at: &Zoned) -> u64 {
 }
 
 impl Schedule {
+    fn sender(&self) -> String {
+        format!("task {}", self.id)
+    }
+
     /// Set when it runs next, seen from `now` in seconds since 1970.
     pub fn plan(&mut self, now: u64) -> Result<(), Error> {
         let stamp = Timestamp::from_second(i64::try_from(now).unwrap_or(0)).map_err(|e| Error(e.to_string()))?;
@@ -366,6 +370,7 @@ impl Hub {
         let prompt = Held {
             text: task.prompt.clone(),
             once: task.waiting.clone(),
+            by: Some(task.sender()),
             ..Held::default()
         };
         self.send_when(id, prompt, task.joins, &|world| task.wanted(world))?;
@@ -425,7 +430,7 @@ impl Hub {
             ..StartThread::default()
         };
         let named = |r: &mut Record| r.took.extend(task.waiting.clone());
-        match self.launch_when(start, Seat::New, named, |world| task.wanted(world))? {
+        match self.launch_when(start, Seat::New, Some(task.sender()), named, |world| task.wanted(world))? {
             Reply::Thread { thread } => Ok(thread.id),
             _ => fail("The thread did not start"),
         }

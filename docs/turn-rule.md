@@ -82,17 +82,20 @@ What a person sends starts at once when no turn runs. **Everything that starts b
 |---|---|---|
 | C after the end of a turn, after a stop is settled, after a start of the service, and after a thread arrived from another computer | `send_due` | it stays in the queue |
 | A scheduled task or a web hook in its own thread | `send_when`, when the task still wants it | it is queued, before shed is asked anything. It joins no turn whose stop is asked |
-| A message of another agent, or of an app outside | `send_itself` | it is queued |
+| A message of another agent, or of an app outside | `accept_itself` | it is queued |
 | "Continue where you left off" after a usage limit | `accept_itself`, when the thread is still at its limit, due and not stopped | nothing is sent. The service looks again |
+| News for the control thread | `accept_itself`, when `step` or `step_between` still has the same news for it. The second one is asked at the end of every turn, before `send_due`. It lets the news go before a message of an agent, a task or an app, never before one of the person, and never twice in a row while a message waits | nothing is sent. The news stays on its list |
 | News of a pull request | `send_due`. It is queued together with what was seen, in one save, when the thread still watches the same one | nothing is queued or noted. The next look tells it |
 | News of the agents that work for it on other computers | `tell_of_helpers`, which notes in one step that it was told and queues it for `send_due` | nothing is told or noted. After a stop it is told only when the person goes on |
 | A move to another computer that was planned for the end of the turn | `claim`, when the move is still planned | nothing moves. The service looks again. After a stop that was taken or had no answer the thread stays here and says so |
+
+**What one sender sends keeps its order.** A sender is an agent, a scheduled task, an app outside or another computer. While something of the same sender waits in the queue, its next message goes behind that, and it neither starts a turn nor joins one before it. When no turn runs, the queue then goes on with the first prompt that is free. That is so after the usage limit ended a turn, where a message starts a new turn as before, only the older one first. When what waits is held for the person, the later one waits as well, and the thread says so. It goes by itself as soon as the person sends or removes the one before it. Messages of different senders go past each other, and what the person sends has no such order. A message that waited before this rule was there has no sender written down, and an older version forgets it, so those can still be passed. A message that is in the queue counts as sent: when the older one then cannot start, the log says so, and a thread that would stay at its usage limit says that a message waits. `send_due` does that for everyone who asks it.
 
 A new thread has nothing to hold back: a side chat, the work an agent hands to another one, a task with a new thread each time. An answer to an agent's tool call is no prompt.
 
 ## Who may take a hold away
 
-**Whoever set a hold takes it away, or the person does. A turn that starts by itself takes away none.** So what the person stopped stays stopped, however many tasks and messages of other agents run in the thread in between. What is queued after the stop is not held and goes past it.
+**Whoever set a hold takes it away, or the person does. A turn that starts by itself takes away none.** So what the person stopped stays stopped, however many tasks and messages of other agents run in the thread in between. What is queued after the stop is not held and goes past it, unless something of the same sender is held there.
 
 "The person goes on" means: they send a message, also one that waits for the end of the turn, press "Send now" or Resume, or choose to go on after a usage limit, now or at its reset. That takes the hold from everything that waits. One case differs: while a stop had no answer and the turn still runs, a message that waits for the end of the turn settles nothing, so it is held with the rest when the turn ends. Only one that goes into the turn, or "Send now", settles that stop.
 
@@ -105,7 +108,7 @@ A new thread has nothing to hold back: a side chat, the work an agent hands to a
 | `asked`: the marks of the stops that are meant for the turn | Stop, and the 2 minutes | a refusal, only its own; the end of the turn; a turn that the person begins; a message of the person that goes into the turn, or "Send now", unless an answer is still awaited |
 | `going`: a move is planned | the person | a message of the person, also one that goes into the turn; "stay here"; the move itself. When it can't move, its words stay in the queue and a note says why |
 
-`due` is no hold. It only says that the last turn ended in a way that lets the next prompt go. An older service wrote one hold for the whole thread, `halted`. It is read as `rests` on everything that waits, and so is a queue that such a service left without any sign of why it waits. A time that the person chose for going on after a usage limit still counts.
+`due` is no hold. It only says that the last turn ended in a way that lets the next prompt go. A prompt that only waits for an older one of its sender has no hold either. An older service wrote one hold for the whole thread, `halted`. It is read as `rests` on everything that waits, and so is a queue that such a service left without any sign of why it waits. A time that the person chose for going on after a usage limit still counts.
 
 Each waiting prompt has a `key` that never changes while it waits. It is found again by that and never by its words or its place, so two with the same words are not mixed up, and an app that shows an older list never hits another message. A message that went out and comes back, because nobody knows whether it arrived, is a new entry with a new key. Whoever still asks for the old one hears that it is no longer waiting. With an older app or an older service only the place is known, and that counts then: when the queue changed meanwhile, the wrong message can be hit, as before.
 

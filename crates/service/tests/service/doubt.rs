@@ -1,12 +1,13 @@
 use std::sync::Arc;
 
+use crate::control::control;
 use crate::late::{handed, steers};
 use crate::queue::{has_no_agent, send, working};
-use crate::rig::{Rig, allow, kept, rig, serve, texts, until};
+use crate::rig::{Rig, allow, kept, plain, rig, serve, texts, until};
 use crate::turns::{idle, sent};
 use serde_json::json;
 use shed_client::proto::{ErrorCode, Method, RpcError};
-use shed_ui_core::{Event, Reply, ShelfCall, Status, ThreadCall};
+use shed_ui_core::{Body, Event, Reply, ShelfCall, Status, ThreadCall};
 
 fn rename(rig: &Rig, id: &str) {
     rig.call(ThreadCall::Rename {
@@ -88,6 +89,37 @@ fn arrives_after_all(unsure: bool) {
 fn a_message_that_arrived_without_a_receipt_does_not_go_out_again() {
     arrives_after_all(false);
     arrives_after_all(true);
+}
+
+#[test]
+fn a_message_that_was_taken_back_and_arrived_after_all_shows_its_own_words_and_files() {
+    let rig = rig();
+    let id = control(&rig);
+    rig.shed.hold(Method::Send, None);
+    let file = rig.hub.keep_upload("notes.txt", b"x").unwrap();
+    rig.shed.answer(Method::Upload, json!({"handle": "h", "size": 1}));
+    rig.hub.send(&id, "How is it", vec![file.clone()]).unwrap();
+    let last = || rig.told(&id).pop().map(|p| plain(&p));
+    let whole = until("the message", || last().filter(|p| p.contains("How is it")));
+    assert!(whole.contains("You are the control thread"), "{whole}");
+    let (hub, _url, session, _runtime) = serve(&rig.shed, &kept(&rig));
+    rig.shed.release(Method::Send, None);
+    let thread = id.clone();
+    let back = ThreadCall::Unqueue {
+        thread,
+        index: 0,
+        key: None,
+    };
+    session.call(back).unwrap();
+    rig.turn(&id, &whole, "Fine");
+    let detail = || hub.world().detail(&id).unwrap();
+    until("the answer", || texts(&detail()).contains(&"Fine".into()).then_some(()));
+    let items = detail().items;
+    let said = items.iter().filter_map(|i| match &i.body {
+        Body::User { text, files } if text.contains("How is it") => Some((text.as_str(), files.clone())),
+        _ => None,
+    });
+    assert_eq!(said.collect::<Vec<_>>(), [("How is it", vec![file])]);
 }
 
 #[test]

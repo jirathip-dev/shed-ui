@@ -316,7 +316,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let port: u16 = std::env::args().nth(1).map_or(Ok(7797), |p| p.parse())?;
     let dir = tempfile::tempdir()?;
     let repo = repository(dir.path(), "hello")?;
-    let own = computer(dir.path(), None, port, full).await?;
+    let own = computer(dir.path(), full.then_some("Mini"), port, full).await?;
     let hub = &own.hub;
     let path = repo.display().to_string();
     hub.call(ProjectCall::Add { path }, "local")?;

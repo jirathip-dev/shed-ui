@@ -195,18 +195,19 @@ impl Hub {
         seat: Seat,
         change: impl FnOnce(&mut Record),
     ) -> Result<Reply, Error> {
-        self.launch_when(start, seat, change, |_| Ok(()))
+        self.launch_when(start, seat, None, change, |_| Ok(()))
     }
 
-    /// The same, when `may` still allows it at the moment the thread is there.
+    /// The same for whoever sends the first prompt by itself, when `may` still allows it at the moment the thread is there.
     pub fn launch_when(
         self: &Arc<Self>,
         start: StartThread,
         seat: Seat,
+        by: Option<String>,
         change: impl FnOnce(&mut Record),
         may: impl FnOnce(&World) -> Result<(), Error>,
     ) -> Result<Reply, Error> {
-        let (thread, _) = self.launch_as(start, seat, change, may)?;
+        let (thread, _) = self.launch_as(start, seat, by, change, may)?;
         let thread = Box::new(thread);
         Ok(Reply::Thread { thread })
     }
@@ -216,6 +217,7 @@ impl Hub {
         self: &Arc<Self>,
         start: StartThread,
         seat: Seat,
+        by: Option<String>,
         change: impl FnOnce(&mut Record),
         may: impl FnOnce(&World) -> Result<(), Error>,
     ) -> Result<(Thread, u64), Error> {
@@ -245,6 +247,7 @@ impl Hub {
             text: start.text.clone(),
             files: start.files.clone(),
             once: world.live(&id)?.record.took.first().cloned(),
+            by,
             ..Held::default()
         };
         let begun = match world.begin(&id, &first, (By::Person, None), &|e| self.emit(e)) {

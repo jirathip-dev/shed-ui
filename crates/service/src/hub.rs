@@ -313,7 +313,7 @@ impl Hub {
     pub(crate) fn go_further(self: &Arc<Self>, id: &str, next: bool) {
         let (hub, id) = (Arc::clone(self), id.to_owned());
         std::thread::spawn(move || {
-            let went = next && hub.send_due(&id).unwrap_or(false);
+            let went = hub.tells_between(&id, now()) || (next && hub.send_due(&id).unwrap_or(false));
             if !went {
                 hub.learn_limit(&id);
                 hub.suggest(&id);
@@ -505,13 +505,13 @@ impl Live {
 
     fn over(&mut self, id: &str, end: End, emit: &mut dyn FnMut(Event)) -> bool {
         let mut next = false;
-        let free = self.record.first_free().is_some();
+        let (free, first) = (self.record.is_free(), self.record.first_free().is_some());
         let thread = &mut self.record.thread;
         if thread.status.busy() {
             (thread.unread, thread.updated, thread.snoozed) = (true, now(), None);
             thread.rise(moment());
-            next = !end.limited && free;
-            (self.record.due, self.record.out) = (next, None);
+            next = !end.limited && first;
+            (self.record.due, self.record.out) = (!end.limited && free, None);
             thread.limit = end.limited.then(|| Limit {
                 since: now(),
                 resets: self.record.resets,

@@ -81,14 +81,9 @@ impl Live {
             record.quiet |= out.prompt.news.is_some();
             return;
         }
-        let Held { text, files, .. } = match record.held.iter().position(|h| h.is(&out.prompt)) {
-            Some(at) => record.held.remove(at),
-            None if out.prompt.news.is_some() => {
-                record.quiet = true;
-                out.prompt
-            }
-            None => return,
-        };
+        let at = record.held.iter().position(|h| h.is(&out.prompt));
+        record.quiet |= at.is_none() && out.prompt.news.is_some();
+        let Held { text, files, .. } = at.map_or(out.prompt, |at| record.held.remove(at));
         items.extend(fold.pause());
         let Change::Item(item) = fold.add(now(), Body::User { text, files }) else {
             return;
@@ -150,7 +145,7 @@ impl World {
         record.untold |= record.thread.session.is_none();
         awaken(&mut record, by);
         record.quiet = prompt.news.is_some();
-        let begins = |ledger: &mut Ledger| ledger.begins(id, prompt);
+        let begins = |ledger: &mut Ledger| ledger.starts(id, prompt);
         if let Err(e) = self.store_with(id, record, std::slice::from_ref(&item), begins) {
             self.fold(id)?.take_off(item.id);
             return Err(e);
@@ -271,12 +266,14 @@ impl World {
         emit: &dyn Fn(Event),
     ) -> Result<(), Error> {
         self.keep(id, |r| {
-            match from {
-                Some(at) => drop(r.held.remove(at)),
-                None => r.take(&prompt),
-            }
             let rests = !r.stop_open();
-            r.held.insert(0, Held { rests, ..prompt });
+            if let Some(at) = from {
+                r.held.remove(at);
+                r.held.insert(0, Held { rests, ..prompt });
+            } else {
+                r.take(&prompt);
+                r.put_first(Held { rests, ..prompt });
+            }
             r.due |= !rests && !r.thread.status.busy();
         })?;
         emit(self.live(id)?.waits(id));
@@ -344,10 +341,37 @@ impl Hub {
         if live.record.thread.status.busy() || held_back {
             return world.hold(id, prompt, by, &emit);
         }
+        if by == By::Itself && live.record.comes_after(&prompt) {
+            world.hold(id, prompt, by, &emit)?;
+            drop(world);
+            self.send_due(id).ok();
+            return Ok(());
+        }
         let begun = world.begin(id, &prompt, (by, None), &emit)?;
         drop(world);
         self.set_off(id, begun, prompt, |_| Ok(()));
         Ok(())
+    }
+
+    fn stays_put(&self, id: &str, why: &Error) {
+        if self.world().thread(id).is_err() {
+            return;
+        }
+        let text = format!("A message did not go and waits again: {}", why.0);
+        self.health.journal.write(Level::Bad, &text);
+        let mut world = self.world();
+        let limit = world.thread(id).ok().and_then(|t| t.limit.as_ref());
+        if limit.is_none_or(|l| l.resume.is_some()) {
+            return;
+        }
+        let waits = |r: &mut Record| {
+            (r.thread.limit, r.due) = (None, false);
+            r.hold_all();
+        };
+        world.note(id, waits).ok();
+        if let Ok(thread) = world.thread(id).cloned().map(Box::new) {
+            self.emit(Event::Thread { thread });
+        }
     }
 
     /// Start a turn with a prompt that waits, the first one when none is named. Returns whether it did: not while one runs.
@@ -366,9 +390,9 @@ impl Hub {
         Ok(true)
     }
 
-    /// Go on with the first prompt that waits, when the last turn ended in a way that allows it.
+    /// Go on with the first prompt that waits, when the last turn ended in a way that allows it. When it cannot start, the log says so, and so does a thread that stays at its usage limit.
     pub fn send_due(self: &Arc<Self>, id: &str) -> Result<bool, Error> {
-        self.send_next(id, |_| true)
+        self.send_next(id, |_| true).inspect_err(|why| self.stays_put(id, why))
     }
 
     /// The same for a thread that nobody put away and that nothing else holds.

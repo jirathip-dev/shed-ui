@@ -335,7 +335,7 @@ impl Sidebar {
             this.no_menu(cx);
             Delete::cover(&this.here, doomed.clone(), cx);
         });
-        menu(230., cx)
+        menu(256., cx)
             .child(Self::mover("pin", Icon::Pin, pin_name, pin_said, &threads, pin, cx))
             .when(!away.is_empty(), |s| {
                 s.child(Self::mover(

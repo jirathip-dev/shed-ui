@@ -33,7 +33,18 @@ if [ -n "$way" ]; then
   ports=${way#127.0.0.1:}
   exec perl "$here/forward.pl" "${ports%%:*}" "${way##*:}"
 fi
-HOME="$here/far" SHELL=/bin/sh exec sh -c "$run"
+export HOME="$here/far" SHELL=/bin/sh
+case "$run" in
+  *"exec sh -s"*) { echo "shed() { '$HOME/shed' \"\$@\"; }"; cat; } | sh -c "$run" ;;
+  *) exec sh -c "$run" ;;
+esac
+"#;
+
+const SHED: &str = r#"
+case "$1" in
+  ls) [ -e "$HOME/shed.log" ] ;;
+  *) echo "$*" >>"$HOME/shed.log" ;;
+esac
 "#;
 
 fn over(here: &Rig, there: &Rig) {
@@ -41,7 +52,7 @@ fn over(here: &Rig, there: &Rig) {
     std::fs::create_dir_all(at("far/.local/bin")).unwrap();
     std::fs::write(at("forward.pl"), FORWARD).unwrap();
     here.program("ssh", SSH);
-    here.program("far/.local/bin/shed", "exit 0");
+    here.program("far/shed", SHED);
     let data = there.dir.path().join("data");
     std::os::unix::fs::symlink(&data, at("far/.shed-ui")).unwrap();
     std::fs::write(data.join("far-port"), there.url.rsplit(':').next().unwrap()).unwrap();
@@ -51,6 +62,11 @@ fn set_up(here: &Rig) -> String {
     let given = [("host", "me@studio"), ("level", "full")];
     let place = here.act("computer.ssh", &given).unwrap().place.unwrap();
     place.strip_prefix("computer/").unwrap().to_owned()
+}
+
+fn shed_started_once(here: &Rig) {
+    let log = std::fs::read_to_string(here.dir.path().join("far/shed.log")).unwrap_or_default();
+    assert_eq!(log, "serve --detach\n", "the pretend shed is started, and only once");
 }
 
 #[test]
@@ -77,6 +93,7 @@ fn a_computer_is_set_up_and_linked_over_ssh() {
     assert!(told.contains("restart it on that computer"), "{told}");
     here.act("computer.forget", &[("id", &id)]).unwrap();
     assert!(there.hub.outsiders().is_empty() && here.hub.computers().is_empty());
+    shed_started_once(&here);
 }
 
 #[test]
@@ -96,6 +113,7 @@ fn a_lost_way_opens_again() {
         let page = here.page(&format!("computer/{id}"));
         page.actions.iter().any(|a| a.name == "New thread…").then_some(())
     });
+    shed_started_once(&here);
 }
 
 #[test]

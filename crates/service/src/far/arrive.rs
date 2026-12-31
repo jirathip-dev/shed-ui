@@ -59,14 +59,19 @@ fn split(bytes: &[u8], at: usize) -> Result<(&[u8], &[u8]), Error> {
 
 /// The linked computer that asks, when it may do more than read, and what it sent.
 pub async fn given(hub: &Arc<Hub>, request: Request, most: usize) -> Result<(Outsider, Bytes), Response> {
+    let (who, bytes) = asked(hub, request, most).await?;
+    if who.level > Level::Read {
+        return Ok((who, bytes));
+    }
+    Err(StatusCode::UNAUTHORIZED.into_response())
+}
+
+/// The linked computer that asks, whatever it may do, and what it sent.
+pub async fn asked(hub: &Arc<Hub>, request: Request, most: usize) -> Result<(Outsider, Bytes), Response> {
     let (parts, body) = request.into_parts();
     let own = Arc::clone(hub);
     let who = tokio::task::spawn_blocking(move || own.outsider(&parts.headers)).await;
-    let who = who
-        .ok()
-        .flatten()
-        .filter(|o| o.computer.is_some() && o.level > Level::Read);
-    let Some(who) = who else {
+    let Some(who) = who.ok().flatten().filter(|o| o.computer.is_some()) else {
         return Err(StatusCode::UNAUTHORIZED.into_response());
     };
     match axum::body::to_bytes(body, most).await {

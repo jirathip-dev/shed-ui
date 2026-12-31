@@ -134,7 +134,10 @@ fn grouped(open: &[Row<'_>], left: &mut Vec<Row<'_>>, projects: &[Project]) -> V
         {
             part.count += 1;
             part.working += u32::from(row.works());
-            let (at_path, by_id) = (|p: &str| paths.get(p).copied(), |id: &str| ids.get(id).copied());
+            let (at_path, by_id) = (
+                |p: &str| paths.get(p).copied().filter(|_| !p.is_empty()),
+                |id: &str| ids.get(id).copied(),
+            );
             let repos = row.thread.tagged(at_path, by_id).into_iter();
             part.repos.extend(repos.filter(|r| seen.insert((at, r.name.clone()))));
         }
@@ -212,7 +215,7 @@ mod tests {
     use super::*;
     use crate::deed::Stand;
     use crate::model::{Limit, Status};
-    use crate::{Store, WorkedIn};
+    use crate::{Reach, Store, WorkedIn};
 
     pub fn store(threads: Vec<Thread>) -> Store {
         let project = |id: &str| Project {
@@ -241,7 +244,7 @@ mod tests {
 
     pub fn shown(store: &Store, order: ListOrder) -> Vec<String> {
         let ids = |p: &ListPart| p.threads.iter().map(|t| t.id.as_str()).collect::<Vec<_>>().join(" ");
-        let all = store.parts("", None, order);
+        let all = store.parts(&Reach::Here, "", None, order);
         all.iter().map(|p| format!("{}: {}", p.name, ids(p))).collect()
     }
 
@@ -273,7 +276,7 @@ mod tests {
             "Working: w1",
         ];
         assert_eq!(shown(&store, ListOrder::State), want);
-        let all = store.parts("", None, ListOrder::State);
+        let all = store.parts(&Reach::Here, "", None, ListOrder::State);
         assert_eq!(all[1].threads[0].group.as_deref(), Some("Launch"));
         let names: Vec<&str> = all[2].repos.iter().map(|r| r.name.as_str()).collect();
         assert_eq!((all[2].count, all[2].working), (4, 2));
@@ -306,7 +309,7 @@ mod tests {
         ]);
         let want = ["Pinned: p0", "Newest first: t5 t4 t3 t2 t1"];
         assert_eq!(shown(&store, ListOrder::Newest), want);
-        let all = store.parts("", None, ListOrder::Newest);
+        let all = store.parts(&Reach::Here, "", None, ListOrder::Newest);
         assert_eq!(all[1].threads[0].group.as_deref(), Some("Alone"));
     }
 
@@ -370,7 +373,7 @@ mod tests {
         assert_eq!(shown(&store, ListOrder::State), want);
         let want = ["A: l2 w1 u1 l1", "B: w2 m1", "C: q1", "Snoozed: z1", "Settled: s1"];
         assert_eq!(shown(&store, ListOrder::Project), want);
-        let by = store.parts("", None, ListOrder::Project);
+        let by = store.parts(&Reach::Here, "", None, ListOrder::Project);
         assert_eq!((by[0].project.as_deref(), by[0].working), (Some("a"), 0));
     }
 
@@ -430,7 +433,10 @@ mod tests {
         ]);
         assert_eq!(shown(&store, ListOrder::State), ["Needs you: t2 t3 t1", "Quiet: t4"]);
         let since = |p: &ListPart| p.threads.iter().map(|t| t.stand().1).collect::<Vec<_>>();
-        assert_eq!(since(&store.parts("", None, ListOrder::State)[0]), [500, 400, 300]);
+        assert_eq!(
+            since(&store.parts(&Reach::Here, "", None, ListOrder::State)[0]),
+            [500, 400, 300]
+        );
     }
 
     #[test]
@@ -481,7 +487,7 @@ mod tests {
         let mut store = store(all);
         let want = ["Needs you: p1 w1 f1 g1 a1", "Launch: g2", "Snoozed: z1", "Settled: s1"];
         assert_eq!(shown(&store, ListOrder::State), want);
-        let parts = store.parts("", None, ListOrder::State);
+        let parts = store.parts(&Reach::Here, "", None, ListOrder::State);
         let stands: Vec<Stand> = parts[0].threads.iter().map(|t| t.stand().0).collect();
         let mut want = [Stand::Failed; 5];
         want[4] = Stand::NeedsYou;
@@ -502,7 +508,7 @@ mod tests {
         let store = store(all);
         let threads: Vec<&Thread> = store.snapshot.threads.iter().collect();
         let wrong: BTreeSet<String> = crate::needs::needs(&threads).iter().map(|n| n.at.id.clone()).collect();
-        let parts = store.parts("", None, ListOrder::State);
+        let parts = store.parts(&Reach::Here, "", None, ListOrder::State);
         let of = |kind| parts.iter().filter(move |p| p.kind == kind).flat_map(|p| &p.threads);
         let calls = |t: &&Thread| matches!(t.stand().0, Stand::NeedsYou | Stand::Failed);
         let pinned: Vec<&Thread> = of(ListKind::Pinned).filter(calls).collect();
@@ -512,7 +518,7 @@ mod tests {
             .collect();
         assert!(pinned.len() > 1 && listed.len() > 10);
         assert_eq!(listed, wrong);
-        let count = store.need_you().count;
+        let count = store.need_you(&Reach::Here).count;
         assert_eq!(usize::try_from(count).unwrap(), wrong.len());
         assert!(of(ListKind::NeedsYou).all(|t| calls(&t) && t.why.is_some()));
         let own = [ListKind::Group, ListKind::Working, ListKind::Unseen, ListKind::Quiet];
@@ -549,7 +555,7 @@ mod tests {
         let store = store(sixty());
         let want: Vec<String> = (0..60).map(|n| format!("{n:02}")).collect();
         for order in ListOrder::ALL {
-            let all = store.parts("", None, order);
+            let all = store.parts(&Reach::Here, "", None, order);
             let mut ids: Vec<String> = all.iter().flat_map(|p| &p.threads).map(|t| t.id.clone()).collect();
             ids.sort();
             assert_eq!(ids, want, "{order:?}");
@@ -557,8 +563,8 @@ mod tests {
             let last: Vec<ListKind> = all.iter().rev().take(2).map(|p| p.kind).collect();
             assert_eq!(last, [ListKind::Settled, ListKind::Snoozed], "{order:?}");
         }
-        assert_eq!(store.parts("no such thread", None, ListOrder::State), []);
-        let one = store.parts("", Some("a"), ListOrder::Newest);
+        assert_eq!(store.parts(&Reach::Here, "no such thread", None, ListOrder::State), []);
+        let one = store.parts(&Reach::Here, "", Some("a"), ListOrder::Newest);
         assert_eq!(one.iter().map(|p| p.threads.len()).sum::<usize>(), 20);
     }
 }

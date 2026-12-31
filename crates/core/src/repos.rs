@@ -44,7 +44,7 @@ impl Thread {
     /// The repositories it works in, the latest first; its project while it changed nothing.
     #[must_use]
     pub fn repositories(&self, projects: &[Project]) -> Vec<RepoTag> {
-        let at = |path: &str| projects.iter().find(|p| p.path == path);
+        let at = |path: &str| projects.iter().find(|p| !path.is_empty() && p.path == path);
         self.tagged(at, |id| projects.iter().find(|p| p.id == id))
     }
 
@@ -118,5 +118,14 @@ mod tests {
         let mut all = vec![from("")];
         come_first(&mut all, from("/code/web"));
         assert_eq!(all, [from("/code/web")]);
+        let there = Project {
+            name: "Site".into(),
+            ..Project::default()
+        };
+        let thread = Thread {
+            repos: vec![from("")],
+            ..Thread::default()
+        };
+        assert_eq!(thread.repositories(&[there]), [RepoTag::new("web")]);
     }
 }

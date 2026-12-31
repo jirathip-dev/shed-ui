@@ -37,6 +37,8 @@ pub struct Held {
     pub by: Option<String>,
     /// What it may do at an agent that acts without asking.
     pub right: Right,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) link: Option<crate::outside::StartLink>,
     /// It waits for the person only because its sender has to ask first and the agent may not.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub barred: bool,
@@ -69,6 +71,8 @@ struct Saved {
     #[serde(default)]
     right: Right,
     #[serde(default)]
+    link: Option<crate::outside::StartLink>,
+    #[serde(default)]
     barred: bool,
     #[serde(default)]
     all: Vec<String>,
@@ -87,6 +91,7 @@ impl From<Saved> for Held {
             rests: saved.rests,
             news: saved.news,
             right: saved.right,
+            link: saved.link,
             barred: saved.barred,
             by: saved.by,
             all: saved.all,
@@ -107,6 +112,7 @@ impl Default for Held {
             news: None,
             by: None,
             right: Right::Asks,
+            link: None,
             barred: false,
             all: Vec::new(),
             first: None,
@@ -335,5 +341,24 @@ impl Held {
 
     pub fn reports(&self) -> bool {
         self.once.as_ref().is_some_and(|once| once.starts_with(REPORT))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::{from_value, json, to_value};
+
+    use super::Held;
+
+    #[test]
+    fn a_saved_first_prompt_keeps_only_its_link_and_right() -> Result<(), serde_json::Error> {
+        let saved = json!({"text":"Look","files":[]});
+        let old: Held = from_value(saved)?;
+        assert!(to_value(old)?.get("link").is_none());
+        let link = json!({"id":"computer","level":"ask","by_hand":true});
+        let saved = json!({"text":"Look","files":[],"link":link});
+        let prompt: Held = from_value(saved)?;
+        assert_eq!(to_value(prompt)?.get("link"), Some(&link));
+        Ok(())
     }
 }

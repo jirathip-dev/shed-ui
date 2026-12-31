@@ -2,7 +2,7 @@ use crate::rig::{Rig, kept, rig, serve, texts, until};
 use serde_json::json;
 use shed_client::proto::Method;
 use shed_ui_core::call::StartThread;
-use shed_ui_core::{Reply, Status, ThreadCall};
+use shed_ui_core::{Reach, Reply, Status, ThreadCall};
 
 #[test]
 fn a_side_chat_knows_the_conversation_and_goes_with_its_thread() {
@@ -25,7 +25,7 @@ fn a_side_chat_knows_the_conversation_and_goes_with_its_thread() {
     assert!(sent.contains("It needs a label") && sent.contains("side question"));
     let listed = |parent: &str| rig.session.store().asides(parent).len();
     until("listed", || (listed(&id) == 1).then_some(()));
-    assert_eq!(rig.session.store().sections("", None).open.len(), 1);
+    assert_eq!(rig.session.store().sections(&Reach::Here, "", None).open.len(), 1);
     rig.call(ThreadCall::Delete {
         thread: id,
         remove_worktree: false,

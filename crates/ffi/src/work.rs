@@ -2,24 +2,35 @@ use shed_ui_core::control;
 use shed_ui_core::repos::TINTS;
 use shed_ui_core::store::{Board, Lists};
 use shed_ui_core::{
-    Action, Agent, Defaults, Git, Hand, Kept, Linked, ListKind, ListOrder, NextStep, Project, Pull, Pulls, RepoTag,
-    Script, Stand, Status, Thread, fmt as text, place,
+    Action, Agent, Defaults, Git, Hand, Kept, Linked, ListKind, ListOrder, Named, NextStep, Project, Pull, Pulls,
+    Reach, RepoTag, Script, Stand, Status, Thread, fmt as text, place,
 };
 
 use crate::Connection;
 
 #[uniffi::export]
 impl Connection {
-    /// All that the first screen shows, read at one moment. A search looks in every project.
+    /// All that the first screen shows of these computers, read at one moment. A search looks in every project.
     #[expect(clippy::needless_pass_by_value, reason = "Swift hands over what it passes")]
-    pub fn board(&self, query: &str, project: Option<String>, order: ListOrder) -> Board {
-        self.session.store().board(query, project.as_deref(), order)
+    pub fn board(&self, reach: Reach, query: &str, project: Option<String>, order: ListOrder) -> Board {
+        self.session.store().board(&reach, query, project.as_deref(), order)
     }
 
     /// The lists of [`Self::board`] alone, for another search, project or order.
     #[expect(clippy::needless_pass_by_value, reason = "Swift hands over what it passes")]
-    pub fn lists(&self, query: &str, project: Option<String>, order: ListOrder) -> Lists {
-        self.session.store().lists(query, project.as_deref(), order)
+    pub fn lists(&self, reach: Reach, query: &str, project: Option<String>, order: ListOrder) -> Lists {
+        self.session.store().lists(&reach, query, project.as_deref(), order)
+    }
+
+    /// The projects of these computers. One that is on several is there once.
+    #[expect(clippy::needless_pass_by_value, reason = "Swift hands over what it passes")]
+    pub fn projects(&self, reach: Reach) -> Vec<Project> {
+        self.session.store().snapshot.projects_of(&reach)
+    }
+
+    /// The computers that have a project and may start a thread in it, this one first.
+    pub fn places(&self, project: &str) -> Vec<Named> {
+        self.session.store().snapshot.places(project)
     }
 
     /// What the menu of a thread offers about the control thread, from the top down. Empty for one that cannot be it.
@@ -64,6 +75,13 @@ pub fn control_name() -> String {
 #[must_use]
 pub fn thread_can_be_put_away(thread: &Thread) -> bool {
     thread.can_be_put_away()
+}
+
+/// What settles a thread of a linked computer from its row, when that is possible now.
+#[uniffi::export]
+#[must_use]
+pub fn thread_settles_there(thread: &Thread) -> Option<Action> {
+    thread.settles_there()
 }
 
 /// What stands above parts of this kind.

@@ -103,8 +103,8 @@ impl Road {
         }
         let mut far = TcpStream::connect(to).unwrap();
         if self.old.load(Ordering::SeqCst) {
-            let newer = ["POST /outside/helpers ", "POST /outside/bring/asking "];
-            if newer.iter().any(|p| path.starts_with(p)) {
+            let newer = ["helpers", "list", "bring/asking"];
+            if newer.iter().any(|p| path.starts_with(&format!("POST /outside/{p} "))) {
                 near.write_all(b"HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\nconnection: close\r\n\r\n")
                     .unwrap();
                 return;

@@ -5,7 +5,7 @@ use reqwest::StatusCode;
 use reqwest::blocking::Response;
 use serde_json::{Value, json};
 
-use super::{Level, MOST};
+use super::{HAND, Level, MOST};
 use crate::{Error, fail};
 
 const FLAGS: [&str; 4] = ["--worktree", "--full", "--wait", "--json"];
@@ -78,6 +78,8 @@ pub struct Door {
     pub client: reqwest::blocking::Client,
     /// The most it asks to be allowed.
     pub most: Option<Level>,
+    /// Whether the person asks for it themselves, in an app.
+    pub hand: bool,
 }
 
 impl Door {
@@ -85,6 +87,9 @@ impl Door {
         let mut asked = self.client.post(&self.url).bearer_auth(&self.token).json(body);
         if let Some(most) = self.most {
             asked = asked.header(MOST, most.id());
+        }
+        if self.hand {
+            asked = asked.header(HAND, "1");
         }
         let silent = || Error(format!("{SILENT} {}", self.url));
         let answer = match asked.send() {
@@ -231,6 +236,7 @@ pub fn run(words: impl Iterator<Item = String>, home: &Path) -> Result<u8, Error
         token: token.trim().to_owned(),
         client: crate::relay::client(true).map_err(Error)?,
         most: None,
+        hand: false,
     };
     match line.word(0, "what to do")? {
         "thread" => thread(&door, &line),

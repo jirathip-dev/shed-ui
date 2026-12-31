@@ -7,14 +7,14 @@ use shed_client::proto::Method;
 use shed_ui_core::question::written;
 use shed_ui_core::{Action, Approval, InputKind, Reply, Status, ThreadCall};
 
-fn colour(id: &str) -> Value {
+pub fn colour(id: &str) -> Value {
     json!({"event": "question", "id": id, "message": "Which colour?", "fields": [
         {"id": "question_0", "kind": "choice", "title": "Colour", "options": [
             {"value": "Blue", "title": "Blue", "description": "Calm"}, {"value": "Red", "title": "Red"}]},
         {"id": "question_0_custom", "kind": "text", "title": "Other"}]})
 }
 
-fn asked(rig: &Rig, question: Value) -> (String, Approval) {
+pub fn asked(rig: &Rig, question: Value) -> (String, Approval) {
     rig.shed.answer(Method::Answer, json!({}));
     let id = rig.start(&rig.project(false), false).id;
     rig.emit(
@@ -44,7 +44,7 @@ fn form(rig: &Rig, id: &str, card: &Approval) -> Action {
     }
 }
 
-fn given(rig: &Rig) -> Vec<Value> {
+pub fn given(rig: &Rig) -> Vec<Value> {
     let seen = rig.shed.seen().into_iter();
     seen.filter(|(m, _)| *m == Method::Answer).map(|(_, p)| p).collect()
 }

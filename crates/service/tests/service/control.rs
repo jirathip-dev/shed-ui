@@ -1,6 +1,6 @@
 use serde_json::json;
 use shed_ui_core::call::StartThread;
-use shed_ui_core::{Access, Event, Limit, ListKind, ListOrder, Moved, Reply, Status, Store, Thread, ThreadCall};
+use shed_ui_core::{Access, Event, Limit, ListKind, ListOrder, Moved, Reach, Reply, Status, Store, Thread, ThreadCall};
 use shed_ui_service::Hub;
 
 use crate::late::handed;
@@ -124,7 +124,7 @@ fn there_is_one_control_thread_and_it_stays_in_the_list_until_the_person_ends_th
     let mut store = Store::default();
     store.snapshot = rig.hub.snapshot();
     for order in ListOrder::ALL {
-        let top = store.parts("", None, order).swap_remove(0);
+        let top = store.parts(&Reach::Here, "", None, order).swap_remove(0);
         assert_eq!(
             (top.kind, top.threads[0].id.as_str()),
             (ListKind::Control, other.as_str())

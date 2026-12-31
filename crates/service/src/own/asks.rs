@@ -3,7 +3,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use shed_client::proto::Question;
 use shed_ui_core::{Action, Approval, Arg, Choice, Event, Outcome, Reply, Status};
 
-use crate::hub::{Hub, Live};
+use crate::hub::{Hub, Live, World};
 use crate::{Error, fail};
 
 pub const FILL: &str = "fill";
@@ -66,6 +66,11 @@ impl Ask {
 }
 
 impl Live {
+    /// Whether this card offers what only a page of this computer can do.
+    pub fn is_offer(&self, ask: &str) -> bool {
+        self.asks.iter().any(|a| a.is(ask) && a.about.is_some())
+    }
+
     /// What the thread waits for the person to answer.
     pub fn waiting(&self) -> Option<Approval> {
         let blocks = self.asks.iter().find(|a| a.blocks());
@@ -91,7 +96,17 @@ impl Live {
 
 impl Hub {
     pub fn change_asks<T>(&self, id: &str, change: impl FnOnce(&mut Live) -> T) -> Result<T, Error> {
+        self.change_asks_when(id, &|_| Ok(()), change)
+    }
+
+    fn change_asks_when<T>(
+        &self,
+        id: &str,
+        may: &dyn Fn(&World) -> Result<(), Error>,
+        change: impl FnOnce(&mut Live) -> T,
+    ) -> Result<T, Error> {
         let mut world = self.world();
+        may(&world)?;
         let live = world.live(id)?;
         let before = live.waiting();
         let numbers = |live: &Live| (live.record.asking, live.record.questions.len());
@@ -189,18 +204,25 @@ impl Hub {
     }
 
     /// Answer a card of the service's own; none when the card is the agent's.
-    pub fn answer_ask(&self, thread: &str, ask: &str, choice: &str) -> Result<Option<Reply>, Error> {
+    pub fn answer_ask(
+        &self,
+        thread: &str,
+        ask: &str,
+        choice: &str,
+        may: &dyn Fn(&World) -> Result<(), Error>,
+    ) -> Result<Option<Reply>, Error> {
         let form = {
             let mut world = self.world();
+            may(&world)?;
             let found = world.live(thread)?.asks.iter().find(|a| a.is(ask));
             found.map(|a| (a.form.clone(), a.card.tool.clone()))
         };
         let Some((form, title)) = form else { return Ok(None) };
-        if choice != FILL && self.answer_question(thread, ask, choice)? {
+        if choice != FILL && self.answer_question(thread, ask, choice, may)? {
             return Ok(Some(Reply::Done));
         }
         if choice == FILL && form.is_none() {
-            return self.fill_ask(thread, ask, Vec::new()).map(|()| Some(Reply::Done));
+            return self.fill_when(thread, ask, Vec::new(), may).map(|()| Some(Reply::Done));
         }
         if choice == FILL {
             let outcome = Outcome {
@@ -210,7 +232,7 @@ impl Hub {
             };
             return Ok(Some(Reply::Outcome { outcome }));
         }
-        let gone = self.change_asks(thread, |live| live.asks.extract_if(.., |a| a.is(ask)).count())?;
+        let gone = self.change_asks_when(thread, may, |live| live.asks.extract_if(.., |a| a.is(ask)).count())?;
         if gone == 0 {
             return fail(OVER);
         }
@@ -218,10 +240,20 @@ impl Hub {
     }
 
     pub fn fill_ask(&self, thread: &str, ask: &str, args: Vec<Arg>) -> Result<(), Error> {
-        if self.fill_question(thread, ask, &args)? {
+        self.fill_when(thread, ask, args, &|_| Ok(()))
+    }
+
+    pub(crate) fn fill_when(
+        &self,
+        thread: &str,
+        ask: &str,
+        args: Vec<Arg>,
+        may: &dyn Fn(&World) -> Result<(), Error>,
+    ) -> Result<(), Error> {
+        if self.fill_question(thread, ask, &args, may)? {
             return Ok(());
         }
-        let taken = self.change_asks(thread, |live| {
+        let taken = self.change_asks_when(thread, may, |live| {
             let at = live.asks.iter().position(|a| a.is(ask))?;
             Some(live.asks.remove(at))
         })?;

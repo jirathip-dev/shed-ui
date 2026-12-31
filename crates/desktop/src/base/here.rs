@@ -10,7 +10,7 @@ use shed_ui_client::{Link, Session};
 use shed_ui_core::place::within;
 use shed_ui_core::store::Sections;
 use shed_ui_core::timeline::{self, Noise, Row};
-use shed_ui_core::{Action, Approval, Defaults, Git, Named, Project, Script, Snapshot, Thread};
+use shed_ui_core::{Action, Approval, Defaults, Git, Named, Project, Reach, Script, Snapshot, Thread};
 
 use crate::base::asks::Card;
 use crate::base::feature::Feature;
@@ -263,12 +263,12 @@ impl Here {
     /// Every thread in its section, also what the list leaves out right now.
     pub fn every(&self) -> Sections {
         let store = self.session.as_ref().map(|s| s.store());
-        store.map_or_default(|store| store.sections("", None))
+        store.map_or_default(|store| store.sections(&Reach::Here, "", None))
     }
 
     /// The threads that were open last, then others that are open, as the lists show them.
     pub fn recent(&self, count: usize) -> Vec<Thread> {
-        let raised = self.session.as_ref().map_or_default(|s| s.store().raised());
+        let raised = self.session.as_ref().map_or_default(|s| s.store().raised(&Reach::Here));
         let known = |id: &&str| raised.iter().find(|t| t.id == **id);
         let last = self.trail.threads();
         let last = last.iter().filter_map(known);

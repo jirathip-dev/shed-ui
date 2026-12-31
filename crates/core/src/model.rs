@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::applet::Applet;
+use crate::approval::Approval;
 use crate::card::Card;
 use crate::cloud::Cloud;
 use crate::crew::Hand;
@@ -18,6 +19,7 @@ use crate::screen::Screen;
 use crate::shared::{Extent, Script, Shared};
 use crate::sketch::Sketch;
 use crate::strain::Strain;
+use crate::there::{Elsewhere, There};
 use crate::warning::Warning;
 use crate::why::Why;
 
@@ -219,6 +221,9 @@ pub struct Thread {
     /// The cloud machine its agent works on; none: this computer.
     #[serde(skip_serializing_if = "unset")]
     pub cloud: Option<Cloud>,
+    /// The linked computer it is on, with what may be done to it from here; none: this computer.
+    #[serde(skip_serializing_if = "unset")]
+    pub elsewhere: Option<Elsewhere>,
 }
 
 /// A usage limit a thread ran into.
@@ -312,54 +317,6 @@ pub struct Step {
     pub status: String,
 }
 
-/// A permission request that holds a turn.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Approval {
-    pub id: String,
-    #[serde(default, skip_serializing_if = "unset")]
-    pub asking: u64,
-    pub tool: String,
-    pub detail: String,
-    pub options: Vec<Choice>,
-    /// The questions of an agent in parts. None for a permission, for a form with other fields, and from an older service.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub questions: Option<crate::Questions>,
-}
-
-impl Approval {
-    /// Agents often repeat the command as the title.
-    #[must_use]
-    pub fn heading(&self) -> &str {
-        if self.tool.trim() == self.detail.trim() || self.tool.is_empty() {
-            "The agent asks for your approval"
-        } else {
-            &self.tool
-        }
-    }
-
-    /// The answers with the safest first and "allow once" last, and whether they are too long to sit side by side.
-    #[must_use]
-    pub fn answers(&self) -> (Vec<Choice>, bool) {
-        let mut options = self.options.clone();
-        options.sort_by_key(|o| match o.kind.as_str() {
-            "allow_once" => 2,
-            "allow_always" => 1,
-            _ => 0,
-        });
-        let long = options.iter().any(|o| o.name.chars().count() > 32);
-        (options, long)
-    }
-}
-
-/// One answer to an [`Approval`].
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Choice {
-    pub id: String,
-    pub name: String,
-    /// `allow_once`, `allow_always`, `reject_once` or `reject_always`.
-    pub kind: String,
-}
-
 /// A thread with everything its screen needs.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Detail {
@@ -442,6 +399,9 @@ pub struct Snapshot {
     /// What went wrong beside the threads, as long as it lasts.
     #[serde(default)]
     pub warnings: Vec<Warning>,
+    /// The linked computers with the threads that are open there.
+    #[serde(default)]
+    pub there: Vec<There>,
 }
 
 /// One entry of a folder.
@@ -520,11 +480,15 @@ pub enum Event {
     Warnings {
         warnings: Vec<Warning>,
     },
+    There {
+        there: Box<There>,
+        gone: Vec<String>,
+    },
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Approval, Choice, Linked, Status, Thread};
+    use super::{Linked, Status, Thread};
 
     #[test]
     fn a_thread_says_nothing_of_what_it_does_not_have_and_reads_the_same() {
@@ -570,31 +534,5 @@ mod tests {
         };
         assert_eq!(control(true).news(Status::Working), Some("Finished"));
         assert_eq!(control(false).news(Status::Working), None);
-    }
-
-    #[test]
-    fn answers_go_from_no_to_once_and_stack_when_long() {
-        let choice = |name: &str, kind: &str| Choice {
-            id: kind.into(),
-            name: name.into(),
-            kind: kind.into(),
-        };
-        let mut approval = Approval {
-            tool: "ls".into(),
-            detail: "ls".into(),
-            options: vec![
-                choice("Yes", "allow_once"),
-                choice("Always", "allow_always"),
-                choice("No", "reject_once"),
-            ],
-            ..Approval::default()
-        };
-        let (options, long) = approval.answers();
-        let names: Vec<&str> = options.iter().map(|o| o.name.as_str()).collect();
-        assert_eq!((names, long), (vec!["No", "Always", "Yes"], false));
-        assert_eq!(approval.heading(), "The agent asks for your approval");
-        let long = choice("Yes, and allow every other command too", "allow_always");
-        (approval.tool, approval.options) = ("Run ls".into(), vec![long]);
-        assert_eq!((approval.heading(), approval.answers().1), ("Run ls", true));
     }
 }

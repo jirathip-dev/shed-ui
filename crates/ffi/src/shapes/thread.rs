@@ -1,9 +1,9 @@
 use shed_ui_core::call::{Picked, StartThread};
 use shed_ui_core::store::Sections;
 use shed_ui_core::{
-    Access, Action, Approval, Before, Change, Choice, Cloud, Deed, Defaults, Doing, Hand, Helper, Kept, Limit, Linked,
-    Moved, Pick, Pull, Pulls, Query, Questions, Runs, Stage, Stand, Status, Team, Thread, ThreadCall, Tie, Why,
-    WorkedIn, Worker,
+    Access, Action, Approval, Before, Change, Choice, Cloud, Deed, Defaults, Doing, Elsewhere, Hand, Helper, Kept,
+    Limit, Linked, Moved, Pick, Pull, Pulls, Query, Questions, Runs, Stage, Stand, Status, Team, Thread, ThreadCall,
+    Tie, Why, WorkedIn, Worker,
 };
 
 #[uniffi::remote(Enum)]
@@ -220,6 +220,7 @@ pub struct Thread {
     pub at_work: Vec<Hand>,
     pub repos: Vec<WorkedIn>,
     pub cloud: Option<Cloud>,
+    pub elsewhere: Option<Elsewhere>,
 }
 
 #[uniffi::remote(Enum)]

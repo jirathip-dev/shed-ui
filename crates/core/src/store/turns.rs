@@ -46,6 +46,7 @@ const fn listed(event: &Event) -> bool {
             | Event::Defaults { .. }
             | Event::Strains { .. }
             | Event::Warnings { .. }
+            | Event::There { .. }
     )
 }
 

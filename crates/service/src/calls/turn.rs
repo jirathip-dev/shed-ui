@@ -69,6 +69,17 @@ fn fresh(thread: Thread, repo: Option<String>, mode: Option<String>) -> Record {
     }
 }
 
+fn first_prompt(start: &StartThread, by: Option<Sender>, record: &Record) -> Held {
+    Held {
+        text: start.text.clone(),
+        files: start.files.clone(),
+        once: record.took.first().cloned(),
+        right: by.as_ref().map_or(Right::Person, |s| s.right),
+        by: by.map(|s| s.name),
+        ..Held::default()
+    }
+}
+
 fn seated(record: &mut Record, seat: &Seat, start: &StartThread) {
     let Seat::Pull { link, .. } = seat else { return };
     let repo = start.project.as_deref().and_then(|p| parted(p).1);
@@ -211,7 +222,7 @@ impl Hub {
         change: impl FnOnce(&mut Record),
         may: impl FnOnce(&World) -> Result<(), Error>,
     ) -> Result<Reply, Error> {
-        let (thread, _) = self.launch_as(start, seat, by, change, may)?;
+        let (thread, _) = self.launch_as(start, seat, by, change, |world| may(world).map(|()| None))?;
         let thread = Box::new(thread);
         Ok(Reply::Thread { thread })
     }
@@ -223,7 +234,7 @@ impl Hub {
         seat: Seat,
         by: Option<Sender>,
         change: impl FnOnce(&mut Record),
-        may: impl FnOnce(&World) -> Result<(), Error>,
+        may: impl FnOnce(&World) -> Result<Option<crate::outside::Outsider>, Error>,
     ) -> Result<(Thread, u64), Error> {
         if start.text.trim().is_empty() && start.files.is_empty() {
             return fail("Write a message first");
@@ -237,7 +248,12 @@ impl Hub {
         seated(&mut record, &seat, &start);
         change(&mut record);
         let mut world = self.world();
-        may(&world)?;
+        let clean = |_: &Error| {
+            if project.is_none() && !matches!(seat, Seat::Beside(_)) {
+                std::fs::remove_dir(&at).ok();
+            }
+        };
+        let outsider = may(&world).inspect_err(clean)?;
         let shares = |l: &Live| l.record.thread.worktree && l.record.thread.cwd == record.thread.cwd;
         if record.thread.worktree && world.threads.values().any(shares) {
             return fail("Another thread took that folder just now. Try again");
@@ -247,24 +263,14 @@ impl Hub {
             ..Live::default()
         };
         world.threads.insert(id.clone(), live);
-        let first = Held {
-            text: start.text.clone(),
-            files: start.files.clone(),
-            once: world.live(&id)?.record.took.first().cloned(),
-            right: by.as_ref().map_or(Right::Person, |s| s.right),
-            by: by.map(|s| s.name),
-            ..Held::default()
-        };
-        let begun = match world.begin(&id, &first, (By::Person, None), &|e| self.emit(e)) {
-            Ok(begun) => begun,
-            Err(e) => {
+        let mut first = first_prompt(&start, by, &world.live(&id)?.record);
+        first.link = outsider.filter(|who| who.id != crate::auth::LOCAL).map(Into::into);
+        let begun = world
+            .begin(&id, &first, (By::Person, None), &|e| self.emit(e))
+            .inspect_err(|e| {
                 world.threads.remove(&id);
-                if project.is_none() && !matches!(seat, Seat::Beside(_)) {
-                    std::fs::remove_dir(&at).ok();
-                }
-                return Err(e);
-            }
-        };
+                clean(e);
+            })?;
         let live = world.live(&id)?;
         let (thread, turn) = (live.record.thread.clone(), live.record.began);
         drop(world);
@@ -329,12 +335,11 @@ impl Hub {
         ))
     }
 
-    pub(super) fn deliver(self: &Arc<Self>, id: &str, begun: Begun, prompt: &Held) -> Result<(), Error> {
-        let turn = begun.turn;
-        self.may_begin(id, turn)?;
+    pub(super) fn deliver(self: &Arc<Self>, id: &str, begun: &Begun, prompt: &Held) -> Result<(), Error> {
+        self.may_begin(id, begun.turn)?;
         self.stands(id)?;
         self.ready(id)?;
-        self.current(id, turn)?;
+        self.current(id, begun.turn)?;
         self.mark(id);
         let (late, running) = (self.is_late(id), self.running(id)?);
         let there = self.may_use_cloud(id, running.is_some())?;
@@ -342,7 +347,7 @@ impl Hub {
         let stays = self.takes_up(id, name.as_deref(), false)?;
         if let Some(name) = name.filter(|_| stays) {
             let carry = self.at_hand(id, &name, begun.item)?;
-            self.may_begin(id, turn)?;
+            self.may_begin(id, begun.turn)?;
             return self.give(id, &name, (prompt, begun), carry);
         }
         let record = self.world().live(id)?.record.clone();
@@ -379,12 +384,12 @@ impl Hub {
             self.without_skills(&mut run, record.thread.project.as_deref())?;
         }
         let beside = self.first_told(&record);
-        self.current(id, turn)?;
+        self.current(id, begun.turn)?;
         let (session, carry) = self.seated(&record, &run, begun.item)?;
         self.world()
             .note(id, |r| (r.may_full, r.told) = (false, Told::default()))?;
         self.keep_mode(id, &name, &session)?;
-        if let Err(stopped) = self.may_begin(id, turn) {
+        if let Err(stopped) = self.may_begin(id, begun.turn) {
             self.let_go(&name);
             return Err(stopped);
         }
@@ -399,7 +404,7 @@ impl Hub {
         self: &Arc<Self>,
         id: &str,
         name: &str,
-        (prompt, begun): (&Held, Begun),
+        (prompt, begun): (&Held, &Begun),
         carry: Option<String>,
     ) -> Result<(), Error> {
         let mut whole = self.brief(prompt)?;
@@ -430,7 +435,7 @@ impl Hub {
             name,
             item: begun.item,
         };
-        let given = self.hand_over(way, begun.turn, (prompt, &whole));
+        let given = self.hand_over(way, begun, (prompt, &whole));
         if let Err(no) = &given {
             let unsure = matches!(no, Unsent::Unsure(_));
             self.world().note(id, |r| {

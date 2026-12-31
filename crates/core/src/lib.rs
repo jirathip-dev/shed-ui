@@ -1,5 +1,6 @@
 pub mod aim;
 pub mod applet;
+mod approval;
 pub mod call;
 pub mod card;
 pub mod checks;
@@ -48,6 +49,7 @@ mod stops;
 pub mod store;
 pub mod strain;
 pub mod tex;
+mod there;
 pub mod timeline;
 pub mod warning;
 pub mod web;
@@ -57,6 +59,7 @@ pub mod why;
 pub const TUNNEL: &str = "shed-ui-tunnel";
 
 pub use applet::Applet;
+pub use approval::{Approval, Choice};
 pub use call::{
     AppletCall, BrowserCall, Command, DeviceCall, Dir, FilesCall, Found, GitCall, GlassCall, Inside, LimitCall,
     PageCall, ProjectCall, Reply, ShelfCall, TerminalCall, ThreadCall, WriteCall,
@@ -90,5 +93,6 @@ pub use sketch::Sketch;
 pub use speech::{Speech, Uttered};
 pub use store::Store;
 pub use strain::Strain;
+pub use there::{Computers, Contact, Elsewhere, Light, Reach, Station, There, helped};
 pub use warning::Warning;
 pub use why::Why;

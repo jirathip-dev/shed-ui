@@ -6,6 +6,7 @@ use shed_client::Calls as _;
 use shed_client::proto::{AcpSession, Input, Policy, Reported, SendParams, frame};
 use shed_ui_core::{Body, Kept};
 
+use super::launch::Begun;
 use super::never_went;
 use super::open::OPEN;
 use crate::db::{Held, Record, Right, is_calm};
@@ -174,8 +175,9 @@ impl Hub {
         self.shed().timeout(Some(ANSWER)).get(name).ok()?.session
     }
 
-    pub(super) fn hand_over(&self, way: Way<'_>, turn: u64, (prompt, whole): (&Held, &Held)) -> Result<(), Unsent> {
+    pub(super) fn hand_over(&self, way: Way<'_>, begun: &Begun, (prompt, whole): (&Held, &Held)) -> Result<(), Unsent> {
         let (id, name) = (way.id, way.name);
+        let turn = begun.turn;
         let mut tried = self.world().live(id)?.record.kept_settings();
         self.takes_first(id, Some(name))?;
         let attachments = self.attach(name, whole)?;
@@ -189,6 +191,9 @@ impl Hub {
         }
         let went = Cell::new(false);
         let goes = || {
+            if let Some(who) = &begun.outsider {
+                who.may_start(&self.world())?;
+            }
             went.set(true);
             if !files {
                 return shed.prompt(name, &whole.text).map_err(lost);

@@ -2,28 +2,31 @@ use std::path::Path;
 use std::sync::Arc;
 
 use serde_json::{Value, json};
-use shed_ui_core::{Action, Block, Glyph, Input, Outcome, Page, Row, Tone, fmt};
+use shed_ui_core::{Action, Block, Glyph, Input, Outcome, Page, Row, Tone};
 use shed_ui_forge::text as at;
 
-use super::{Args, Doors, details, done, empty, go, joined, line, long, section, sure, text, unknown};
-use crate::far::{Computer, Heard, Weight, repository};
+use super::afar::thread_row;
+use super::{Args, Doors, details, done, empty, go, line, long, section, sure, switch, text, unknown};
+use crate::far::{Computer, Weight, repository};
 use crate::hub::Hub;
 use crate::outside::Level;
 use crate::own::CARD;
-use crate::{Error, fail, now};
+use crate::{Error, fail};
 
 pub(super) const ENTRY: Doors = Doors {
-    shows: &[
-        ("computer", |hub, rest| hub.computer_page(rest)),
-        ("far", |hub, rest| hub.far_page(rest)),
-    ],
-    acts: &[
-        ("computer", Hub::computer_act),
-        ("far", |hub, verb, args| hub.far_act(verb, args)),
-    ],
+    shows: &[("computer", |hub, rest| hub.computer_page(rest))],
+    acts: &[("computer", Hub::computer_act)],
 };
 
 const MANY: usize = 60;
+const BOTH: &str = "What you choose above then counts here for that computer too. Unless it is Read only, you can write and \
+                    answer in every thread of both, in the app. Agents can not. You can turn that off on either one";
+pub(super) const OWN_HAND: &str = "Only you, in the app: write, answer, stop and settle, also where an agent acts without asking. Agents do not get this";
+
+fn computer_projects(computer: &Computer) -> Option<Vec<Value>> {
+    let told = computer.call(Level::Read, "threads", &json!({})).ok()?;
+    told.pointer("/structuredContent/projects")?.as_array().cloned()
+}
 
 fn level() -> Input {
     let levels = Level::ALL.map(|(_, id, name, _)| (id.to_owned(), name.to_owned()));
@@ -34,39 +37,34 @@ fn build() -> Input {
     line("build", "A shed-ui-service built for it, when it runs another system").hint("Empty to copy this one")
 }
 
-/// The form that links another computer.
-pub fn link_form(address: &str) -> Action {
-    Action::new("Link…", "computer.link")
-        .input(line("address", "Its address").hint("mac.example.ts.net").value(address))
-        .input(line("code", "Code from there, under Settings, Devices and other apps"))
-        .input(level())
-        .input(line("back", "This computer's address, to link both ways").hint("Empty for one way"))
-}
-
-fn state(thread: &Value) -> (&'static str, Tone) {
-    match at(thread, "/status").as_str() {
-        "failed" => ("Failed", Tone::Bad),
-        "waits for the person" => ("Needs you", Tone::Warn),
-        "working" => ("Working", Tone::Info),
-        "starting" => ("Starting", Tone::Info),
-        "settled" => ("Settled", Tone::Plain),
-        "stopped" => ("Stopped", Tone::Plain),
-        _ => ("Done", Tone::Good),
-    }
-}
-
-fn thread_row(computer: &Computer, thread: &Value) -> Row {
-    let (word, tone) = state(thread);
-    let since = thread.get("updated").and_then(Value::as_u64).unwrap_or_default();
-    Row::new(Glyph::Chat, at(thread, "/title"))
-        .about(joined([at(thread, "/branch"), at(thread, "/agent")]))
-        .side(fmt::ago(now(), since))
-        .tag(word, tone)
-        .tone(tone)
-        .to(format!("far/{}/{}", computer.id, at(thread, "/id")))
-}
-
 impl Hub {
+    /// The form that links another computer. `both`: whether it starts with a link in both directions. In both, what the person does on one of them counts on the other too, unless it only reads.
+    pub fn link_form(&self, address: &str, both: bool) -> Action {
+        let form = Action::new("Link…", "computer.link")
+            .input(line("address", "Its address").hint("mac.example.ts.net").value(address))
+            .input(line("code", "Code from there, under Settings, Devices and other apps"))
+            .input(level())
+            .arg("hand", "true");
+        match self.own_address() {
+            Some(own) => {
+                form.input(switch("both", "Link both ways", both).hint(format!("This computer is at {own}. {BOTH}")))
+            }
+            None => form.input(
+                line("back", "This computer's address, to link both ways").hint(format!("Empty for one way. {BOTH}")),
+            ),
+        }
+    }
+
+    fn linked_now(&self, new: &Computer) -> String {
+        let told = computer_projects(new).map(|told| self.lacking(&told));
+        let lacking: Vec<String> = told.into_iter().flatten().map(|(_, name)| name).collect();
+        let lacks = match lacking.as_slice() {
+            [] => String::new(),
+            all => format!(" It does not have {} yet", all.join(", ")),
+        };
+        format!("{} is linked. Its threads are in your list now.{lacks}", new.name)
+    }
+
     pub(super) fn computer_blocks(&self) -> Vec<Block> {
         let row = |c: &Computer| {
             let tone = if c.level == Level::Full { Tone::Info } else { Tone::Good };
@@ -76,7 +74,7 @@ impl Hub {
         };
         let link = Row::new(Glyph::Machine, "Another computer with shed-ui")
             .about("Agents here can then start and follow threads there, and you see them here")
-            .act(link_form(""));
+            .act(self.link_form("", true));
         let over = Row::new(Glyph::Terminal, "A computer you reach over SSH")
             .about("Copies shed-ui there, starts it and links it. shed must be installed on it")
             .act(
@@ -142,6 +140,21 @@ impl Hub {
         Ok(done(format!("{} is on {} now", project.name, computer.name)))
     }
 
+    fn hand_action(&self, computer: &Computer) -> Option<Action> {
+        let turn = |name: &str, on: &str| {
+            let turn = Action::new(name, "computer.hand");
+            turn.arg("id", &computer.id).arg("on", on)
+        };
+        if computer.level == Level::Full {
+            return None;
+        }
+        if computer.off {
+            return Some(turn("Let me answer there again", "true"));
+        }
+        self.answers_there(computer)
+            .then(|| turn("Do not let me answer there", "false"))
+    }
+
     pub(super) fn computer_page(&self, id: &str) -> Result<Page, Error> {
         let computer = self.computer(id)?;
         let forget = "Forget this computer? What runs there goes on.";
@@ -151,6 +164,7 @@ impl Hub {
             let ask = "This restarts shed-ui there. Agents at work go on.";
             actions.insert(0, renew.input(build()).confirm(ask));
         }
+        actions.extend(self.hand_action(&computer));
         let mut blocks = self.wrong_with(&computer.id);
         match computer.call(computer.level, "threads", &json!({})) {
             Err(e) => blocks.push(empty(e.0)),
@@ -168,7 +182,7 @@ impl Hub {
                         .arg("computer", id)
                         .input(text("text", "Message"))
                         .input(super::pick("project", "Project", Some("None"), projects, None))
-                        .input(super::switch("worktree", "In a worktree of its own", false));
+                        .input(switch("worktree", "In a worktree of its own", false));
                     actions.insert(0, start.tone(Tone::Good));
                 }
                 let lacking = self.lacking(&list("projects"));
@@ -203,62 +217,6 @@ impl Hub {
         })
     }
 
-    pub(super) fn far_page(&self, place: &str) -> Result<Page, Error> {
-        let (id, thread) = place.split_once('/').unwrap_or((place, ""));
-        let computer = self.computer(id)?;
-        let given = json!({"thread": thread, "messages": 40});
-        let told = computer.call(computer.level, "thread_read", &given)?;
-        let told = told.get("structuredContent").cloned().unwrap_or_default();
-        let (word, tone) = state(&told);
-        let busy = tone == Tone::Info;
-        let head = Row::new(Glyph::Machine, &computer.name)
-            .about(joined([at(&told, "/branch"), at(&told, "/agent")]))
-            .tag(word, tone)
-            .tone(tone);
-        let mut blocks: Vec<Block> = vec![head.into()];
-        let trouble = at(&told, "/error");
-        if !trouble.is_empty() {
-            blocks.push(empty(trouble));
-        }
-        for one in told.get("messages").and_then(Value::as_array).into_iter().flatten() {
-            let who = if at(one, "/from") == "person" {
-                "Person"
-            } else {
-                "Agent"
-            };
-            let since = one.get("at").and_then(Value::as_u64).unwrap_or_default();
-            blocks.push(section(who, fmt::ago(now(), since)));
-            blocks.push(Block::Markdown { text: at(one, "/text") });
-        }
-        if tone == Tone::Warn {
-            blocks.push(empty("Its agent asks for something. Answer on that computer"));
-        }
-        let folder = Some(at(&told, "/folder")).filter(|f| !f.is_empty());
-        blocks.extend(details(folder.map(|f| long("Folder", f)).into_iter().collect()));
-        let act = |name: &str, verb: &str| {
-            Action::new(name, format!("far.{verb}"))
-                .arg("computer", id)
-                .arg("thread", thread)
-        };
-        let mut actions = Vec::new();
-        if computer.level > Level::Read {
-            actions.push(act("Message…", "send").input(text("text", "Message")).tone(Tone::Good));
-            actions.push(if busy {
-                act("Stop", "stop")
-            } else {
-                act("Settle", "settle")
-            });
-        }
-        Ok(Page {
-            title: at(&told, "/title"),
-            back: Some(format!("computer/{id}")),
-            actions,
-            blocks,
-            refresh: 2,
-            ..Page::default()
-        })
-    }
-
     fn computers_told(&self) -> Outcome {
         let known = |c: Computer| json!({"id": c.id, "name": c.name, "address": c.way()});
         let all: Vec<Value> = self.computers().into_iter().map(known).collect();
@@ -268,36 +226,39 @@ impl Hub {
         }
     }
 
+    fn links(self: &Arc<Self>, args: &Args) -> Result<Outcome, Error> {
+        let level = Level::named(args.need("level")?).unwrap_or(Level::Read);
+        let own = || self.own_address().filter(|_| args.on("both"));
+        let back = args.some("back").or_else(own);
+        let may = (level, args.on("hand") && back.is_some());
+        let (new, trouble) = self.link_computer(args.need("address")?, args.need("code")?, may, back.as_deref())?;
+        if let Some(thread) = args.some("thread") {
+            self.settle_offer(&thread, CARD)?;
+            let told = format!(
+                "{} is linked now, as computer {}. {} there.",
+                new.name,
+                new.id,
+                new.level.name()
+            );
+            self.send(&thread, &told, Vec::new())?;
+        }
+        Ok(Outcome {
+            text: Some(match trouble {
+                Some(why) => format!("Linked one way only. {why}"),
+                None => self.linked_now(&new),
+            }),
+            ..if args.some("thread").is_some() {
+                Outcome::default()
+            } else {
+                go(format!("computer/{}", new.id))
+            }
+        })
+    }
+
     pub(super) fn computer_act(self: &Arc<Self>, verb: &str, args: &Args) -> Result<Outcome, Error> {
         match verb {
             "list" => Ok(self.computers_told()),
-            "link" => {
-                let level = Level::named(args.need("level")?).unwrap_or(Level::Read);
-                let back = args.some("back");
-                let (new, trouble) =
-                    self.link_computer(args.need("address")?, args.need("code")?, level, back.as_deref())?;
-                if let Some(thread) = args.some("thread") {
-                    self.settle_offer(&thread, CARD)?;
-                    let told = format!(
-                        "{} is linked now, as computer {}. {} there.",
-                        new.name,
-                        new.id,
-                        new.level.name()
-                    );
-                    self.send(&thread, &told, Vec::new())?;
-                }
-                Ok(Outcome {
-                    text: Some(match trouble {
-                        Some(why) => format!("Linked one way only. {why}"),
-                        None => format!("{} is linked", new.name),
-                    }),
-                    ..if args.some("thread").is_some() {
-                        Outcome::default()
-                    } else {
-                        go(format!("computer/{}", new.id))
-                    }
-                })
-            }
+            "link" => self.links(args),
             "ssh" => {
                 let level = Level::named(args.need("level")?).unwrap_or(Level::Read);
                 let new = self.link_over_ssh(args.need("host")?, level, args.some("build").as_deref())?;
@@ -320,41 +281,13 @@ impl Hub {
                 self.weigh(args.get("id"), weight)?;
                 Ok(Outcome::default())
             }
+            "hand" => {
+                self.hand_there(args.need("id")?, args.on("on"))?;
+                Ok(done("Saved"))
+            }
             "forget" => {
                 self.forget_computer(args.need("id")?)?;
                 Ok(go("machines"))
-            }
-            _ => unknown(),
-        }
-    }
-
-    pub(super) fn far_act(&self, verb: &str, args: &Args) -> Result<Outcome, Error> {
-        let computer = self.computer(args.need("computer")?)?;
-        let call = |tool: &str, given: Value| computer.call(computer.level, tool, &given);
-        let thread = args.get("thread");
-        match verb {
-            "start" => {
-                let full = computer.level == Level::Full;
-                let given = json!({"prompt": args.need("text")?, "project": args.get("project"),
-                    "worktree": args.on("worktree"), "access": if full { "full" } else { "ask" }});
-                let new = at(&call("thread_start", given)?, "/structuredContent/thread");
-                self.told_there(&computer, &new, Heard::Works(args.need("text")?));
-                Ok(go(format!("far/{}/{new}", computer.id)))
-            }
-            "send" => {
-                self.send_there(None, (&computer, computer.level), thread, args.need("text")?)?;
-                self.told_there(&computer, thread, Heard::Works(args.need("text")?));
-                Ok(done("Sent"))
-            }
-            "stop" => {
-                call("thread_stop", json!({"thread": thread}))?;
-                self.told_there(&computer, thread, Heard::Over);
-                Ok(done("Stopped"))
-            }
-            "settle" => {
-                call("thread_settle", json!({"thread": thread}))?;
-                self.told_there(&computer, thread, Heard::Took);
-                Ok(go(format!("computer/{}", computer.id)))
             }
             _ => unknown(),
         }

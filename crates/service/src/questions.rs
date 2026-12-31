@@ -3,7 +3,7 @@ use shed_client::Calls as _;
 use shed_client::proto::{AnswerAction, AnswerParams, Question, QuestionField};
 use shed_ui_core::{Action, Approval, Arg, Event, Input, InputKind, Pick, Query, Questions, Status};
 
-use crate::hub::{Hub, Live};
+use crate::hub::{Hub, Live, World};
 use crate::own::{Ask, FILL, choice};
 use crate::{Error, fail, moment};
 
@@ -315,14 +315,20 @@ impl Hub {
         q: &Question,
         asking: u64,
         with: Option<Map<String, Value>>,
+        may: &dyn Fn(&World) -> Result<(), Error>,
     ) -> Result<(), Error> {
         let action = if with.is_some() {
             AnswerAction::Accept
         } else {
             AnswerAction::Decline
         };
+        let name = {
+            let mut world = self.world();
+            may(&world)?;
+            world.live(thread)?.record.terminal.clone()
+        };
         self.shed().answer(&AnswerParams {
-            name: self.terminal(thread)?,
+            name,
             request: Some(q.id.clone()),
             action,
             content: with.unwrap_or_default(),
@@ -336,7 +342,13 @@ impl Hub {
     }
 
     /// Answer a form of the agent with a button of its card; false when the card is another one.
-    pub fn answer_question(&self, thread: &str, ask: &str, choice: &str) -> Result<bool, Error> {
+    pub fn answer_question(
+        &self,
+        thread: &str,
+        ask: &str,
+        choice: &str,
+        may: &dyn Fn(&World) -> Result<(), Error>,
+    ) -> Result<bool, Error> {
         let Some((q, asking)) = self.question(thread, ask)? else {
             return Ok(false);
         };
@@ -349,16 +361,22 @@ impl Hub {
             }
             None => None,
         };
-        self.settle_question(thread, &q, asking, picked)?;
+        self.settle_question(thread, &q, asking, picked, may)?;
         Ok(true)
     }
 
     /// Send a filled in form to the agent; false when it is not one of the agent's.
-    pub fn fill_question(&self, thread: &str, ask: &str, args: &[Arg]) -> Result<bool, Error> {
+    pub fn fill_question(
+        &self,
+        thread: &str,
+        ask: &str,
+        args: &[Arg],
+        may: &dyn Fn(&World) -> Result<(), Error>,
+    ) -> Result<bool, Error> {
         let Some((q, asking)) = self.question(thread, ask)? else {
             return Ok(false);
         };
-        self.settle_question(thread, &q, asking, Some(content(&q, args)?))?;
+        self.settle_question(thread, &q, asking, Some(content(&q, args)?), may)?;
         Ok(true)
     }
 }

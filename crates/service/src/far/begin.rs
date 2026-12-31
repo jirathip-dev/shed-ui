@@ -11,7 +11,7 @@ use shed_ui_core::{Access, Outcome, Reply, fmt};
 use shed_ui_forge::{git, text};
 
 use super::room::{Room, Weight, best};
-use super::{Computer, Heard, SLOW, client, repository};
+use super::{Computer, Heard, SLOW, client, matching};
 use crate::hub::Hub;
 use crate::outside::{Level, MOST, SILENT};
 use crate::{Error, fail};
@@ -34,8 +34,20 @@ fn repeats(told: &Value) -> bool {
     told.get("repeats") == Some(&Value::Bool(true))
 }
 
+fn far_project(id: &str) -> Option<(&str, &str)> {
+    id.strip_prefix("far/")?.split_once('/')
+}
+
+fn aim(start: &StartThread) -> Option<&str> {
+    let only = start.project.as_deref().and_then(far_project);
+    only.map(|(computer, _)| computer).or(start.on.as_deref())
+}
+
 struct Needs {
     most: Level,
+
+    there: Option<String>,
+    tree: bool,
     repo: Option<String>,
     part: Option<String>,
     base: Option<String>,
@@ -45,8 +57,10 @@ struct Needs {
 impl Needs {
     fn project(&self, told: &Value) -> Option<String> {
         let all = told.get("projects").and_then(Value::as_array)?;
-        let same = |p: &&Value| p.get("repo").and_then(Value::as_str) == self.repo.as_deref();
-        let found = all.iter().find(same)?;
+        let found = match &self.there {
+            Some(id) => all.iter().find(|p| text(p, "/id") == *id),
+            None => matching(all, self.repo.as_deref()?),
+        }?;
         Some(within(&text(found, "/id"), self.part.as_deref()))
     }
 
@@ -78,15 +92,22 @@ impl Hub {
             } else {
                 Level::Ask
             },
+            there: None,
+            tree: false,
             repo: None,
             part: None,
             base: None,
             picked: std::iter::once(first).chain(start.also.clone()).collect(),
         };
         let Some(id) = &start.project else { return Ok(needs) };
+        if let Some((_, there)) = far_project(id) {
+            needs.tree = start.worktree || !start.also.is_empty();
+            (needs.there, needs.base) = (Some(there.to_owned()), start.base.clone().filter(|_| needs.tree));
+            return Ok(needs);
+        }
         let (root, part) = parted(id);
         let whole = self.project_at(root)?;
-        needs.repo = repository(Path::new(&whole.path));
+        needs.repo = git::remote(Path::new(&whole.path));
         needs.part = part;
         if start.worktree || !start.also.is_empty() {
             let at = self.project_at(id)?.path;
@@ -146,12 +167,12 @@ impl Hub {
         if computer.level < needs.most {
             return fail(format!("The link to {name} only allows threads that ask first"));
         }
-        if start.project.is_some() && needs.repo.is_none() {
+        if start.project.is_some() && needs.repo.is_none() && needs.there.is_none() {
             return fail(format!(
                 "This project has no remote repository, so {name} cannot have it"
             ));
         }
-        if needs.base.is_some() && !self.known_elsewhere(start, &needs) {
+        if needs.base.is_some() && needs.there.is_none() && !self.known_elsewhere(start, &needs) {
             return fail(format!(
                 "{name} cannot get commits that were not pushed. Push the branch first"
             ));
@@ -213,13 +234,13 @@ impl Hub {
                 "agent": picked.agent, "model": picked.model.as_deref().unwrap_or_default(), "files": files,
                 "effort": start.effort.as_deref().filter(|_| same).unwrap_or_default(),
                 "mode": start.mode.as_deref().filter(|_| same).unwrap_or_default(),
-                "worktree": needs.base.is_some(),
+                "worktree": needs.base.is_some() || needs.tree,
                 "base": needs.base.as_deref().unwrap_or_default(), "repos": start.repos,
                 "group": start.group.as_deref().unwrap_or_default(),
                 "once": named,
                 "access": if start.access == Access::Full { "full" } else { "ask" },
             });
-            match computer.begin(needs.most, "thread_start", &given) {
+            match computer.begin_by_hand(needs.most, "thread_start", &given) {
                 Ok(told) => {
                     let thread = text(&told.map_err(no)?, "/structuredContent/thread");
                     self.told_there(computer, &thread, Heard::Works(&start.text));
@@ -238,7 +259,7 @@ impl Hub {
 
     /// The same start with the computer in it that it is meant for, so that it goes to no other one when it is repeated.
     pub fn pinned(&self, start: StartThread) -> Result<StartThread, Error> {
-        let on = match start.on.as_deref() {
+        let on = match aim(&start) {
             None => None,
             Some(ANY) => self.roomiest(&start)?.map(|goal| goal.computer.id),
             Some(wanted) => Some(self.computer(wanted)?.id),
@@ -248,7 +269,7 @@ impl Hub {
 
     /// Start a thread on the computer it is meant for; none when that is this one.
     pub fn start_far(self: &Arc<Self>, start: &StartThread, once: Option<&str>) -> Result<Option<Reply>, Error> {
-        let goal = match start.on.as_deref() {
+        let goal = match aim(start) {
             None => None,
             Some(ANY) => self.roomiest(start)?,
             Some(wanted) => Some(

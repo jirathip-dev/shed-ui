@@ -1,4 +1,5 @@
 pub mod accounts;
+pub mod afar;
 pub mod agents;
 pub mod chrome;
 pub mod cloud;
@@ -50,6 +51,7 @@ pub use parts::*;
 
 pub(crate) const ENTRIES: &[Doors] = &[
     accounts::ENTRY,
+    afar::ENTRY,
     agents::ENTRY,
     chrome::ENTRY,
     cloud::ENTRY,

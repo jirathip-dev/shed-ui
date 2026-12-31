@@ -1,11 +1,10 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::deed::Stand;
 use crate::helpers::Helper;
 use crate::model::{Status, Thread};
 use crate::row::{Row, Seat, Section};
 use crate::shelf::Tops;
-use crate::store::Store;
 use crate::why::Why;
 
 /// Something for which the person has to do something: a question, a failure, or work that does not go on by itself.
@@ -81,7 +80,11 @@ pub fn standing<'a>(threads: &[&'a Thread]) -> Vec<&'a Thread> {
 
 /// What needs the person and who works, by the thread of the lists where it shows. Every row that says how a thread stands asks here first.
 #[derive(Debug, Clone, Default)]
-pub struct Raised<'a>(BTreeMap<&'a str, Call<'a>>, BTreeMap<&'a str, Vec<Seat<'a>>>);
+pub struct Raised<'a>(
+    BTreeMap<&'a str, Call<'a>>,
+    BTreeMap<&'a str, Vec<Seat<'a>>>,
+    BTreeSet<&'a str>,
+);
 
 #[derive(Debug, Clone, Copy, Default)]
 struct Call<'a> {
@@ -95,15 +98,6 @@ struct Call<'a> {
 pub struct NeedYou {
     pub count: u32,
     pub text: String,
-}
-
-impl Store {
-    /// How many threads of the lists need the person, the control thread among them.
-    #[must_use]
-    pub fn need_you(&self) -> NeedYou {
-        let all: Vec<&Thread> = self.snapshot.threads.iter().collect();
-        Raised::new(&all).need_you()
-    }
 }
 
 impl NeedYou {
@@ -156,7 +150,11 @@ impl<'a> Raised<'a> {
                 *kind = Some(need);
             }
         }
-        Self(all, at_work(threads))
+        Self(all, at_work(threads), BTreeSet::new())
+    }
+
+    pub(crate) fn without(self, moved: BTreeSet<&'a str>) -> Self {
+        Self(self.0, self.1, moved)
     }
 
     /// Whether it, a side chat or a helper of it needs the person.
@@ -208,6 +206,7 @@ impl<'a> Raised<'a> {
             over: self.over(thread),
             seats: self.seats(thread),
             why: self.why(thread),
+            left: self.2.contains(thread.id.as_str()),
         }
     }
 
@@ -261,7 +260,7 @@ pub(crate) fn sort<T>(it: T) -> T {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{ListOrder, Project};
+    use crate::{ListOrder, Project, Reach, Store};
 
     fn store(threads: Vec<Thread>) -> Store {
         let mut store = Store::default();
@@ -310,12 +309,12 @@ mod tests {
         };
         let want = want.map(|(id, stand, since)| (id.to_owned(), stand, since));
         for order in ListOrder::ALL {
-            let parts = store.parts("", None, order);
+            let parts = store.parts(&Reach::Here, "", None, order);
             assert_eq!(parts.iter().map(|p| p.working).sum::<u32>(), 1, "{order:?}");
             let rows = parts.into_iter().flat_map(|p| p.threads).collect();
             assert_eq!(told(rows), want, "{order:?}");
         }
-        assert_eq!(told(store.raised()), want);
+        assert_eq!(told(store.raised(&Reach::Here)), want);
     }
 
     #[test]
@@ -344,7 +343,7 @@ mod tests {
             task("c", "beside", Status::Working, false),
             own,
         ]);
-        let row = &store.sections("", None).open[0];
+        let row = &store.sections(&Reach::Here, "", None).open[0];
         let names: Vec<&str> = row.at_work.iter().map(|h| h.agent.as_str()).collect();
         assert_eq!(names, ["claude-acp", "codex-acp"]);
         assert_eq!(store.thread("t").unwrap().at_work, []);
@@ -364,7 +363,7 @@ mod tests {
         };
         let mut all = vec![of("w", None, Status::Working)];
         let told = |all: &[Thread]| {
-            let need = store(all.to_vec()).need_you();
+            let need = store(all.to_vec()).need_you(&Reach::Here);
             (need.count, need.text)
         };
         assert_eq!(told(&all), (0, "Nothing needs you".into()));
@@ -406,12 +405,16 @@ mod tests {
         for order in ListOrder::ALL {
             COPIES.set(0);
             KEYS.set(0);
-            let shown: usize = store.parts("", None, order).iter().map(|p| p.threads.len()).sum();
+            let shown: usize = store
+                .parts(&Reach::Here, "", None, order)
+                .iter()
+                .map(|p| p.threads.len())
+                .sum();
             assert_eq!((shown, COPIES.get(), KEYS.get()), (500, 500, 500), "{order:?}");
         }
         COPIES.set(0);
         KEYS.set(0);
-        let all = store.sections("", None);
+        let all = store.sections(&Reach::Here, "", None);
         let shown = all.open.len() + all.working.len() + all.settled.len() + all.snoozed.len();
         assert_eq!((shown, COPIES.get(), KEYS.get()), (500, 500, 500));
         COPIES.set(0);
@@ -429,7 +432,7 @@ mod tests {
             }];
         }
         COPIES.set(0);
-        let rows = store.parts("", None, ListOrder::State);
+        let rows = store.parts(&Reach::Here, "", None, ListOrder::State);
         let seats: usize = rows.iter().flat_map(|p| &p.threads).map(|t| t.at_work.len()).sum();
         assert_eq!((seats, COPIES.get()), (500, 1_000));
         COPIES.set(0);
@@ -442,7 +445,7 @@ mod tests {
         let store = thousand();
         for order in ListOrder::ALL {
             STEPS.set(0);
-            assert!(store.parts("", None, order).len() > 1);
+            assert!(store.parts(&Reach::Here, "", None, order).len() > 1);
             let steps = STEPS.get();
             assert!((1_000..8_000).contains(&steps), "{order:?}: {steps}");
         }

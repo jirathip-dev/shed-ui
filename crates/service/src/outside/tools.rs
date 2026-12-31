@@ -61,7 +61,17 @@ pub const TOOLS: &[Tool] = &[
         },
         needs: &["thread"],
         level: Level::Read,
-        run: |hub, who, given| hub.shown(who, text(given, "thread"), number(given, "messages").unwrap_or(6)),
+        run: |hub, who, given| {
+            let id = text(given, "thread");
+            let looks = flag(given, "seen") == Some(true) && {
+                let world = hub.world();
+                who.may_change(&world, id) && world.thread(id)?.unread
+            };
+            if looks {
+                hub.edit(id, |r| r.thread.unread = false)?;
+            }
+            hub.shown(who, id, number(given, "messages").unwrap_or(6))
+        },
     },
     Tool {
         name: "thread_wait",
@@ -132,11 +142,20 @@ pub const TOOLS: &[Tool] = &[
         run: |hub, who, given| {
             let id = text(given, "thread");
             let turn = turn(given)?;
+            let (ran, own) = {
+                let world = hub.world();
+                (world.has_work(id), world.thread(id).is_ok_and(Thread::active))
+            };
             let left = hub.stop_when(id, &|world, one| {
-                who.reach(world, one)?;
+                who.current(world, "thread_stop", one)?;
                 turn.filter(|_| one == id).map_or(Ok(()), |turn| world.runs(id, turn))
-            })?;
-            Ok(short(&stopped(left), id))
+            });
+            let mut world = hub.world();
+            if ran && left.is_ok() || own && world.thread(id).is_ok_and(|t| !t.active()) {
+                world.came(who, id, "Stopped", &|e| hub.emit(e));
+            }
+            drop(world);
+            Ok(short(&stopped(left?), id))
         },
     },
     Tool {
@@ -151,8 +170,13 @@ pub const TOOLS: &[Tool] = &[
         run: |hub, who, given| {
             let (id, settled) = (text(given, "thread"), flag(given, "settled") != Some(false));
             let mut world = hub.world();
-            who.reach(&world, id)?;
+            who.current(&world, "thread_settle", id)?;
+            let was = world.thread(id)?.settled;
             world.put_away(id, settled, &|e| hub.emit(e))?;
+            if was != settled {
+                let what = if settled { "Settled" } else { "Opened again" };
+                world.came(who, id, what, &|e| hub.emit(e));
+            }
             Ok(short(if settled { "Settled" } else { "Open again" }, id))
         },
     },
@@ -174,6 +198,7 @@ pub const TOOLS: &[Tool] = &[
             Ok(Said { text, data: json!({}) })
         },
     },
+    super::hand::TOOL,
 ];
 
 fn short(done: &str, thread: &str) -> Said {
@@ -224,6 +249,15 @@ fn ours(world: &World, who: &Outsider) -> BTreeMap<String, String> {
     works.map(|r| (r.thread.id.clone(), r.thread.title.clone())).collect()
 }
 
+fn listed(p: &Project) -> Value {
+    let address = shed_ui_forge::git::remote(Path::new(&p.path));
+    let repo = address.as_ref().map(|a| shed_ui_forge::place(a).to_lowercase());
+    let repository = address
+        .as_ref()
+        .map(|a| shed_ui_forge::place_with_port(a).to_lowercase());
+    json!({"id": p.id, "name": p.name, "path": p.path, "repo": repo, "repository": repository})
+}
+
 fn list(hub: &Arc<Hub>, who: &Outsider, given: &Value) -> Result<Said, Error> {
     let world = hub.world();
     let query = text(given, "query").to_lowercase();
@@ -251,10 +285,7 @@ fn list(hub: &Arc<Hub>, who: &Outsider, given: &Value) -> Result<Said, Error> {
         let thread = &record.thread;
         writeln!(out, "- {}: {} ({})", thread.id, thread.title, state(record))?;
     }
-    let projects = world.projects.iter();
-    let projects = projects.map(
-        |p| json!({"id": p.id, "name": p.name, "path": p.path, "repo": crate::far::repository(Path::new(&p.path))}),
-    );
+    let projects = world.projects.iter().map(listed);
     let agents = agents.iter();
     let agents = agents.map(|a| {
         let models: Vec<&str> = a.models.iter().map(|m| m.id.as_str()).collect();
@@ -283,7 +314,9 @@ fn wait(hub: &Arc<Hub>, who: &Outsider, given: &Value) -> Result<Said, Error> {
     let seconds = number(given, "seconds").unwrap_or(USUAL).clamp(1, LONGEST);
     let mut events = hub.listen();
     let until = Instant::now() + Duration::from_secs(seconds);
+    let now = || hub.still(who).ok_or_else(|| Error("This link has ended".into()));
     while hub.working(id)? && hub.world().thread(id)?.status != Status::Approval {
+        now()?;
         let left = until.saturating_duration_since(Instant::now());
         if left.is_zero() {
             break;
@@ -291,7 +324,7 @@ fn wait(hub: &Arc<Hub>, who: &Outsider, given: &Value) -> Result<Said, Error> {
         let next = async { tokio::time::timeout(left.min(LOOK), events.recv()).await };
         tokio::runtime::Handle::current().block_on(next).ok();
     }
-    hub.shown(who, id, 1)
+    hub.shown(&now()?, id, 1)
 }
 
 fn send(hub: &Arc<Hub>, who: &Outsider, given: &Value) -> Result<Said, Error> {
@@ -302,25 +335,29 @@ fn send(hub: &Arc<Hub>, who: &Outsider, given: &Value) -> Result<Said, Error> {
     let _alone = once.as_ref().map(|name| hub.doing.alone(name));
     if let Some(name) = &once {
         let mut world = hub.world();
-        who.reach(&world, id)?;
+        who.current(&world, "thread_send", id)?;
         if world.live(id)?.record.took.contains(name) {
             return Ok(short("Sent", id));
         }
     }
-    let prompt = Held {
-        once,
-        ..Held::new(words, Vec::new()).sent_from(who.sender())
+    let mut prompt = match who.sender() {
+        Some(sender) => Held::new(words, Vec::new()).sent_from(sender),
+        None => Held::of_person(words, Vec::new()),
     };
+    prompt.once = once;
     let mut last = 0;
     hub.accept_itself(id, prompt, |world| {
-        who.reach(world, id)?;
+        who.current(world, "thread_send", id)?;
         let record = &world.live(id)?.record;
         last = record
             .log
             .last()
             .filter(|_| record.by == who.computer)
             .map_or(0, |e| e.n);
-        world.has_room(id)
+        world.has_room(id)?;
+        world.goes_on_here(id)?;
+        world.came(who, id, "Message", &|e| hub.emit(e));
+        Ok(())
     })?;
     let mut said = short("Sent", id);
     if let Some(data) = said.data.as_object_mut().filter(|_| last > 0) {
@@ -360,6 +397,7 @@ fn start(hub: &Arc<Hub>, who: &Outsider, given: &Value) -> Result<Said, Error> {
     let name = start_name(from, once);
     let _alone = hub.doing.alone(&name);
     if let Some(thread) = hub.started(&name)? {
+        who.may_start(&hub.world())?;
         return Ok(begun(&thread));
     }
     start_as(hub, who, given, Some(&name))
@@ -406,7 +444,8 @@ fn start_as(hub: &Arc<Hub>, who: &Outsider, given: &Value, name: Option<&str>) -
         (record.by, record.review) = (by, review);
         record.note_name(name);
     };
-    let (thread, turn) = hub.launch_as(start, Seat::New, Some(who.sender()), named, |_| Ok(()))?;
+    let may = |world: &World| who.may_start(world).map(|()| Some(who.clone()));
+    let (thread, turn) = hub.launch_as(start, Seat::New, who.sender(), named, may)?;
     let mut said = begun(&thread);
     if let Some(data) = said.data.as_object_mut() {
         data.insert("turn".into(), turn.into());
@@ -417,24 +456,32 @@ fn start_as(hub: &Arc<Hub>, who: &Outsider, given: &Value, name: Option<&str>) -
 impl Outsider {
     /// What its messages may do now.
     pub fn right(&self) -> Right {
-        if self.level < Level::Full {
+        if self.by_hand {
+            Right::Person
+        } else if self.level < Level::Full {
             Right::Asks
         } else {
             Right::Full
         }
     }
 
-    fn sender(&self) -> Sender {
+    fn sender(&self) -> Option<Sender> {
+        if self.by_hand {
+            return None;
+        }
         let own = || format!("app {}", self.id);
-        Sender {
+        Some(Sender {
             name: self.computer.as_ref().map_or_else(own, |c| format!("computer {c}")),
             right: self.right(),
-        }
+        })
     }
 
     /// A thread that this app may direct, or why not. What it then does to it goes under the same lock.
     pub fn reach<'a>(&self, world: &'a World, id: &str) -> Result<&'a Thread, Error> {
         let thread = world.thread(id)?;
+        if self.by_hand {
+            return Ok(thread);
+        }
         if self.computer.is_some() && self.level < Level::Full {
             let by = world.threads.get(id).and_then(|l| l.record.by.as_ref());
             if by != self.computer.as_ref() {
@@ -468,6 +515,7 @@ impl Hub {
             })
             .collect();
         said.reverse();
+        let more = who.computer.is_some().then(|| world.shown_to(who, id)).transpose()?;
         drop(world);
         let mut out = format!("Thread {id} \"{}\": {state}\nFolder: {}\n", thread.title, thread.cwd);
         if let Some(branch) = &thread.branch {
@@ -487,6 +535,9 @@ impl Hub {
         if let Some(data) = data.as_object_mut() {
             data.insert("messages".into(), json!(said));
             data.extend(read.map(|n| ("read".to_owned(), json!(n))));
+            if let Some(Value::Object(more)) = more {
+                data.extend(more);
+            }
         }
         Ok(Said { text: out, data })
     }

@@ -33,6 +33,11 @@ is a new one when it comes back. Each app shows it at the top for some seconds, 
 keeps the ids it showed; `core::warning` says which are new. The row of the settings that leads there says it in amber until it
 is over. `crates/service/src/trouble.rs` holds what is wrong with the computers; `docs/computers.md` says when.
 
+**One list for all computers.** An app talks to one service. That service asks the linked ones which threads are open there
+and keeps them in the `Snapshot`, apart from its own (`There`). `core::there` joins them for a list, with `Reach` saying which
+computers it shows, so an app draws all rows the same way. `Thread.elsewhere` says where one is and what may be done to it
+from here. The service of the other computer decides that each time; `docs/computers.md` has the rules.
+
 **One thread can watch the others.** The person makes a thread the control thread. It stands above every list. What
 happens to another thread is saved as a line of news with the change itself, and leaves that list only when the agent of the
 control thread has it. `docs/control.md` has the rules.

@@ -17,12 +17,14 @@ pub mod history;
 pub mod ignored;
 pub mod parcel;
 mod patched;
+mod place;
 pub mod publish;
 pub mod rebase;
 mod rest;
 mod tanstack;
 mod trailers;
 
+pub use place::{is_elsewhere, place, place_with_port};
 pub use rest::safe_for_token;
 
 use std::path::Path;
@@ -294,26 +296,6 @@ pub struct Site {
     pub web: String,
     pub remote: String,
     pub token: Option<String>,
-}
-
-/// The host and path of a repository, the same for every way to write its address.
-#[must_use]
-pub fn place(address: &str) -> String {
-    let address = address.trim();
-    let (host, path) = if let Some((_, rest)) = address.split_once("://") {
-        let (host, path) = rest.split_once('/').unwrap_or((rest, ""));
-        let host = host.rsplit('@').next().unwrap_or(host);
-        (host.split(':').next().unwrap_or(host), path)
-    } else {
-        let bare = address.split_once('@').map_or(address, |(_, rest)| rest);
-        let cut = bare.find([':', '/']).unwrap_or(bare.len());
-        let (host, path) = bare.split_at(cut);
-        (host, path.get(1..).unwrap_or_default())
-    };
-    let path = path.trim_matches('/');
-    let path = path.strip_suffix(".git").unwrap_or(path);
-    let joined = format!("{}/{path}", host.to_lowercase());
-    joined.trim_end_matches('/').to_owned()
 }
 
 fn within(address: &str, start: &str) -> Option<String> {

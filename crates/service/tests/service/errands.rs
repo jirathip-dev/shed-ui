@@ -3,7 +3,7 @@ use std::sync::atomic::Ordering;
 
 use serde_json::{Value, json};
 use shed_client::proto::Method;
-use shed_ui_core::{Approval, Helper, Stand, Status};
+use shed_ui_core::{Approval, Helper, Reach, Stand, Status};
 use shed_ui_service::Hub;
 
 use crate::answers::given;
@@ -355,7 +355,7 @@ fn a_question_of_a_computer_that_is_forgotten_is_told_to_nobody() {
     pair.turn_ends();
     assert_eq!(pair.told(), 0);
     let asks = || {
-        let shown = pair.here.session.store().raised();
+        let shown = pair.here.session.store().raised(&Reach::Here);
         shown.iter().any(|t| t.status == Status::Approval)
     };
     until("the app to know", || (!asks()).then_some(()));

@@ -26,6 +26,9 @@ pub struct Ask {
     pub from: String,
     pub name: String,
     pub level: Level,
+    /// Whether what the person does in an app there counts like their own hand here.
+    #[serde(default)]
+    pub trusted: bool,
     #[serde(default)]
     pub back: Option<Back>,
 }
@@ -59,9 +62,15 @@ impl Hub {
         }
         self.gate.codes.redeem(&ask.code, now())?;
         let name: String = ask.name.chars().filter(|c| !c.is_control()).take(60).collect();
-        let token = self.let_in(&name, ask.level, Some(ask.from.clone()))?;
+        let (own, token) = self.let_in(&name, ask.level, Some(ask.from.clone()))?;
         let back = ask.back.as_ref();
-        let trouble = back.and_then(|b| self.link_computer(&b.url, &b.code, ask.level, None).err());
+        let trouble = back.and_then(|b| {
+            self.link_computer(&b.url, &b.code, (ask.level, ask.trusted), None)
+                .err()
+        });
+        if ask.trusted && ask.level > Level::Read && trouble.is_none() {
+            self.trust(&own, true)?;
+        }
         Ok(Me {
             id: self.own_id(),
             name: self.config.called(),

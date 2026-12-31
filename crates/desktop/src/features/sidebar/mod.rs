@@ -24,7 +24,7 @@ use gpui::{
 };
 use serde::{Deserialize, Serialize};
 use shed_ui_core::needs::NeedYou;
-use shed_ui_core::{ListOrder, ListPart, Thread};
+use shed_ui_core::{ListOrder, ListPart, Reach, Thread};
 use shed_ui_kit::{Field, FieldEvent, Icon, Reel};
 
 use crate::base::apart::own_window;
@@ -271,8 +271,8 @@ impl Sidebar {
         let here = self.here.read(cx);
         let parts = here.session.as_ref().map(|session| {
             let store = session.store();
-            let parts = store.parts(&query, here.filter.as_deref(), order);
-            (parts, store.need_you())
+            let parts = store.parts(&Reach::Here, &query, here.filter.as_deref(), order);
+            (parts, store.need_you(&Reach::Here))
         });
         let (parts, needs) = parts.unzip();
         (self.parts, self.needs) = (parts.unwrap_or_default(), needs);

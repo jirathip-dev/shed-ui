@@ -123,6 +123,7 @@ mod tests {
         assert_eq!(thread.goes(1000), "Waiting for a command, 4m");
         let section = |thread: &Thread| {
             let row = Row {
+                left: false,
                 thread,
                 over: None,
                 seats: &[],

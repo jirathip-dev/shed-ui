@@ -2,10 +2,10 @@ use crate::own::Agent;
 use crate::rig::{Rig, rig, rows, told_first, until};
 use serde_json::json;
 use shed_client::proto::Method;
-use shed_ui_core::{Access, Block, Status};
+use shed_ui_core::{Access, Block, Reply, Status};
 use std::process::Command as Shell;
 
-fn code(rig: &Rig) -> String {
+pub fn code(rig: &Rig) -> String {
     rig.act("outside.code", &[]).unwrap();
     rows(&rig.page("outside"))[0].title.clone()
 }
@@ -159,7 +159,7 @@ fn computers_link_both_ways_and_never_to_themselves() {
             .unwrap()
             .text
             .unwrap()
-            .ends_with("is linked")
+            .ends_with("is linked. Its threads are in your list now.")
     );
     assert_eq!((here.hub.computers().len(), there.hub.computers().len()), (1, 1));
     let own = code(&here);
@@ -199,7 +199,7 @@ fn a_terminal_links_a_computer() {
     };
     let code = run(&there, &["computer", "code"]);
     let said = run(&here, &["computer", "link", &there.url, &code, "--access", "read"]);
-    assert!(said.ends_with("is linked"), "{said}");
+    assert!(said.ends_with("is linked. Its threads are in your list now."), "{said}");
     let id = here.hub.computers()[0].id.clone();
     let listed = run(&here, &["computer", "list"]);
     let computer = here.hub.computers()[0].clone();
@@ -224,9 +224,21 @@ fn an_agent_asks_for_a_link_and_hears_of_it() {
         !odd.0 && odd.1.contains("No linked computer is called Studio"),
         "{odd:?}"
     );
+    here.hub.world().db.set("own.address", &here.url).unwrap();
     assert!(agent.call("computer_link", &json!({"name": "Studio"})).0);
     let card = until("the card", || here.detail(&id).approval);
     assert_eq!(card.tool, "Link Studio?");
+    let Reply::Outcome { outcome } = here.hub.answer(&id, &card.id, "fill").unwrap() else {
+        panic!()
+    };
+    let both = outcome
+        .ask
+        .unwrap()
+        .inputs
+        .into_iter()
+        .find(|i| i.key == "both")
+        .unwrap();
+    assert_eq!(both.value, "false", "an agent's card starts with one way");
     here.emit(
         &id,
         json!({"event": "reply", "text": "I asked", "stop_reason": "end_turn"}),

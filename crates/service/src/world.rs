@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use shed_client::proto::{EventKind, Phase, SteerOutcome};
-use shed_ui_core::{Body, Detail, Event, Item, Named, Project, Status, Thread};
+use shed_ui_core::{Body, Contact, Detail, Event, Item, Named, Project, Status, Thread, folders};
 
 use crate::control::{KEY, Ledger};
 use crate::db::{Change, Db, Record, astray};
@@ -28,6 +28,40 @@ impl Live {
 }
 
 impl World {
+    /// Everything as it was saved.
+    pub fn opened(db: Db, threads: BTreeMap<String, Live>, ledger: Ledger) -> Result<Self, Error> {
+        let mut projects = db.projects()?;
+        folders::line_up(&mut projects);
+        let mut world = Self {
+            projects,
+            defaults: db.get("defaults")?.unwrap_or_default(),
+            seq: db.get("seq")?.unwrap_or(0),
+            troubles: db.get(crate::trouble::KEY)?.unwrap_or_default(),
+            there: db.get(crate::far::LISTED)?.unwrap_or_default(),
+            db,
+            threads,
+            agents: Vec::new(),
+            shed: None,
+            hears: false,
+            screens: BTreeMap::new(),
+            watchers: BTreeMap::new(),
+            away: BTreeMap::new(),
+            apps: BTreeMap::new(),
+            looks: 0,
+            unwritten: false,
+            ledger,
+        };
+        for saved in world.there.values_mut() {
+            if saved.contact == Contact::Online {
+                saved.contact = Contact::Asleep;
+            }
+            saved.tie();
+        }
+        world.recover()?;
+        world.hide_skills();
+        Ok(world)
+    }
+
     /// Put right where the service stopped in the middle of something. Each thread is saved with the news in that.
     pub fn recover(&mut self) -> Result<(), Error> {
         let ids: Vec<String> = self.threads.keys().cloned().collect();

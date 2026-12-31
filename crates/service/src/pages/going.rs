@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use shed_ui_core::{Action, Block, Glyph, Moved, Outcome, Page, Row, Tone};
 
-use super::{Args, Doors, done, empty, go, link_form, section, sure, unknown};
+use super::{Args, Doors, done, empty, go, section, sure, unknown};
 use crate::db::Right;
 use crate::far::{Computer, Trip, Way, Went};
 use crate::hub::Hub;
@@ -85,7 +85,7 @@ impl Hub {
                 blocks.push(empty("No computer is linked that may start work"));
             }
             let new = Row::new(Glyph::Machine, "Another computer with shed-ui").about("Link it first");
-            blocks.push(new.act(link_form("")).into());
+            blocks.push(new.act(self.link_form("", true)).into());
         }
         Ok(Page {
             title: format!("Continue “{}” on another computer", thread.title),

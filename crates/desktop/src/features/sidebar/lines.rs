@@ -211,7 +211,7 @@ pub fn next(parts: &[ListPart], lines: &[Line], from: Option<&str>, down: bool) 
 
 #[cfg(test)]
 mod tests {
-    use shed_ui_core::{ListOrder, Project, Store};
+    use shed_ui_core::{ListOrder, Project, Reach, Store};
 
     use super::*;
 
@@ -234,7 +234,7 @@ mod tests {
             ..Project::default()
         }];
         store.snapshot.threads = threads;
-        store.parts("", None, order)
+        store.parts(&Reach::Here, "", None, order)
     }
 
     fn keys(lines: &[Line]) -> Vec<&str> {
@@ -324,7 +324,7 @@ mod tests {
         };
         store.snapshot.threads = vec![one("a", "p", false), one("b", "q", false), one("c", "p", true)];
         let ids = |project: Option<&str>, fixed: Option<&BTreeSet<String>>| {
-            let parts = store.parts("", project, ListOrder::State);
+            let parts = store.parts(&Reach::Here, "", project, ListOrder::State);
             let mut all: Vec<String> = shown(&parts, "Launch", fixed).into_iter().map(|t| t.id).collect();
             all.sort_unstable();
             all
@@ -358,7 +358,7 @@ mod tests {
             side("b"),
             thread("c", Status::Idle, "Launch"),
         ];
-        let parts = store.parts("", None, ListOrder::State);
+        let parts = store.parts(&Reach::Here, "", None, ListOrder::State);
         let ids = |all: Vec<Thread>| all.into_iter().map(|t| t.id).collect::<BTreeSet<_>>();
         let all = shown(&parts, "Launch", None);
         assert_eq!(ids(still_here(&all)), BTreeSet::from(["c".to_owned()]));

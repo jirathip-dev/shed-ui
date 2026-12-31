@@ -12,7 +12,7 @@ const PROOF: &str = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
 const LETTER: &str = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM";
 const BACK: &str = "http://localhost:4321/back";
 
-fn web() -> Client {
+pub fn web() -> Client {
     Client::builder().redirect(Policy::none()).no_proxy().build().unwrap()
 }
 

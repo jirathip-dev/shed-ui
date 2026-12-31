@@ -1,6 +1,6 @@
 use crate::rig::{Rig, kept, opened, rig, until};
 use shed_ui_core::call::StartThread;
-use shed_ui_core::{Reply, ShelfCall, Thread, ThreadCall};
+use shed_ui_core::{Reach, Reply, ShelfCall, Thread, ThreadCall};
 
 fn ready(rig: &Rig) -> Vec<String> {
     let project = rig.project(true);
@@ -18,7 +18,12 @@ fn now(rig: &Rig, id: &str) -> Thread {
 fn open(rig: &Rig) -> Vec<String> {
     let mut store = shed_ui_core::Store::default();
     store.snapshot = rig.hub.snapshot();
-    store.sections("", None).open.into_iter().map(|t| t.id).collect()
+    store
+        .sections(&Reach::Here, "", None)
+        .open
+        .into_iter()
+        .map(|t| t.id)
+        .collect()
 }
 
 fn join(rig: &Rig, ids: &[&String], group: Option<&str>) {

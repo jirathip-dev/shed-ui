@@ -5,9 +5,9 @@ use shed_ui_core::{Body, Cloud, Event, Item, Status};
 
 use super::door::stays_here;
 use super::later::is_less;
-use crate::Error;
 use crate::db::{Held, Out, Record};
 use crate::hub::{Hub, Live, World};
+use crate::{Error, fail};
 
 pub(super) const OPEN: &str = "Less access could not be set yet, so the message waits";
 const WAITS: &str = "\u{201c}Ask first\u{201d} could not be set on the cloud machine yet, and the agent there still has \
@@ -35,6 +35,14 @@ impl Live {
 }
 
 impl World {
+    /// Whether a thread is still on this computer, or where it went.
+    pub fn goes_on_here(&self, id: &str) -> Result<(), Error> {
+        match &self.thread(id)?.moved {
+            Some(moved) => fail(format!("This thread goes on on {}", moved.name)),
+            None => Ok(()),
+        }
+    }
+
     /// Whether the agent of a thread runs on a cloud machine with more access than the person chose. Nothing starts or joins a turn there then.
     pub fn is_open(&self, id: &str) -> bool {
         self.threads.get(id).is_some_and(|l| l.record.is_open())

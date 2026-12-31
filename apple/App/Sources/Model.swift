@@ -209,7 +209,7 @@ final class Model {
 
     private func take(from connection: Connection) {
         guard connection.listTurn() != listed else { return }
-        let board = connection.board(query: query, project: project, order: order)
+        let board = connection.board(reach: .here, query: query, project: project, order: order)
         let latest = board.snapshot
         guard link == .online || !latest.host.isEmpty else { return }
         listed = board.turn
@@ -240,7 +240,7 @@ final class Model {
     var groups: [String] { connection?.groups() ?? [] }
 
     private func sort() {
-        guard let lists = connection?.lists(query: query, project: project, order: order) else { return }
+        guard let lists = connection?.lists(reach: .here, query: query, project: project, order: order) else { return }
         (sections, parts) = (lists.sections, lists.parts)
     }
 

@@ -1,6 +1,6 @@
 use super::tests::{shown, store, thread};
 use super::*;
-use crate::Status;
+use crate::{Reach, Status};
 
 #[test]
 fn the_control_thread_is_above_everything_in_every_order_and_nowhere_else() {
@@ -15,7 +15,7 @@ fn the_control_thread_is_above_everything_in_every_order_and_nowhere_else() {
         };
         let store = store(vec![pinned, control, thread("g1", "a", Status::Idle, "Launch")]);
         for order in ListOrder::ALL {
-            let all = store.parts("", None, order);
+            let all = store.parts(&Reach::Here, "", None, order);
             assert_eq!((all[0].kind, all[1].kind), (ListKind::Control, ListKind::Pinned));
             let ids: Vec<&str> = all.iter().flat_map(|p| &p.threads).map(|t| t.id.as_str()).collect();
             assert_eq!(ids, ["c1", "p1", "g1"], "{order:?} {status:?}");
@@ -43,7 +43,7 @@ fn the_control_thread_lifts_no_group_and_says_when_its_side_chat_waits() {
         ["Control thread: c1", "High: high", "Low: low"]
     );
     for order in ListOrder::ALL {
-        let first = &store.parts("", None, order)[0];
+        let first = &store.parts(&Reach::Here, "", None, order)[0];
         assert_eq!(first.threads[0].status, Status::Approval, "{order:?}");
     }
 }

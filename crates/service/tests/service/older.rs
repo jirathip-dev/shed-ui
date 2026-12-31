@@ -5,7 +5,7 @@ use reqwest::blocking::Client;
 use rusqlite::Connection;
 use serde_json::{Value, json};
 use shed_ui_core::timeline::{Noise, Row, rows};
-use shed_ui_core::{Body, Slab, ThreadCall};
+use shed_ui_core::{Body, Reach, Slab, ThreadCall};
 
 use crate::rig::{WAIT, kept, rig, serve};
 
@@ -83,7 +83,7 @@ fn what_was_saved_for_home_and_the_cards_stays_and_an_old_conversation_reads_as_
         };
         assert!(shown.contains(&note), "{shown:?}");
         assert_eq!(session.store().snapshot.warnings, []);
-        assert_eq!(session.store().need_you().count, 0);
+        assert_eq!(session.store().need_you(&Reach::Here).count, 0);
         hub.edit(&id, |r| r.thread.title = "Trip".into()).unwrap();
         hub.world().catch_up().unwrap();
         assert_eq!(saved(&data), before);

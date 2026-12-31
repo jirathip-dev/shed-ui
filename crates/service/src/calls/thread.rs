@@ -147,18 +147,36 @@ impl Hub {
         self.snooze(thread, Some(until), once)
     }
 
-    fn answer(self: &Arc<Self>, thread: &str, approval: &str, choice: &str) -> Result<Reply, Error> {
-        if let Some(reply) = self.answer_ask(thread, approval, choice)? {
+    /// Answer what the agent of a thread asks.
+    pub fn answer(self: &Arc<Self>, thread: &str, approval: &str, choice: &str) -> Result<Reply, Error> {
+        self.answer_when(thread, approval, choice, &|_| Ok(()))
+    }
+
+    pub(crate) fn answer_when(
+        self: &Arc<Self>,
+        thread: &str,
+        approval: &str,
+        choice: &str,
+        may: &dyn Fn(&World) -> Result<(), Error>,
+    ) -> Result<Reply, Error> {
+        if let Some(reply) = self.answer_ask(thread, approval, choice, may)? {
             return Ok(reply);
         }
         let request = {
             let mut world = self.world();
+            may(&world)?;
             let record = &world.live(thread)?.record;
             let asked = record.approval.as_ref().filter(|asked| asked.id == approval);
-            asked.map(|asked| record.request.clone().unwrap_or_else(|| asked.id.clone()))
+            asked.map(|asked| {
+                (
+                    record.terminal.clone(),
+                    record.request.clone().unwrap_or_else(|| asked.id.clone()),
+                )
+            })
         };
-        let Some(request) = request else { return fail(OVER) };
-        let name = self.terminal(thread)?;
+        let Some((name, request)) = request else {
+            return fail(OVER);
+        };
         self.shed().approve(&name, choice, Some(&request))?;
         Ok(Reply::Done)
     }

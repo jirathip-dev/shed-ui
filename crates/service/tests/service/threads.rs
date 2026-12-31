@@ -5,7 +5,7 @@ use shed_client::proto::Method;
 use shed_ui_client::Link;
 use shed_ui_core::call::StartThread;
 use shed_ui_core::store::Sections;
-use shed_ui_core::{Access, Event, GitCall, Reply, Status, ThreadCall};
+use shed_ui_core::{Access, Event, GitCall, Reach, Reply, Status, ThreadCall};
 use std::path::Path;
 
 #[test]
@@ -339,7 +339,10 @@ fn a_snoozed_thread_comes_back_in_time_or_when_its_agent_finishes_and_an_archive
         thread: id.clone(),
         archived: true,
     });
-    assert_eq!(rig.session.store().sections("", None), Sections::default());
+    assert_eq!(
+        rig.session.store().sections(&Reach::Here, "", None),
+        Sections::default()
+    );
     rig.act("threads.restore", &[("id", &id)]).unwrap();
     until("restored", || (!thread().archived).then_some(()));
 }

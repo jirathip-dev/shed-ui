@@ -121,6 +121,7 @@ impl Hub {
                 finisher.mind_settled();
                 finisher.mind_moves();
                 finisher.mind_helpers();
+                finisher.mind_lists();
                 finisher.mind_clouds();
             }
         });

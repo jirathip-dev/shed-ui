@@ -3,7 +3,7 @@ use std::sync::atomic::Ordering;
 
 use serde_json::{Value, json};
 use shed_client::proto::Method;
-use shed_ui_core::{Access, Deed, Doing, Helper, Reply, Stand, Status, Team, ThreadCall};
+use shed_ui_core::{Access, Deed, Doing, Helper, Reach, Reply, Stand, Status, Team, ThreadCall};
 use shed_ui_service::Hub;
 
 use crate::answers::{Answer::Done, given};
@@ -214,7 +214,7 @@ fn a_question_there_shows_here_and_says_where_to_answer() {
     let team = pair.team();
     let on = &pair.helper().on;
     assert_eq!(team.running[0].note, Some(format!("Answer it on {on}")));
-    let sections = pair.here.session.store().sections("", None);
+    let sections = pair.here.session.store().sections(&Reach::Here, "", None);
     assert_eq!(sections.open[0].status, Status::Approval);
     pair.told();
     let news = until("the news", || {

@@ -234,6 +234,7 @@ impl Hub {
     /// Note that an app listens.
     pub fn sits(self: &Arc<Self>, app: String) -> Seat {
         self.world().apps.entry(app.clone()).or_default().streams += 1;
+        self.pages.hurry();
         Seat {
             hub: Arc::clone(self),
             app,

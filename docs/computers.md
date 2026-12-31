@@ -1,6 +1,6 @@
 # Several computers
 
-Two computers that both run shed-ui can be linked. Agents on this one can then start, read, message and stop threads on the other, and you see those threads here.
+Two computers that both run shed-ui can be linked. The threads of the other one are then in your list too, and agents on this one can start, read, message and stop threads there.
 
 1. On the other computer, open Settings, Devices and other apps, and press Make a code. Without a screen, run `shed-ui computer code` there. A code works once, for five minutes.
 2. Here, open Settings, Machines, and press Link next to "Another computer with shed-ui". Enter the address your phone uses for that computer, and the code. In a terminal: `shed-ui computer link ADDRESS CODE`.
@@ -13,7 +13,32 @@ The address has to be https. [Tailscale Serve](phone.md) gives each computer one
 | Work that asks first | Also start threads whose agents ask you before they act, and change the ones it started. The project's preparation command does not run for them |
 | Full access | Also start threads whose agents act without asking, change every thread and add projects |
 
-A link goes one way. Give this computer's own address in the same form to link both ways. It ends after 30 days without use, when you press Forget here, or when you press Remove there under Devices and other apps. Links do not chain: a linked computer cannot use the links of the other one.
+A link goes one way. The form links both ways when you leave that switch on. shed-ui knows this computer's address once a phone or another app came that way; before that the form asks for it. In a terminal: `--back ADDRESS`.
+
+What you may do there yourself is a setting of its own: see [The list of all computers](#the-list-of-all-computers).
+
+A link ends after 30 days without use, when you press Forget here, or when you press Remove there under Devices and other apps. Links do not chain: a linked computer cannot use the links of the other one.
+
+## The list of all computers
+
+One list has the open threads of this computer and of the linked ones, in the same groups: Needs you, Working, Done, Quiet. It is there as soon as a computer is linked.
+
+| | |
+| --- | --- |
+| What a link lets you see | Every link shows all open threads there, also one that may only read |
+| What you may do there | With full access everything. Otherwise write to, stop and settle threads that were started from here, unless that computer lets you do it in every thread. A link both ways, made in the app, starts with that on both computers. A link that may only read never gets it by itself. One that goes one way, is older, or was made over SSH or in a terminal starts without it. Turn it on for those on that computer: Settings, Devices and other apps, "Let me answer from there" |
+| How you see it | The thread says what you did and from which computer, such as "Answered from Mac mini" |
+| How you end it | With full access there is no switch. Forget the link here or remove it there, then link again with another level. On other links you can turn it off at once on either computer. There with "Do not let me answer from there", also while this one is off. Here on that computer's page with "Do not let me answer there". That side alone is enough, and only the side that turned it off can turn it on again |
+| What agents may do there | Only what the link allows. That switch gives them nothing, and no agent can answer a question for you |
+| Whom the switch trusts | shed-ui on the linked computer. Your computer can't see who pressed the button there. The tools of agents don't have it, but an agent with a shell there works as the same user and could read the key of the app. Turn the switch off for a computer whose agents you don't trust that far |
+| What is done only there | Cards that lead to a page of that computer: link another computer, move a thread, sign in. From here you can decline them |
+| A computer sleeps or is off | Its last known threads stay, and say since when it is asleep. Nothing waits for it. The rows are saved, so they are there after a restart too |
+| An older shed-ui there | Its page works as before, but its threads are not in the list |
+| A thread is there once | An agent that works there for a thread here stays inside that thread. One that moved there is shown there, and the one here is under Settled |
+| Projects | The same repository is one project. One that is only there stands in the list too, and a new thread in it starts there |
+| Notifications | The computer your phone is paired with tells you of threads elsewhere too, with the name of the computer. A phone that is paired with both is told by the one the thread is on |
+
+This computer asks each linked one what is new in its list. That one answers when something is, after at most 50 seconds. It sends the threads that stand differently, not what an agent does at the moment, at most 200, and never the threads it knows from others. One that does not answer is asked again after 15 seconds, then every two minutes, and at once when you open an app. `far/shown.rs` and `far/list.rs` have the rules.
 
 ## Over SSH
 
@@ -85,7 +110,7 @@ An agent that a thread hands work to with `delegate` stays part of that thread. 
 | How many at once | Eight for each thread, on all computers together |
 | The computer is forgotten, or its link may only read or was ended there | The agent moves to "Previous agents". Nothing more is heard of it, and what was not told yet is told to nobody |
 
-A linked computer hears all the time only of threads it started itself, and only over a link that may do more than read. With an older shed-ui there, this computer asks every 20 seconds.
+The news that agents get is about threads that their computer started itself, and only over a link that may do more than read. With an older shed-ui there, this computer asks every 20 seconds.
 
 A thread that another computer started keeps a log for it: that it asked, failed, was done or was stopped, each under a number and in the same save as the change. The other computer keeps the last number it has, and asks which of the names it sent have arrived. So nothing is lost or told twice, whichever of the two starts again in between. When the numbers there went back, it begins again from how the thread stands. `far/errand.rs` has the rules, `Record.words` what an agent still has to be told.
 
@@ -129,4 +154,4 @@ A linked computer that stays on can take [web hook calls](hooks.md#while-this-co
 
 ## What you see
 
-A computer's page lists its open threads and starts new ones. A thread's page follows it live, and you can send a message, stop it or settle it. When its agent asks for something, you answer on that computer.
+A computer's page lists its open threads and starts new ones. A thread's page follows it live. You can send a message, stop it, settle it and answer what its agent asks, as far as [the link lets you](#the-list-of-all-computers).

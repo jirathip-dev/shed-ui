@@ -68,7 +68,7 @@ impl Thread {
 mod tests {
     use super::*;
     use crate::model::{Limit, Status};
-    use crate::{Helper, ListOrder, Store};
+    use crate::{Helper, ListOrder, Reach, Store};
 
     fn thread(id: &str, status: Status, stood: u64) -> Thread {
         Thread {
@@ -105,10 +105,10 @@ mod tests {
         let mut store = Store::default();
         store.snapshot.threads = threads;
         let says = |t: &Thread| t.reason(1_000).map(|why| format!("{}: {why}", t.id));
-        let raised = store.raised();
+        let raised = store.raised(&Reach::Here);
         let raised: Vec<String> = raised.iter().filter(|t| t.parent.is_none()).filter_map(says).collect();
         for order in ListOrder::ALL {
-            let parts = store.parts("", None, order);
+            let parts = store.parts(&Reach::Here, "", None, order);
             let mut listed: Vec<String> = parts.iter().flat_map(|p| &p.threads).filter_map(says).collect();
             let mut all = raised.clone();
             listed.sort();

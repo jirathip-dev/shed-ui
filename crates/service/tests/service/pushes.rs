@@ -5,11 +5,11 @@ use shed_ui_core::{DeviceCall, Helper, Reply, Stand, Status};
 use std::process::Command as Shell;
 use std::sync::{Arc, Mutex};
 
-type Letters = Arc<Mutex<Vec<(String, [String; 3], Value)>>>;
+pub type Letters = Arc<Mutex<Vec<(String, [String; 3], Value)>>>;
 
 const GONE: &str = "dd";
 
-fn apple(rig: &Rig) -> (String, Letters) {
+pub fn apple(rig: &Rig) -> (String, Letters) {
     let letters = Letters::default();
     let log = Arc::clone(&letters);
     let answer = move |request: axum::extract::Request| {
@@ -39,18 +39,18 @@ fn apple(rig: &Rig) -> (String, Letters) {
     (address, letters)
 }
 
-fn made() -> String {
+pub fn made() -> String {
     let line = "openssl ecparam -name prime256v1 -genkey -noout | openssl pkcs8 -topk8 -nocrypt";
     let out = Shell::new("sh").args(["-c", line]).output().unwrap();
     String::from_utf8(out.stdout).unwrap().replace('\n', " ")
 }
 
-fn set(rig: &Rig, address: &str, key: &str) -> bool {
+pub fn set(rig: &Rig, address: &str, key: &str) -> bool {
     let form = [("id", "KEY"), ("team", "TEAM"), ("address", address), ("key", key)];
     rig.act("push.save", &form).is_ok()
 }
 
-fn phone(rig: &Rig, name: &str) -> shed_ui_client::Session {
+pub fn phone(rig: &Rig, name: &str) -> shed_ui_client::Session {
     let Reply::Code { code, .. } = rig.call(DeviceCall::PairingCode) else {
         panic!()
     };
@@ -58,7 +58,7 @@ fn phone(rig: &Rig, name: &str) -> shed_ui_client::Session {
     shed_ui_client::Session::open(&rig.url, &token, ring).unwrap()
 }
 
-fn hear(phone: &shed_ui_client::Session, end: &str, done: bool, asks: bool) -> bool {
+pub fn hear(phone: &shed_ui_client::Session, end: &str, done: bool, asks: bool) -> bool {
     let call = DeviceCall::Hear {
         token: format!("{}{end}", "AB".repeat(31)),
         topic: "com.jirathip.shedui".into(),

@@ -190,7 +190,7 @@ impl Hub {
         let Some(grant) = grant.filter(fits) else {
             return fail("invalid_grant");
         };
-        let token = self.let_in(&self.client(&grant.client)?.name, grant.level, None)?;
+        let (_, token) = self.let_in(&self.client(&grant.client)?.name, grant.level, None)?;
         Ok(json!({"access_token": token, "token_type": "Bearer", "expires_in": LIFE}))
     }
 }

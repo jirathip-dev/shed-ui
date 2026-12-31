@@ -226,7 +226,7 @@ fn with_git() -> (Rig, String, Agent, PathBuf) {
     (rig, id, agent, project.path.into())
 }
 
-fn slow_folder(project: &Path) -> PathBuf {
+pub fn slow_folder(project: &Path) -> PathBuf {
     let inner = project.join("inner");
     std::fs::create_dir(&inner).unwrap();
     slow_file(&inner.join(".git"))

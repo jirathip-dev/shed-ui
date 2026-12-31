@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use shed_client::Shed;
 use shed_client::proto::{EventKind, SteerOutcome};
 use shed_ui_core::{
-    Agent, Body, Defaults, Device, Event, Item, Limit, Named, Project, Screen, Snapshot, Status, Thread, folders,
+    Agent, Body, Defaults, Device, Event, Item, Limit, Named, Project, Screen, Snapshot, Status, Thread,
 };
 use tokio::sync::broadcast;
 
@@ -114,6 +114,8 @@ pub struct World {
     pub ledger: crate::control::Ledger,
     /// Whether that still has to be saved.
     pub unwritten: bool,
+    /// The linked computers that answered once, with the threads that are open there.
+    pub there: BTreeMap<String, shed_ui_core::There>,
     /// What is wrong with the computers.
     pub troubles: crate::trouble::Troubles,
 }
@@ -144,6 +146,8 @@ pub struct Hub {
     pub(crate) doing: crate::calls::Doing,
     pub(crate) crew: crate::far::Desk,
     pub(crate) rounds: crate::far::Rounds,
+    pub(crate) pages: crate::far::Pages,
+    pub(crate) repos: crate::far::Repos,
     pub(crate) moving: crate::repos::Moving,
     pub(crate) control: Mutex<crate::control::Desk>,
 }
@@ -159,28 +163,7 @@ impl Hub {
         let threads = Live::all(&mut db)?;
         let health = Health::new(&config.data, db.get(BUSY)?.unwrap_or_default());
         let ledger = crate::control::Ledger::read_from(&db, &health.journal)?;
-        let mut projects = db.projects()?;
-        folders::line_up(&mut projects);
-        let mut world = World {
-            projects,
-            defaults: db.get("defaults")?.unwrap_or_default(),
-            seq: db.get("seq")?.unwrap_or(0),
-            troubles: db.get(crate::trouble::KEY)?.unwrap_or_default(),
-            db,
-            threads,
-            agents: Vec::new(),
-            shed: None,
-            hears: false,
-            screens: BTreeMap::new(),
-            watchers: BTreeMap::new(),
-            away: BTreeMap::new(),
-            apps: BTreeMap::new(),
-            looks: 0,
-            unwritten: false,
-            ledger,
-        };
-        world.recover()?;
-        world.hide_skills();
+        let world = World::opened(db, threads, ledger)?;
         let (events, _) = broadcast::channel(4_096);
         Ok(Arc::new(Self {
             health,
@@ -207,6 +190,8 @@ impl Hub {
             doing: crate::calls::Doing::default(),
             crew: crate::far::Desk::default(),
             rounds: crate::far::Rounds::default(),
+            pages: crate::far::Pages::default(),
+            repos: crate::far::Repos::default(),
             moving: crate::repos::Moving::default(),
             control: Mutex::default(),
         }))
@@ -289,6 +274,7 @@ impl Hub {
             strains: self.health.strains(),
             fleet: crate::far::fleet(&world),
             warnings: world.warnings(),
+            there: world.others(),
         }
     }
 

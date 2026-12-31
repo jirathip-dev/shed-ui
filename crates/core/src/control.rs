@@ -1,4 +1,4 @@
-use crate::model::Thread;
+use crate::model::{Status, Thread};
 use crate::page::Action;
 use crate::store::Store;
 
@@ -20,7 +20,20 @@ impl Thread {
     /// Whether its menu offers to settle and to snooze it. The control thread stays.
     #[must_use]
     pub const fn can_be_put_away(&self) -> bool {
-        !self.control
+        !self.control && self.elsewhere.is_none()
+    }
+
+    /// What settles a thread of a linked computer from its row. None while it works, and when that is not allowed.
+    #[must_use]
+    pub fn settles_there(&self) -> Option<Action> {
+        let place = self
+            .elsewhere
+            .as_ref()
+            .filter(|e| e.may && !e.stays && e.asleep.is_none())?;
+        let done = matches!(self.status, Status::Idle | Status::Failed);
+        let (_, thread) = self.id.rsplit_once('/').filter(|_| done)?;
+        let settle = Action::new("Settle", "far.settle").arg("computer", &place.computer);
+        Some(settle.arg("thread", thread).arg("stay", "true"))
     }
 
     fn can_take_charge(&self) -> bool {
@@ -88,7 +101,7 @@ impl Store {
 mod tests {
     use super::*;
     use crate::Moved;
-    use crate::{ListKind, ListOrder};
+    use crate::{ListKind, ListOrder, Reach};
 
     fn store(control: bool) -> Store {
         let thread = |id: &str, control| Thread {
@@ -159,7 +172,7 @@ mod tests {
             "{hint}"
         );
         for order in ListOrder::ALL {
-            let first = |store: &Store| store.parts("", None, order)[0].clone();
+            let first = |store: &Store| store.parts(&Reach::Here, "", None, order)[0].clone();
             assert_eq!(
                 (first(&with).kind, first(&with).name.as_str()),
                 (ListKind::Control, NAME)

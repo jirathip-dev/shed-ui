@@ -4,7 +4,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use serde_json::{Value, json};
 use shed_client::proto::Method;
 use shed_ui_core::call::StartThread;
-use shed_ui_core::{Access, Event, ListKind, ListOrder, ListPart, Reply, Status, Store, Thread, ThreadCall, WorkedIn};
+use shed_ui_core::{
+    Access, Event, ListKind, ListOrder, ListPart, Reach, Reply, Status, Store, Thread, ThreadCall, WorkedIn,
+};
 
 use crate::computers::link;
 use crate::late::handed;
@@ -29,7 +31,7 @@ fn places(rig: &Rig, id: &str) -> Vec<String> {
 fn parts(rig: &Rig) -> Vec<ListPart> {
     let mut store = Store::default();
     store.snapshot = rig.hub.snapshot();
-    store.parts("", None, ListOrder::State)
+    store.parts(&Reach::Here, "", None, ListOrder::State)
 }
 
 fn regroup(rig: &Rig, id: &str, group: Option<&str>) {

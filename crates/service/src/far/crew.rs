@@ -249,7 +249,7 @@ impl Hub {
         let named = self.note_message(by, &there.id, thread, sent)?;
         let ask = json!({"thread": thread, "text": words, "once": name});
         let done = match by {
-            None => there.begin(most, "thread_send", &ask),
+            None => there.begin_by_hand(most, "thread_send", &ask),
             Some((me, _)) => {
                 let right = self.world().live(me)?.record.sends_as();
                 let right = if most == Level::Full { right } else { Right::Asks };

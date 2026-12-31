@@ -11,6 +11,7 @@ pub(crate) struct Row<'a> {
     pub over: Option<(Status, u64)>,
     pub seats: &'a [Seat<'a>],
     pub why: Option<Need<'a>>,
+    pub left: bool,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -49,7 +50,7 @@ impl Row<'_> {
             Section::Snoozed
         } else if self.at_work() && !held && !thread.pinned && thread.group.is_none() {
             Section::Working
-        } else if thread.settled && !held {
+        } else if (thread.settled || self.left) && !held {
             Section::Settled
         } else {
             Section::Open

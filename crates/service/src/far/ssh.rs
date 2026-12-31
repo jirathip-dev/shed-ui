@@ -296,7 +296,7 @@ impl Hub {
         let port = told.port()?;
         let way = ssh.open(free()?, port)?;
         let url = format!("http://127.0.0.1:{}", way.local);
-        let (mut new, _) = self.link_computer(&url, told.get("code"), level, None)?;
+        let (mut new, _) = self.link_computer(&url, told.get("code"), (level, false), None)?;
         new.ssh = Some(Reach { host: ssh.host, port });
         self.save_computer(&new)?;
         self.hold_way(new.clone(), Some(way));
@@ -326,7 +326,10 @@ impl Hub {
             let world = self.world();
             let mut all: Vec<Computer> = world.db.get(PLACE)?.unwrap_or_default();
             if let Some(one) = all.iter_mut().find(|c| c.id == new.id) {
-                one.clone_from(new);
+                *one = Computer {
+                    off: one.off,
+                    ..new.clone()
+                };
             }
             world.db.set(PLACE, &all)?;
         }
@@ -371,7 +374,9 @@ struct Holder {
 impl Holder {
     fn hub(&self) -> Option<Arc<Hub>> {
         let hub = self.hub.upgrade()?;
-        hub.computers().contains(&self.computer).then_some(hub)
+        let same =
+            |c: &Computer| c.id == self.computer.id && c.token == self.computer.token && c.url == self.computer.url;
+        hub.computers().iter().any(same).then_some(hub)
     }
 
     fn rest(&self, ticks: u32) -> Option<()> {

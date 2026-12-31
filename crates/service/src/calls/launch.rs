@@ -22,8 +22,8 @@ pub enum By {
     Itself,
 }
 
-#[derive(Clone, Copy)]
 pub(super) struct Begun {
+    pub outsider: Option<crate::outside::StartLink>,
     pub turn: u64,
     pub item: u64,
 }
@@ -50,6 +50,22 @@ pub fn in_reach(thread: &Thread) -> bool {
 }
 
 impl Live {
+    fn announce_turn(&mut self, id: &str, item: Item, queued: bool, emit: &dyn Fn(Event)) {
+        emit(Event::Item {
+            thread: id.to_owned(),
+            item,
+        });
+        if queued {
+            emit(self.waits(id));
+        }
+        emit(Event::Thread {
+            thread: Box::new(self.record.thread.clone()),
+        });
+        if self.found.take().is_some() {
+            emit(Event::Resync);
+        }
+    }
+
     /// Whether nothing may start by itself: a stop is not settled, or a message still looks for its place.
     pub fn held_back(&self) -> bool {
         self.held_back_by(0)
@@ -125,9 +141,7 @@ impl World {
         (by, from): (By, Option<usize>),
         emit: &dyn Fn(Event),
     ) -> Result<Begun, Error> {
-        if let Some(moved) = &self.thread(id)?.moved {
-            return fail(format!("This thread goes on on {}", moved.name));
-        }
+        self.goes_on_here(id)?;
         self.may_hear(id, prompt)?;
         let said = Body::User {
             text: prompt.text.clone(),
@@ -167,22 +181,11 @@ impl World {
         (live.turn, live.missed) = (live.turn + 1, None);
         live.flying.clear();
         let begun = Begun {
+            outsider: prompt.link.clone(),
             turn: live.turn,
             item: item.id,
         };
-        emit(Event::Item {
-            thread: id.to_owned(),
-            item,
-        });
-        if from.is_some() {
-            emit(live.waits(id));
-        }
-        emit(Event::Thread {
-            thread: Box::new(live.record.thread.clone()),
-        });
-        if live.found.take().is_some() {
-            emit(Event::Resync);
-        }
+        live.announce_turn(id, item, from.is_some(), emit);
         Ok(begun)
     }
 
@@ -501,7 +504,7 @@ impl Hub {
                 return;
             };
             let _one = launching.lock().unwrap_or_else(PoisonError::into_inner);
-            let done = before(&hub).and_then(|()| hub.deliver(&id, begun, &prompt));
+            let done = before(&hub).and_then(|()| hub.deliver(&id, &begun, &prompt));
             if let Err(e) = done
                 && !hub.waits_again(&id, begun.item, &e).unwrap_or(false)
             {

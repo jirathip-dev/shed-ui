@@ -2,7 +2,9 @@ use shed_ui_core::Hit;
 use shed_ui_core::needs::NeedYou;
 use shed_ui_core::shelf::Shelf;
 use shed_ui_core::store::{Board, Lists, Sections};
-use shed_ui_core::{FirstSteps, ListKind, ListOrder, ListPart, RepoTag, ShelfCall, Snapshot, Thread, WorkedIn};
+use shed_ui_core::{
+    Computers, FirstSteps, ListKind, ListOrder, ListPart, RepoTag, ShelfCall, Snapshot, Thread, WorkedIn,
+};
 
 #[uniffi::remote(Enum)]
 pub enum ShelfCall {
@@ -110,4 +112,5 @@ pub struct Board {
     pub need: NeedYou,
     pub steps: Option<FirstSteps>,
     pub lists: Lists,
+    pub computers: Computers,
 }

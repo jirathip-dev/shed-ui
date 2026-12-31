@@ -12,7 +12,7 @@ const INTRO: &str = "These messages of other agents came while you worked, the o
                      later one can change an earlier one.";
 
 fn may_join(held: &Held) -> bool {
-    held.agent().is_some() && !held.by_hand && !held.rests && !held.keeps_out()
+    held.link.is_none() && held.agent().is_some() && !held.by_hand && !held.rests && !held.keeps_out()
 }
 
 impl Record {

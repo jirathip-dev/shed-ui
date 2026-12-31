@@ -89,6 +89,7 @@ fn outside() -> Router<Arc<Hub>> {
         .route("/outside/bring/asking", post(crate::far::bring))
         .route("/outside/brought", post(crate::far::brought).layer(near))
         .route("/outside/helpers", post(crate::far::helpers))
+        .route("/outside/list", post(crate::far::list))
         .route("/outside/held", post(crate::hooks::fetch).delete(crate::hooks::release))
         .route("/outside/file/{name}", post(crate::far::take_file))
 }
@@ -206,6 +207,7 @@ async fn events(
     Extension(Who(device)): Extension<Who>,
     headers: HeaderMap,
 ) -> Sse<impl Stream<Item = Result<Frame, Infallible>>> {
+    hub.known_at(&crate::outside::base(&headers));
     let named = app(&device, &headers);
     let by = named.clone().unwrap_or_else(|| device.clone());
     let seat = named.map(|app| hub.sits(app));

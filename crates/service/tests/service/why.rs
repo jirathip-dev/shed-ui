@@ -1,6 +1,6 @@
 use serde_json::json;
 use shed_client::proto::Method;
-use shed_ui_core::{Event, Limit, ListKind, ListOrder, Stand, Status, ThreadCall};
+use shed_ui_core::{Event, Limit, ListKind, ListOrder, Reach, Stand, Status, ThreadCall};
 use shed_ui_service::now;
 
 use crate::helpers::pair;
@@ -10,7 +10,7 @@ use crate::queue::{send, working};
 use crate::rig::{Rig, kept, rig, serve, until};
 
 fn row(rig: &Rig, id: &str) -> Option<String> {
-    let parts = rig.session.store().parts("", None, ListOrder::State);
+    let parts = rig.session.store().parts(&Reach::Here, "", None, ListOrder::State);
     let needs = parts.iter().filter(|p| p.kind == ListKind::NeedsYou);
     let own = needs.flat_map(|p| &p.threads).find(|t| t.id == id)?;
     Some(own.reason(now()).unwrap())
@@ -46,7 +46,7 @@ fn a_row_asks_what_the_agent_asks_until_that_is_answered() {
     let question = |id: &str, says: &str| json!({"event": "question", "id": id, "message": says, "fields": [field]});
     rig.emit(&id, question("q1", "Keep the old link?"));
     says(&rig, &id, Some("Keep the old link?"));
-    let need = rig.session.store().need_you();
+    let need = rig.session.store().need_you(&Reach::Here);
     assert_eq!((need.count, need.text.as_str()), (1, "1 needs you"));
     rig.emit(
         &id,
@@ -63,7 +63,7 @@ fn a_row_asks_what_the_agent_asks_until_that_is_answered() {
     says(&rig, &id, None);
     let store = rig.session.store();
     assert_eq!(store.thread(&id).unwrap().asks, None);
-    assert_eq!(store.need_you().text, "Nothing needs you");
+    assert_eq!(store.need_you(&Reach::Here).text, "Nothing needs you");
 }
 
 #[test]

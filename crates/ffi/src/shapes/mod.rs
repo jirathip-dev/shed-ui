@@ -10,6 +10,7 @@ mod page;
 mod project;
 mod shelf;
 mod terminal;
+mod there;
 mod thread;
 mod timeline;
 mod write;
@@ -18,8 +19,8 @@ use shed_ui_client::Link;
 use shed_ui_core::aim::Aimed;
 use shed_ui_core::{
     Agent, AppletCall, BrowserCall, Command, Defaults, DeviceCall, FilesCall, Fleet, GitCall, GlassCall, LimitCall,
-    Named, PageCall, Project, ProjectCall, ShelfCall, Snapshot, Strain, TerminalCall, Thread, ThreadCall, Warning,
-    WriteCall,
+    Named, PageCall, Project, ProjectCall, ShelfCall, Snapshot, Strain, TerminalCall, There, Thread, ThreadCall,
+    Warning, WriteCall,
 };
 
 #[uniffi::remote(Enum)]
@@ -59,6 +60,7 @@ pub struct Snapshot {
     pub strains: Vec<Strain>,
     pub fleet: Fleet,
     pub warnings: Vec<Warning>,
+    pub there: Vec<There>,
 }
 
 #[uniffi::remote(Record)]

@@ -4,6 +4,7 @@ use crate::job::Job;
 use crate::model::{Body, Detail, Event, Item, Project, Snapshot, Thread};
 use crate::needs::standing;
 use crate::screen::Screen;
+use crate::there::There;
 
 mod board;
 mod turns;
@@ -200,6 +201,17 @@ impl Store {
         self.apply(event)
     }
 
+    fn hear_there(&mut self, new: There, gone: &[String]) {
+        let all = &mut self.snapshot.there;
+        let at = all.iter().position(|t| t.id == new.id).unwrap_or_else(|| {
+            all.push(There::default());
+            all.len() - 1
+        });
+        if let Some(there) = all.get_mut(at) {
+            there.take(new, gone);
+        }
+    }
+
     fn grow(&mut self, thread: &str, item: u64, text: &str) {
         let detail = self.details.get_mut(thread);
         let found = detail.and_then(|d| d.items.iter_mut().rfind(|i| i.id == item));
@@ -304,6 +316,7 @@ impl Store {
             Event::Job { job } => self.queue(job),
             Event::Strains { strains } => self.snapshot.strains = strains,
             Event::Warnings { warnings } => self.snapshot.warnings = warnings,
+            Event::There { there, gone } => self.hear_there(*there, &gone),
         }
         false
     }
@@ -362,6 +375,7 @@ mod late;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Reach;
     use crate::model::Status;
 
     pub fn thread(id: &str, status: Status, updated: u64) -> Thread {
@@ -503,7 +517,7 @@ mod tests {
                 ..thread("pin", Status::Idle, 0)
             },
         ];
-        let s = store.sections("", None);
+        let s = store.sections(&Reach::Here, "", None);
         let ids = |l: &[Thread]| l.iter().map(|t| t.id.clone()).collect::<Vec<_>>();
         assert_eq!(ids(&s.open), ["pin", "new", "ask", "old"]);
         assert_eq!(
@@ -512,7 +526,7 @@ mod tests {
         );
         assert_eq!(ids(&s.snoozed), ["later"]);
         assert_eq!(ids(&store.asides("new")), ["beside"]);
-        assert_eq!(ids(&store.sections("NE", None).open), ["new"]);
+        assert_eq!(ids(&store.sections(&Reach::Here, "NE", None).open), ["new"]);
     }
 
     #[test]

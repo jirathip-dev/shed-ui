@@ -3,10 +3,11 @@ use std::collections::BTreeSet;
 use super::{Sections, Store};
 use crate::first::FirstSteps;
 use crate::model::{Snapshot, Thread};
-use crate::needs::{NeedYou, Raised};
+use crate::needs::NeedYou;
 use crate::parts::{ListOrder, ListPart, parts};
 use crate::row::{Row, Section};
 use crate::shelf::Heights;
+use crate::there::{Computers, Reach, View};
 
 /// The lists of threads as an app shows them: what a search found, and the parts of the first screen.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -26,70 +27,83 @@ pub struct Board {
     pub need: NeedYou,
     pub steps: Option<FirstSteps>,
     pub lists: Lists,
+    /// This computer and the linked ones; empty when none is linked.
+    pub computers: Computers,
 }
 
 impl Store {
-    /// What the first screen shows, with one look at what every thread needs.
+    /// What the first screen shows of these computers, with one look at what every thread needs.
     #[must_use]
-    pub fn board(&self, query: &str, project: Option<&str>, order: ListOrder) -> Board {
-        let calls = self.calls();
+    pub fn board(&self, reach: &Reach, query: &str, project: Option<&str>, order: ListOrder) -> Board {
+        let view = View::new(&self.snapshot, reach);
         Board {
             turn: self.list_turn(),
             snapshot: self.snapshot.clone(),
-            raised: self.raised_by(&calls),
-            need: calls.need_you(),
+            raised: view.raised(),
+            need: view.calls.need_you(),
             steps: self.first_steps(),
-            lists: self.lists_by(&calls, query, project, order),
+            lists: view.lists(query, project, order),
+            computers: self.computers(),
         }
     }
 
     /// The lists alone, for another search, project or order. A search looks in every project.
     #[must_use]
-    pub fn lists(&self, query: &str, project: Option<&str>, order: ListOrder) -> Lists {
-        self.lists_by(&self.calls(), query, project, order)
+    pub fn lists(&self, reach: &Reach, query: &str, project: Option<&str>, order: ListOrder) -> Lists {
+        View::new(&self.snapshot, reach).lists(query, project, order)
     }
 
     /// The threads that match `query`, in `project` when one is given, sorted into the sidebar's sections.
     #[must_use]
-    pub fn sections(&self, query: &str, project: Option<&str>) -> Sections {
-        self.sections_by(&self.calls(), query, project)
+    pub fn sections(&self, reach: &Reach, query: &str, project: Option<&str>) -> Sections {
+        View::new(&self.snapshot, reach).sections(query, project)
     }
 
     /// The parts of the list in this order. Every thread of [`Self::sections`] is in one of them.
     #[must_use]
-    pub fn parts(&self, query: &str, project: Option<&str>, order: ListOrder) -> Vec<ListPart> {
-        self.parts_by(&self.calls(), query, project, order)
+    pub fn parts(&self, reach: &Reach, query: &str, project: Option<&str>, order: ListOrder) -> Vec<ListPart> {
+        View::new(&self.snapshot, reach).parts(query, project, order)
     }
 
     /// Every thread as the lists show it. What shows how a thread stands outside of a list, such as a widget, takes it from here.
     #[must_use]
-    pub fn raised(&self) -> Vec<Thread> {
-        self.raised_by(&self.calls())
+    pub fn raised(&self, reach: &Reach) -> Vec<Thread> {
+        View::new(&self.snapshot, reach).raised()
     }
 
-    fn calls(&self) -> Raised<'_> {
-        Raised::new(&self.snapshot.threads.iter().collect::<Vec<_>>())
+    /// How many threads of the lists need the person, the control thread among them.
+    #[must_use]
+    pub fn need_you(&self, reach: &Reach) -> NeedYou {
+        View::new(&self.snapshot, reach).calls.need_you()
     }
 
-    fn raised_by(&self, calls: &Raised<'_>) -> Vec<Thread> {
-        self.snapshot.threads.iter().map(|t| calls.raise(t)).collect()
+    /// As in [`Board::computers`].
+    #[must_use]
+    pub fn computers(&self) -> Computers {
+        Computers::of(&self.snapshot)
+    }
+}
+
+impl View<'_> {
+    fn raised(&self) -> Vec<Thread> {
+        self.threads.iter().map(|t| self.calls.raise(t)).collect()
     }
 
-    fn lists_by(&self, calls: &Raised<'_>, query: &str, project: Option<&str>, order: ListOrder) -> Lists {
+    fn lists(&self, query: &str, project: Option<&str>, order: ListOrder) -> Lists {
         let within = project.filter(|_| query.trim().is_empty());
         Lists {
-            sections: self.sections_by(calls, query, within),
-            parts: self.parts_by(calls, "", project, order),
+            sections: self.sections(query, within),
+            parts: self.parts("", project, order),
         }
     }
 
-    fn parts_by(&self, calls: &Raised<'_>, query: &str, project: Option<&str>, order: ListOrder) -> Vec<ListPart> {
-        let rows = self.rows(calls, query, project);
-        parts(&rows, calls, &self.snapshot.projects, order)
+    fn parts(&self, query: &str, project: Option<&str>, order: ListOrder) -> Vec<ListPart> {
+        let rows = self.rows(query, project);
+        parts(&rows, &self.calls, &self.projects, order)
     }
 
-    fn sections_by(&self, calls: &Raised<'_>, query: &str, project: Option<&str>) -> Sections {
-        let mut rows = self.rows(calls, query, project);
+    fn sections(&self, query: &str, project: Option<&str>) -> Sections {
+        let mut rows = self.rows(query, project);
         let heights = Heights::new(rows.iter().map(|r| r.thread));
         rows.sort_by_cached_key(|r| heights.key(r.thread));
         let mut out = Sections::default();
@@ -105,21 +119,21 @@ impl Store {
         out
     }
 
-    fn rows<'a>(&'a self, calls: &'a Raised<'_>, query: &str, project: Option<&str>) -> Vec<Row<'a>> {
+    fn rows(&self, query: &str, project: Option<&str>) -> Vec<Row<'_>> {
         let query = query.trim().to_lowercase();
         let has = |text: &str| text.to_lowercase().contains(&query);
-        let named = self.snapshot.projects.iter().filter(|p| has(&p.name));
+        let named = self.projects.iter().filter(|p| has(&p.name));
         let named: BTreeSet<&str> = named.map(|p| p.id.as_str()).collect();
         let found = |t: &Thread| {
             has(&t.title)
                 || t.project.as_deref().is_some_and(|p| named.contains(p))
                 || t.branch.as_deref().is_some_and(has)
         };
-        let hit = |t: &&Thread| {
+        let hit = |t: &&&Thread| {
             let own = project.is_none() || t.project.as_deref() == project;
             !t.archived && t.parent.is_none() && own && (query.is_empty() || found(t))
         };
-        self.snapshot.threads.iter().filter(hit).map(|t| calls.row(t)).collect()
+        self.threads.iter().filter(hit).map(|t| self.calls.row(t)).collect()
     }
 }
 
@@ -144,16 +158,30 @@ mod tests {
         }
         for (query, project) in [("", None), ("", Some("one")), ("c", Some("one")), (" ", Some("two"))] {
             for order in ListOrder::ALL {
-                let board = store.board(query, project, order);
+                let board = store.board(&Reach::Here, query, project, order);
                 let within = project.filter(|_| query != "c");
-                assert_eq!(board.lists.sections, store.sections(query, within), "{query}");
-                assert_eq!(board.lists.parts, store.parts("", project, order));
-                assert_eq!(board.lists, store.lists(query, project, order));
-                assert_eq!((board.raised, board.need), (store.raised(), store.need_you()));
+                assert_eq!(
+                    board.lists.sections,
+                    store.sections(&Reach::Here, query, within),
+                    "{query}"
+                );
+                assert_eq!(board.lists.parts, store.parts(&Reach::Here, "", project, order));
+                assert_eq!(board.lists, store.lists(&Reach::Here, query, project, order));
+                assert_eq!(
+                    (board.raised, board.need),
+                    (store.raised(&Reach::Here), store.need_you(&Reach::Here))
+                );
                 assert_eq!((board.turn, board.steps), (store.list_turn(), store.first_steps()));
                 assert_eq!(board.snapshot, store.snapshot);
             }
         }
-        assert_eq!(store.lists("c", Some("one"), ListOrder::State).sections.open.len(), 1);
+        assert_eq!(
+            store
+                .lists(&Reach::Here, "c", Some("one"), ListOrder::State)
+                .sections
+                .open
+                .len(),
+            1
+        );
     }
 }

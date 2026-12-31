@@ -8,8 +8,6 @@ use super::ENTRIES;
 use crate::hub::Hub;
 use crate::{Error, fail};
 
-pub use super::computers::link_form;
-
 type Show = fn(&Arc<Hub>, &str) -> Result<Page, Error>;
 type Act = fn(&Arc<Hub>, &str, &Args) -> Result<Outcome, Error>;
 

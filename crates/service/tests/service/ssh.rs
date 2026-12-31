@@ -58,8 +58,8 @@ fn over(here: &Rig, there: &Rig) {
     std::fs::write(data.join("far-port"), there.url.rsplit(':').next().unwrap()).unwrap();
 }
 
-fn set_up(here: &Rig) -> String {
-    let given = [("host", "me@studio"), ("level", "full")];
+fn set_up(here: &Rig, level: &str) -> String {
+    let given = [("host", "me@studio"), ("level", level)];
     let place = here.act("computer.ssh", &given).unwrap().place.unwrap();
     place.strip_prefix("computer/").unwrap().to_owned()
 }
@@ -73,7 +73,7 @@ fn shed_started_once(here: &Rig) {
 fn a_computer_is_set_up_and_linked_over_ssh() {
     let (here, there) = (rig(), rig());
     over(&here, &there);
-    let id = set_up(&here);
+    let id = set_up(&here, "full");
     let put = there.dir.path().join("data/bin/shed-ui-service");
     let size = |path: &std::path::Path| std::fs::metadata(path).unwrap().len();
     assert_eq!(size(&put), size(env!("CARGO_BIN_EXE_shed-ui-service").as_ref()));
@@ -100,7 +100,8 @@ fn a_computer_is_set_up_and_linked_over_ssh() {
 fn a_lost_way_opens_again() {
     let (here, there) = (rig(), rig());
     over(&here, &there);
-    let id = set_up(&here);
+    let id = set_up(&here, "ask");
+    here.act("computer.hand", &[("id", &id), ("on", "false")]).unwrap();
     let way = || std::fs::read_to_string(here.dir.path().join("way")).unwrap();
     let first = way();
     let killed = Shell::new("kill").arg(first.trim()).status().unwrap();
@@ -113,6 +114,7 @@ fn a_lost_way_opens_again() {
         let page = here.page(&format!("computer/{id}"));
         page.actions.iter().any(|a| a.name == "New thread…").then_some(())
     });
+    assert!(here.hub.computers()[0].off, "what was turned off stays off");
     shed_started_once(&here);
 }
 

@@ -163,16 +163,21 @@ fn here(thread: &Thread) -> Worker {
 }
 
 impl Thread {
-    /// Where far agents began to ask since the thread stood as it `was`, for an alert. Every such computer counts.
-    #[must_use]
-    pub fn far_news(&self, was: &Self) -> Option<String> {
+    /// The far agents that began to ask since the thread stood as it `was`.
+    pub fn far_asks(&self, was: &Self) -> impl Iterator<Item = &Helper> {
         let known = |h: &Helper| {
             was.helpers
                 .iter()
                 .any(|w| w.id == h.id && w.asks() && w.since == h.since)
         };
+        self.helpers.iter().filter(move |h| h.asks() && !known(h))
+    }
+
+    /// Where far agents began to ask since the thread stood as it `was`, for an alert. Every such computer counts.
+    #[must_use]
+    pub fn far_news(&self, was: &Self) -> Option<String> {
         let mut on: Vec<&str> = Vec::new();
-        for helper in self.helpers.iter().filter(|h| h.asks() && !known(h)) {
+        for helper in self.far_asks(was) {
             if !on.contains(&helper.on.as_str()) {
                 on.push(&helper.on);
             }

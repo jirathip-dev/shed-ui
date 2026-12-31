@@ -139,6 +139,7 @@ impl Record {
     /// A prompt that the person sends now. One that waited for them, or that goes to an agent that acts without asking, is theirs from then on, since its sender may have to ask first by now.
     pub fn lets_go(&self, prompt: &Held) -> Held {
         let mut prompt = prompt.clone();
+        prompt.link = None;
         if prompt.by_hand || self.goes_full() {
             prompt.by_hand &= !prompt.barred;
             (prompt.barred, prompt.right) = (false, Right::Person);
@@ -282,6 +283,18 @@ mod tests {
 
     fn free(record: &Record) -> (bool, bool) {
         (record.may_get(&Change::Access { access: Access::Full }), record.guest)
+    }
+
+    #[test]
+    fn sending_by_hand_ends_only_the_check_of_the_link() {
+        let link = serde_json::from_str(r#"{"id":"1","level":"ask","by_hand":false}"#).ok();
+        assert!(link.is_some());
+        let prompt = Held {
+            link,
+            ..sent(Right::Asks)
+        };
+        let gone = Record::default().lets_go(&prompt);
+        assert_eq!(gone, Held { link: None, ..prompt });
     }
 
     #[test]

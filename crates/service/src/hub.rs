@@ -421,11 +421,17 @@ impl Live {
                 self.record.request = approval.as_ref().map(|asked| asked.id.clone());
                 if let Some(asked) = &mut approval {
                     asked.id = self.record.name_request(&asked.id.clone(), &*asked);
+                    if let Some(old) = &self.record.approval {
+                        asked.asking = old.asking;
+                    }
                     let thread = &mut self.record.thread;
                     (thread.status, thread.snoozed) = (Status::Approval, None);
                     thread.rise(moment());
                 }
                 if self.record.approval != approval {
+                    if let Some(asked) = &mut approval {
+                        asked.asking = self.record.next_asking();
+                    }
                     self.record.approval = approval;
                     emit(self.asked(id));
                 }
@@ -554,6 +560,7 @@ impl Live {
     fn calm(&mut self, id: &str, emit: &mut dyn FnMut(Event)) {
         let count = self.asks.len();
         self.asks.retain(|a| !a.blocks());
+        self.record.questions.clear();
         if self.asks.len() < count {
             emit(self.asked(id));
         }

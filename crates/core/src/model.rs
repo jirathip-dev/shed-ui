@@ -308,9 +308,14 @@ pub struct Step {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Approval {
     pub id: String,
+    #[serde(default, skip_serializing_if = "unset")]
+    pub asking: u64,
     pub tool: String,
     pub detail: String,
     pub options: Vec<Choice>,
+    /// The questions of an agent in parts. None for a permission, for a form with other fields, and from an older service.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub questions: Option<crate::Questions>,
 }
 
 impl Approval {
@@ -580,9 +585,8 @@ mod tests {
         let names: Vec<&str> = options.iter().map(|o| o.name.as_str()).collect();
         assert_eq!((names, long), (vec!["No", "Always", "Yes"], false));
         assert_eq!(approval.heading(), "The agent asks for your approval");
-        approval
-            .options
-            .push(choice("Yes, and allow every other command too", "allow_always"));
+        let long = choice("Yes, and allow every other command too", "allow_always");
+        approval.options.push(long);
         assert!(approval.answers().1);
         approval.tool = "Run ls".into();
         assert_eq!(approval.heading(), "Run ls");

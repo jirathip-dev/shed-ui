@@ -1,16 +1,18 @@
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-use gpui::{AnyView, Context, EntityId, EventEmitter, FocusHandle, WeakEntity};
+use gpui::{AnyView, Context, Entity, EntityId, EventEmitter, FocusHandle, WeakEntity};
 use shed_ui_client::{Link, Session};
 use shed_ui_core::place::within;
 use shed_ui_core::store::Sections;
 use shed_ui_core::timeline::{self, Noise, Row};
 use shed_ui_core::{Action, Approval, Defaults, Git, Named, Project, Script, Snapshot, Thread};
 
+use crate::base::asks::Card;
 use crate::base::feature::Feature;
 use crate::base::part::Fitted;
 use crate::base::prefs::Prefs;
@@ -93,6 +95,7 @@ pub enum News {
     ReadFrom(String, usize),
     Finish,
     Forget,
+    Card,
     Send,
     Sent,
     Next,
@@ -155,6 +158,8 @@ pub struct Here {
     pub page: Option<(String, Option<String>)>,
     pub features: &'static [Feature],
     pub parts: Rc<[Rc<dyn Fitted>]>,
+    /// The cards that wait for the person, by thread and request, with what was filled in.
+    pub cards: HashMap<(String, String), Entity<Card>>,
     trail: Trail,
     met: bool,
     menu: Option<String>,
@@ -196,6 +201,7 @@ impl Here {
             page: None,
             features,
             parts: Rc::from([]),
+            cards: HashMap::new(),
             trail: Trail::default(),
             met: false,
             menu: None,
@@ -206,6 +212,7 @@ impl Here {
     /// Let go of the features and the connection, which would keep each other alive after the window.
     pub fn end(&mut self) {
         self.parts = Rc::from([]);
+        self.cards.clear();
         self.session = None;
     }
 

@@ -59,6 +59,7 @@ final class Model {
     var goal: Goal?
     private(set) var hits: [Hit] = []
     var drafts: [String: String] = [:]
+    var replies: [String: Reply] = [:]
     @ObservationIgnored private var attached: [String: Attachments] = [:] {
         didSet { for (thread, old) in oldValue where attached[thread] !== old { old.close() } }
     }
@@ -102,7 +103,7 @@ final class Model {
     func disconnect() {
         following?.cancel()
         (following, connection, service, snapshot, conversation, current) = (nil, nil, nil, nil, nil, nil)
-        (link, waiting, drafts, attached) = (.connecting, [], [:], [:])
+        (link, waiting, drafts, replies, attached) = (.connecting, [], [:], [:], [:])
         (parts, raised, need, steps, heard) = ([], [], NeedYou(count: 0, text: ""), nil, nil)
         (project, query, place, hits, wanted, aimed) = (nil, "", nil, [], nil, nil)
         (fresh, given, goal, settled) = (Fresh(), nil, nil, [])
@@ -220,6 +221,8 @@ final class Model {
             if link == .online {
                 let there = Set(latest.threads.map(\.id))
                 attached = attached.filter { there.contains($0.key) || $0.key == current }
+                let waits = latest.threads.filter { $0.status == .approval || $0.id == current }.map { "\($0.id)/" }
+                replies = replies.filter { reply in waits.contains { reply.key.hasPrefix($0) } }
             }
             if link == .online, let chosen = project, !latest.projects.contains(where: { $0.id == chosen && !$0.archived }) { project = nil }
             told = false
@@ -290,6 +293,9 @@ final class Model {
             return
         }
         (conversation, asked) = (latest, wish)
+        if !replies.isEmpty, let latest, latest.approval == nil {
+            replies = replies.filter { !$0.key.hasPrefix("\(wish.thread)/") }
+        }
     }
 
     @concurrent private nonisolated static func conversation(_ asking: Asking, from connection: Connection) async -> Conversation? {

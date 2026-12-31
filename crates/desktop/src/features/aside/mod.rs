@@ -11,6 +11,7 @@ use shed_ui_core::timeline::{self, Row};
 use shed_ui_core::{Detail, Reply, Thread, ThreadCall, keys};
 use shed_ui_kit::{Field, FieldEvent, Icon};
 
+use crate::base::asks::shorten;
 use crate::base::feature::{Feature, Key, Offer, Panel, Slash};
 use crate::base::here::{Here, News, View, Wish};
 use crate::base::paper::{self, Kept, Paper, SIDE as SIDE_KEY, leaves};
@@ -119,6 +120,7 @@ impl Part for Aside {
                 self.field.update(cx, |c, cx| c.set("", cx));
             }
             News::Entered => self.hold(cx),
+            News::Card => cx.notify(),
             News::Shown(ID) => {
                 if !std::mem::take(&mut self.empty) && self.shown.is_none() && !self.starting {
                     let newest = self.all(cx).first().map(|t| t.id.clone());
@@ -209,8 +211,14 @@ impl Aside {
 
     fn rows(&self, cx: &App) -> Vec<Row> {
         let noise = self.here.read(cx).prefs.noise;
-        self.detail(cx, |d| timeline::rows(&d.items, &self.folds, noise))
-            .unwrap_or_default()
+        self.detail(cx, |d| {
+            let mut rows = timeline::rows(&d.items, &self.folds, noise);
+            if let Some(asked) = &d.approval {
+                shorten(self.here.read(cx), &d.thread.id, asked, &mut rows, cx);
+            }
+            rows
+        })
+        .unwrap_or_default()
     }
 
     fn focus(&self, window: &mut Window, cx: &mut Context<Self>) {

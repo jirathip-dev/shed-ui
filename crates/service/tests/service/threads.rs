@@ -85,18 +85,24 @@ fn a_service_restart_keeps_the_card_of_a_thread_that_waits() {
         &id,
         json!({"event": "turn", "prompt": "Fix the login page", "agent": []}),
     );
-    rig.emit(
-        &id,
-        json!({"event": "approval_request", "id": "7", "tool": "ls", "options": []}),
-    );
-    until("the card", || rig.detail(&id).approval);
-    let (_hub, _url, session, _runtime) = serve(&rig.shed, &kept(&rig));
+    let request = json!({"event": "approval_request", "id": "7", "tool": "ls", "options": []});
+    rig.emit(&id, request.clone());
+    let first = until("the card", || rig.detail(&id).approval);
+    assert_eq!(first.id, "7");
+    let (hub, _url, session, _runtime) = serve(&rig.shed, &kept(&rig));
     session.call(ThreadCall::Open { thread: id.clone() }).unwrap();
     let card = || session.store().details.get(&id)?.approval.clone();
-    assert_eq!(until("the card again", card).id, "7");
+    assert_eq!(until("the card again", card), first);
+    let heard = || hub.world().live(&id).unwrap().heard;
+    let before = heard();
+    rig.emit(&id, request.clone());
+    until("the repeated permission", || (heard() > before).then_some(()));
+    assert_eq!(hub.world().live(&id).unwrap().waiting().as_ref(), Some(&first));
     rig.emit(&id, json!({"event": "approved", "id": "7", "option": "allow-once"}));
     let working = || Some(session.store().details[&id].clone()).filter(|d| d.thread.status == Status::Working);
     assert_eq!(until("working", working).approval, None);
+    rig.emit(&id, request);
+    assert!(until("a new permission", card).asking > first.asking);
 }
 
 #[test]

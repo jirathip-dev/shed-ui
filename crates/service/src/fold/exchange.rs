@@ -1,7 +1,9 @@
-use shed_client::proto::{EventKind, Question, SteerOutcome};
+use shed_client::proto::{EventKind, SteerOutcome};
 use shed_ui_core::Body;
+use shed_ui_core::question::ASKED;
 
 use super::{Change, Fold};
+use crate::questions::asked;
 
 const STEER: &str = "shed-ui-";
 
@@ -19,22 +21,12 @@ fn named(id: Option<&str>) -> Option<u64> {
     id?.strip_prefix(STEER)?.parse().ok()
 }
 
-fn asked(q: &Question) -> String {
-    let picks = q.fields.iter().filter(|f| !f.options.is_empty());
-    let whole: Vec<&str> = picks.filter_map(|f| f.description.as_deref()).collect();
-    if whole.len() < 2 {
-        q.message.trim().to_owned()
-    } else {
-        whole.join(" ")
-    }
-}
-
 impl Fold {
     pub(super) fn exchanged(&mut self, kind: &EventKind, now: u64, out: &mut Vec<Change>) {
         match kind {
             EventKind::Question(q) => {
                 self.close(out);
-                let text = format!("The agent asked: {}", asked(q));
+                let text = format!("{ASKED}{}", asked(q));
                 out.push(self.add(now, Body::Note { text }));
                 out.push(Change::Question(q.clone()));
             }

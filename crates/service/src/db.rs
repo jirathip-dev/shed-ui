@@ -116,6 +116,10 @@ pub struct Record {
     pub untold: bool,
     /// What its agent waits for the user to approve.
     pub approval: Option<Approval>,
+    /// The last number given to a request in this thread.
+    pub asking: u64,
+    /// The card id and number of each open question, by its id on shed.
+    pub questions: BTreeMap<String, (String, u64)>,
     /// How often it went on by itself since a usage limit stopped it.
     pub resumed: u32,
     /// A task started its turn, so it settles when the agent has nothing to say.

@@ -111,6 +111,9 @@ impl Composer {
             .as_ref()
             .is_some_and(|o| o.thread.moved.is_some());
         let card = (!gone).then(|| self.card(window, cx));
+        let open = self.here.read(cx).open.as_ref();
+        let asked = open.and_then(|o| Some((o.thread.id.clone(), o.approval.clone()?)));
+        let asked = asked.map(|(id, asked)| approval(&self.here, &id, &asked, window, cx));
         let column = div()
             .mx_auto()
             .w_full()
@@ -121,13 +124,7 @@ impl Composer {
             .children(self.failure(cx))
             .children(self.queue(cx))
             .children(self.waiting_letters(cx))
-            .children(
-                self.here
-                    .read(cx)
-                    .open
-                    .as_ref()
-                    .and_then(|o| Some(approval(&o.thread.id, o.approval.as_ref()?, cx))),
-            )
+            .children(asked)
             .children(above)
             .children(self.secret_bar(cx))
             .children(self.copy_row(cx))

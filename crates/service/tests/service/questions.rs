@@ -1,6 +1,10 @@
+use crate::late::{end, fate, steer_id, steers};
+use crate::over::{B, begins};
+use crate::queue::send;
 use crate::rig::{Rig, kept, rig, serve, texts, until};
 use serde_json::{Value, json};
 use shed_client::proto::Method;
+use shed_ui_core::question::written;
 use shed_ui_core::{Action, Approval, InputKind, Reply, Status, ThreadCall};
 
 fn colour(id: &str) -> Value {
@@ -53,6 +57,44 @@ fn working(rig: &Rig, id: &str) {
 }
 
 #[test]
+fn only_an_answered_question_gets_a_new_number_when_asked_again() {
+    let rig = rig();
+    let (id, first) = asked(&rig, colour("q1"));
+    let heard = || rig.hub.world().live(&id).unwrap().heard;
+    let before = heard();
+    rig.emit(&id, colour("q1"));
+    until("the repeated question", || (heard() > before).then_some(()));
+    assert_eq!(rig.hub.world().live(&id).unwrap().waiting().as_ref(), Some(&first));
+    assert_eq!(answer(&rig, &id, &first, "pick:0"), Reply::Done);
+    working(&rig, &id);
+    rig.emit(&id, colour("q1"));
+    let next = until("the same question again", || rig.detail(&id).approval);
+    assert_eq!(first.id, next.id);
+    assert!(next.asking > first.asking);
+    assert_eq!(answer(&rig, &id, &next, "pick:1"), Reply::Done);
+    working(&rig, &id);
+    assert_eq!(given(&rig).len(), 2);
+}
+
+#[test]
+fn a_question_gets_a_new_number_when_a_late_message_starts_another_turn() {
+    let rig = rig();
+    let (id, first) = asked(&rig, colour("q1"));
+    steers(&rig, &id);
+    rig.shed.answer(Method::Send, json!({}));
+    send(&rig, &id, B, true);
+    let steer = steer_id(&rig, B);
+    end(&rig, &id);
+    working(&rig, &id);
+    fate(&rig, &id, &steer, "new_turn");
+    begins(&rig, &id, B);
+    rig.emit(&id, colour("q1"));
+    let next = until("the same question again", || rig.detail(&id).approval);
+    assert_eq!(first.id, next.id);
+    assert!(next.asking > first.asking);
+}
+
+#[test]
 fn an_option_of_a_single_question_is_a_button() {
     let rig = rig();
     let run = |rig: &Rig| rig.shed.seen().into_iter().find(|(m, _)| *m == Method::Run).unwrap().1;
@@ -80,6 +122,139 @@ fn an_option_of_a_single_question_is_a_button() {
     let next = until("the next card", || rig.detail(&id).approval);
     answer(&rig, &id, &next, "decline");
     assert_eq!(given(&rig)[1]["action"], "decline");
+}
+
+#[test]
+fn a_question_comes_in_parts_and_an_own_answer_goes_beside_a_choice() {
+    let rig = rig();
+    let (id, card) = asked(&rig, colour("q1"));
+    let parts = card.questions.clone().unwrap();
+    let [one] = parts.all.as_slice() else {
+        panic!("{parts:?}")
+    };
+    assert_eq!(
+        (parts.intro.as_str(), one.text.as_str(), one.label.as_str()),
+        ("", "Which colour?", "Colour")
+    );
+    let picks: Vec<(&str, &str)> = one.picks.iter().map(|p| (p.name.as_str(), p.about.as_str())).collect();
+    assert_eq!(picks, [("Blue", "Calm"), ("Red", "")]);
+    let given = written(&one.tap(&parts.begin(), "0"), one.own.as_ref().unwrap(), "A dark one");
+    assert!(!parts.ready(&parts.begin()) && parts.ready(&given));
+    rig.call(card.reply(&id, &given));
+    let content = json!({"question_0": "Blue", "question_0_custom": "A dark one"});
+    assert_eq!(self::given(&rig)[0]["content"], content);
+    working(&rig, &id);
+}
+
+#[test]
+fn a_question_of_codex_is_told_from_its_heading_and_its_note_is_an_own_answer() {
+    let rig = rig();
+    let options =
+        json!([{"value": "Blue", "title": "Blue"}, {"value": "None of the above", "title": "None of the above"}]);
+    let fields = json!([
+        {"id": "shade", "kind": "choice", "title": "Which colour?", "description": "Colour", "required": true, "options": options},
+        {"id": "shade_note", "kind": "text", "title": "Additional answer or note"},
+        {"id": "shades_of_the_roof", "kind": "text", "title": "And the roof?", "default": "none"}]);
+    let ask =
+        json!({"event": "question", "id": "q1", "message": "Codex needs your input to continue.", "fields": fields});
+    let (id, card) = asked(&rig, ask);
+    let parts = card.questions.clone().unwrap();
+    let [shade, roof] = parts.all.as_slice() else {
+        panic!("{parts:?}")
+    };
+    assert_eq!((shade.text.as_str(), shade.label.as_str()), ("Which colour?", "Colour"));
+    assert_eq!((roof.text.as_str(), roof.chosen.as_str()), ("And the roof?", "none"));
+    let words = written(&parts.begin(), shade.own.as_ref().unwrap(), "Green");
+    assert!(!parts.ready(&words));
+    rig.call(card.reply(&id, &shade.tap(&words, "1")));
+    let content = json!({"shade": "None of the above", "shade_note": "Green", "shades_of_the_roof": "none"});
+    assert_eq!(given(&rig)[0]["content"], content);
+    working(&rig, &id);
+}
+
+#[test]
+fn a_text_that_is_not_beside_a_choice_stays_a_question_of_its_own() {
+    let rig = rig();
+    let options = json!([{"value": "a", "title": "A"}]);
+    let fields = json!([
+        {"id": "plan", "kind": "choice", "title": "Deployment environment", "description": "Where?", "options": options},
+        {"id": "planning_notes", "kind": "text", "title": "What else?"},
+        {"id": "size", "kind": "choice", "title": "Which size?", "options": options},
+        {"id": "size_note", "kind": "text", "title": "Note", "default": "Not too big"},
+        {"id": "place", "kind": "choice", "title": "Which place?", "options": options},
+        {"id": "place_note", "kind": "text", "title": "How far?"},
+        {"id": "time", "kind": "choice", "title": "When?", "options": options},
+        {"id": "time_custom", "kind": "text", "title": "Duration", "description": "How long?"}]);
+    let (_, card) = asked(
+        &rig,
+        json!({"event": "question", "id": "q1", "message": "Two things", "fields": fields}),
+    );
+    let all = card.questions.unwrap().all;
+    let said: Vec<(&str, &str)> = all.iter().map(|q| (q.text.as_str(), q.label.as_str())).collect();
+    let want = [
+        ("Where?", "Deployment environment"),
+        ("What else?", ""),
+        ("Which size?", ""),
+        ("Note", ""),
+        ("Which place?", ""),
+        ("How far?", ""),
+        ("When?", ""),
+        ("How long?", "Duration"),
+    ];
+    assert_eq!(said, want);
+    assert!(all.iter().all(|q| q.own.is_none()) && all[3].chosen == "Not too big");
+}
+
+#[test]
+fn the_question_is_found_without_a_question_mark() {
+    let rig = rig();
+    let options = json!([{"value": "a", "title": "A"}]);
+    let fields = json!([
+        {"id": "question_0", "kind": "choice", "title": "Deployment environment", "description": "Pick one", "options": options},
+        {"id": "place", "kind": "choice", "title": "Pick one", "description": "Deployment environment", "options": options, "required": true}]);
+    let (_, card) = asked(
+        &rig,
+        json!({"event": "question", "id": "q1", "message": "Two things", "fields": fields}),
+    );
+    let card = card.questions.unwrap();
+    let said: Vec<(&str, &str)> = card.all.iter().map(|q| (q.text.as_str(), q.label.as_str())).collect();
+    assert_eq!(said, [("Pick one", "Deployment environment"); 2]);
+    assert_eq!(card.line, "Pick one Deployment environment");
+}
+
+#[test]
+fn several_questions_keep_their_order_and_other_fields_stay_a_form() {
+    let rig = rig();
+    let fields = json!([
+        {"id": "tags", "kind": "choices", "title": "Tags", "description": "Which tags?", "required": true,
+            "options": [{"value": "a", "title": "A"}, {"value": "b", "title": "B"}]},
+        {"id": "size", "kind": "choice", "title": "Which size?", "options": [{"value": "s", "title": "Small"}], "default": "s"},
+        {"id": "note", "kind": "text", "title": "A note"}]);
+    let ask = |id: &str, fields: &Value| json!({"event": "question", "id": id, "message": "Before I go on", "fields": fields});
+    let (id, card) = asked(&rig, ask("q1", &fields));
+    let parts = card.questions.clone().unwrap();
+    let texts: Vec<&str> = parts.all.iter().map(|q| q.text.as_str()).collect();
+    assert_eq!(
+        (parts.intro.as_str(), texts),
+        ("Before I go on", vec!["Which tags?", "Which size?", "A note"])
+    );
+    assert!(parts.all[0].several && parts.all[1].picked(&parts.begin(), "0") && parts.all[2].picks.is_empty());
+    assert!(!parts.ready(&parts.begin()));
+    let given = parts.all[0].tap(&parts.all[0].tap(&parts.begin(), "0"), "1");
+    rig.call(card.reply(&id, &given));
+    assert_eq!(
+        self::given(&rig)[0]["content"],
+        json!({"tags": ["a", "b"], "size": "s"})
+    );
+    working(&rig, &id);
+    let mut other = fields;
+    other
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id": "count", "kind": "integer"}));
+    rig.emit(&id, ask("q2", &other));
+    let next = until("the next card", || rig.detail(&id).approval);
+    assert!(next.questions.is_none() && next.options.iter().any(|o| o.id == "fill"));
 }
 
 #[test]
@@ -129,7 +304,11 @@ fn a_form_sends_each_field_as_its_own_kind_and_stays_open_when_refused() {
 #[test]
 fn a_question_goes_with_its_turn_and_comes_back_after_a_restart() {
     let rig = rig();
-    let (id, card) = asked(&rig, colour("q1"));
+    let (id, first) = asked(&rig, colour("q1"));
+    assert_eq!(answer(&rig, &id, &first, "pick:0"), Reply::Done);
+    working(&rig, &id);
+    rig.emit(&id, colour("q1"));
+    let card = until("the second asking", || rig.detail(&id).approval);
     rig.shed.with(|w| {
         let mut open = colour("q1");
         open.as_object_mut().unwrap().remove("event");
@@ -137,17 +316,21 @@ fn a_question_goes_with_its_turn_and_comes_back_after_a_restart() {
         session.questions = vec![serde_json::from_value(open).unwrap()];
     });
     let (_hub, _url, session, _runtime) = serve(&rig.shed, &kept(&rig));
-    let again = until("the card after a restart", || {
+    let restored = || {
         let opened = session.call(ThreadCall::Open { thread: id.clone() }).unwrap();
         let Reply::Detail { detail } = opened else {
             panic!("no thread")
         };
-        detail.approval
-    });
+        detail
+    };
+    let again = until("the card after a restart", || restored().approval);
     assert_eq!(again, card);
     rig.emit(
         &id,
         json!({"event": "question_closed", "id": "q1", "outcome": "withdrawn"}),
     );
-    working(&rig, &id);
+    until("work without a card after a restart", || {
+        let detail = restored();
+        (detail.approval.is_none() && detail.thread.status == Status::Working).then_some(())
+    });
 }

@@ -1,7 +1,7 @@
 use serde_json::{Map, Number, Value};
 use shed_client::Calls as _;
 use shed_client::proto::{AnswerAction, AnswerParams, Question, QuestionField};
-use shed_ui_core::{Action, Approval, Arg, Event, Input, InputKind, Status};
+use shed_ui_core::{Action, Approval, Arg, Event, Input, InputKind, Pick, Query, Questions, Status};
 
 use crate::hub::{Hub, Live};
 use crate::own::{Ask, FILL, choice};
@@ -9,6 +9,7 @@ use crate::{Error, fail, moment};
 
 const PICK: &str = "pick:";
 const NONE: &str = "none";
+const OWN: [&str; 2] = ["_custom", "_note"];
 
 fn key(field: &QuestionField) -> String {
     format!("field {}", field.id)
@@ -37,7 +38,7 @@ fn means(field: &QuestionField) -> Vec<String> {
     said.map(|(o, d)| format!("{}: {d}", o.title)).collect()
 }
 
-fn card(id: String, q: &Question) -> Approval {
+fn card(id: String, asking: u64, q: &Question) -> Approval {
     let mut lines: Vec<String> = q.title.iter().chain(&q.description).cloned().collect();
     let mut options = vec![choice("decline", "Do not answer", "reject_once")];
     if let Some(field) = single(q) {
@@ -54,10 +55,96 @@ fn card(id: String, q: &Question) -> Approval {
     }
     Approval {
         id,
+        asking,
         tool: q.message.trim().to_owned(),
         detail: lines.join("\n"),
         options,
+        questions: questions(q),
     }
+}
+
+/// What the conversation says was asked: the questions themselves when there are several.
+pub fn asked(q: &Question) -> String {
+    let picks = q.fields.iter().filter(|f| !f.options.is_empty());
+    let whole: Vec<&str> = picks.filter_map(|f| f.description.as_deref()).collect();
+    if whole.len() < 2 {
+        q.message.trim().to_owned()
+    } else {
+        whole.join(" ")
+    }
+}
+
+fn own<'a>(field: &QuestionField, next: Option<&'a QuestionField>) -> Option<&'a QuestionField> {
+    let beside = |n: &QuestionField| n.id.strip_prefix(&field.id).is_some_and(|end| OWN.contains(&end));
+    let next = next.filter(|n| n.kind == "text" && !n.required && n.default.is_none() && picks(field) && beside(n))?;
+    let asks = next.title.iter().chain(&next.description).any(|s| s.ends_with('?'));
+    (!asks).then_some(next)
+}
+
+fn wording<'a>(q: &'a Question, field: &'a QuestionField, alone: bool) -> (&'a str, &'a str) {
+    let title = field.title.as_deref().unwrap_or_default();
+    let about = field.description.as_deref().unwrap_or_default();
+    let longer = !about.is_empty() && title.chars().count() > about.chars().count();
+    let asks = match (title.ends_with('?'), about.ends_with('?')) {
+        (true, false) => true,
+        (false, true) => false,
+        _ if field.kind == "choice" && field.required => true,
+        _ => longer && !field.id.starts_with("question_"),
+    };
+    if asks {
+        (name(field), about)
+    } else if !about.is_empty() {
+        (about, title)
+    } else if alone {
+        (q.message.trim(), title)
+    } else {
+        (name(field), "")
+    }
+}
+
+fn query(q: &Question, field: &QuestionField, next: Option<&QuestionField>) -> Query {
+    let (own, choice) = (own(field, next), picks(field));
+    let (text, label) = wording(q, field, q.fields.len() == 1 + usize::from(own.is_some()));
+    let picks = field.options.iter().enumerate().map(|(i, o)| Pick {
+        id: i.to_string(),
+        name: o.title.clone(),
+        about: o.description.clone().unwrap_or_default(),
+    });
+    Query {
+        key: key(field),
+        text: text.to_owned(),
+        label: if label == text { String::new() } else { label.to_owned() },
+        picks: picks.collect(),
+        several: field.kind == "choices",
+        needed: field.required,
+        chosen: Some(input(field, false).value)
+            .filter(|v| !choice || v != NONE)
+            .unwrap_or_default(),
+        own: own.map(key),
+    }
+}
+
+fn questions(q: &Question) -> Option<Questions> {
+    let plain = |f: &QuestionField| picks(f) || (f.kind == "text" && f.format.is_none() && f.schema.is_none());
+    if q.fields.is_empty() || !q.fields.iter().all(plain) {
+        return None;
+    }
+    let mut all = Vec::new();
+    let mut fields = q.fields.iter().peekable();
+    while let Some(field) = fields.next() {
+        all.push(query(q, field, fields.peek().copied()));
+        fields.next_if(|next| own(field, Some(next)).is_some());
+    }
+    let said = q.title.iter().chain(&q.description);
+    let mut intro: Vec<&str> = said.map(|s| s.trim()).filter(|s| !s.is_empty()).collect();
+    if all.iter().all(|query| query.text != q.message.trim()) {
+        intro.insert(0, q.message.trim());
+    }
+    Some(Questions {
+        intro: intro.join("\n"),
+        line: Some(asked(q)).filter(|l| l != q.message.trim()).unwrap_or_default(),
+        all,
+    })
 }
 
 fn index(field: &QuestionField, value: &Value) -> Option<String> {
@@ -165,7 +252,15 @@ impl Live {
             ..q.clone()
         };
         let id = self.record.name_request(&q.id, &shown);
-        let new = Ask::of_agent(q.clone(), card(id.clone(), q), form(thread, &id, q));
+        let asking = match self.record.questions.get(&q.id) {
+            Some((known, n)) if *known == id => *n,
+            _ => {
+                let n = self.record.next_asking();
+                self.record.questions.insert(q.id.clone(), (id.clone(), n));
+                n
+            }
+        };
+        let new = Ask::of_agent(q.clone(), card(id.clone(), asking, q), form(thread, &id, q));
         match old {
             Some(old) => *old = new,
             None => self.asks.push(new),
@@ -186,6 +281,7 @@ impl Live {
 
     /// Take away a form that is answered or taken back.
     pub fn drop_question(&mut self, id: &str, question: &str, emit: &mut dyn FnMut(Event)) {
+        self.record.questions.remove(question);
         self.asks.retain(|a| a.question().is_none_or(|q| q.id != question));
         if self.record.thread.status == Status::Approval && !self.blocked() {
             self.record.thread.status = self.record.after_answer();
@@ -200,19 +296,26 @@ impl Hub {
         self.change_asks(thread, |live| {
             let still = |a: &Ask| a.question().is_none_or(|q| open.iter().any(|o| o.id == q.id));
             live.asks.retain(still);
+            live.record.questions.retain(|id, _| open.iter().any(|q| q.id == *id));
             for q in open {
                 live.add_question(thread, q);
             }
         })
     }
 
-    fn question(&self, thread: &str, ask: &str) -> Result<Option<Question>, Error> {
+    fn question(&self, thread: &str, ask: &str) -> Result<Option<(Question, u64)>, Error> {
         let mut world = self.world();
         let card = world.live(thread)?.asks.iter().find(|a| a.is(ask));
-        Ok(card.and_then(Ask::question).cloned())
+        Ok(card.and_then(|a| a.question().map(|q| (q.clone(), a.asking()))))
     }
 
-    fn settle_question(&self, thread: &str, q: &Question, with: Option<Map<String, Value>>) -> Result<(), Error> {
+    fn settle_question(
+        &self,
+        thread: &str,
+        q: &Question,
+        asking: u64,
+        with: Option<Map<String, Value>>,
+    ) -> Result<(), Error> {
         let action = if with.is_some() {
             AnswerAction::Accept
         } else {
@@ -225,13 +328,16 @@ impl Hub {
             content: with.unwrap_or_default(),
         })?;
         self.change_asks(thread, |live| {
-            live.asks.retain(|a| a.question() != Some(q));
+            if live.record.questions.get(&q.id).is_some_and(|&(_, n)| n == asking) {
+                live.record.questions.remove(&q.id);
+            }
+            live.asks.retain(|a| a.asking() != asking);
         })
     }
 
     /// Answer a form of the agent with a button of its card; false when the card is another one.
     pub fn answer_question(&self, thread: &str, ask: &str, choice: &str) -> Result<bool, Error> {
-        let Some(q) = self.question(thread, ask)? else {
+        let Some((q, asking)) = self.question(thread, ask)? else {
             return Ok(false);
         };
         let picked = match choice.strip_prefix(PICK).zip(single(&q)) {
@@ -243,16 +349,16 @@ impl Hub {
             }
             None => None,
         };
-        self.settle_question(thread, &q, picked)?;
+        self.settle_question(thread, &q, asking, picked)?;
         Ok(true)
     }
 
     /// Send a filled in form to the agent; false when it is not one of the agent's.
     pub fn fill_question(&self, thread: &str, ask: &str, args: &[Arg]) -> Result<bool, Error> {
-        let Some(q) = self.question(thread, ask)? else {
+        let Some((q, asking)) = self.question(thread, ask)? else {
             return Ok(false);
         };
-        self.settle_question(thread, &q, Some(content(&q, args)?))?;
+        self.settle_question(thread, &q, asking, Some(content(&q, args)?))?;
         Ok(true)
     }
 }

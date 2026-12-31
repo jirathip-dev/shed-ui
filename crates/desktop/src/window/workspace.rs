@@ -417,8 +417,15 @@ fn take(here: &mut Here) -> Option<Synced> {
     let store = session.store();
     let changed = here.snap != store.snapshot;
     let before = changed.then(|| std::mem::replace(&mut here.snap, store.snapshot.clone()));
-    let id = here.thread_id().filter(|id| store.thread(id).is_some());
-    if let Some(d) = id.and_then(|id| store.details.get(id)) {
+    let current = here.thread_id().and_then(|id| store.thread(id));
+    let detail = current.and_then(|t| store.details.get(&t.id));
+    here.cards.retain(|(thread, _), _| {
+        if current.is_some_and(|t| t.id == *thread) {
+            return detail.is_none_or(|d| d.approval.is_some());
+        }
+        !changed || store.thread(thread).is_some_and(|t| t.status == Status::Approval)
+    });
+    if let Some(d) = detail {
         here.open = Some(Open {
             thread: d.thread.clone(),
             approval: d.approval.clone(),

@@ -1,8 +1,8 @@
 use shed_ui_core::call::{Picked, StartThread};
 use shed_ui_core::store::Sections;
 use shed_ui_core::{
-    Access, Action, Approval, Before, Choice, Deed, Defaults, Doing, Hand, Helper, Limit, Linked, Moved, Pull, Pulls,
-    Runs, Stand, Status, Team, Thread, ThreadCall, Tie, Why, WorkedIn, Worker,
+    Access, Action, Approval, Before, Choice, Deed, Defaults, Doing, Hand, Helper, Limit, Linked, Moved, Pick, Pull,
+    Pulls, Query, Questions, Runs, Stand, Status, Team, Thread, ThreadCall, Tie, Why, WorkedIn, Worker,
 };
 
 #[uniffi::remote(Enum)]
@@ -360,9 +360,37 @@ pub struct Defaults {
 #[uniffi::remote(Record)]
 pub struct Approval {
     pub id: String,
+    pub asking: u64,
     pub tool: String,
     pub detail: String,
     pub options: Vec<Choice>,
+    pub questions: Option<Questions>,
+}
+
+#[uniffi::remote(Record)]
+pub struct Questions {
+    pub intro: String,
+    pub line: String,
+    pub all: Vec<Query>,
+}
+
+#[uniffi::remote(Record)]
+pub struct Query {
+    pub key: String,
+    pub text: String,
+    pub label: String,
+    pub picks: Vec<Pick>,
+    pub several: bool,
+    pub needed: bool,
+    pub chosen: String,
+    pub own: Option<String>,
+}
+
+#[uniffi::remote(Record)]
+pub struct Pick {
+    pub id: String,
+    pub name: String,
+    pub about: String,
 }
 
 #[uniffi::remote(Record)]

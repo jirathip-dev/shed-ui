@@ -257,7 +257,7 @@ impl Aside {
             .shown
             .clone()
             .zip(self.detail(cx, |d| d.approval.clone()).flatten());
-        let asked = asked.map(|(id, asked)| approval(&id, &asked, cx));
+        let asked = asked.map(|(id, asked)| approval(&self.here, &id, &asked, window, cx));
         div()
             .flex()
             .flex_col()

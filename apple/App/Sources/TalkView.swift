@@ -33,11 +33,12 @@ struct TalkView: View {
 
     var body: some View {
         let (from, asked, doing, last) = (from, conversation.asked, conversation.doing, conversation.rows.last?.key)
+        let question = question
         ScrollViewReader { place in
             ScrollView {
                 VStack(alignment: .leading, spacing: Self.gap) {
                     ForEach(conversation.rows[from...], id: \.key) { row in
-                        said(row, doing: row.key == last ? doing : nil)
+                        said(row.key == question ? row.shortened : row, doing: row.key == last ? doing : nil)
                         if row.key == asked { clock(row.key) }
                     }
                     if let doing, conversation.rows.last?.holdsDoing != true {
@@ -82,6 +83,13 @@ struct TalkView: View {
         .defaultScrollAnchor(.bottom)
         .defaultScrollAnchor(.bottom, for: .sizeChanges)
         .scrollDismissesKeyboard(.interactively)
+    }
+
+    /// The line that holds the question of the open card, which says the same.
+    private var question: String? {
+        guard let approval = conversation.approval, approval.questions != nil else { return nil }
+        guard model.replies[Reply.key(conversation.thread.id, approval)]?.hidden != true else { return nil }
+        return conversation.rows.last { if case let .note(_, text) = $0 { approvalIsNote(approval: approval, text: text) } else { false } }?.key
     }
 
     private func said(_ row: Row, doing: Doing?) -> some View {

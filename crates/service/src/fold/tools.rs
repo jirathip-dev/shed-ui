@@ -89,6 +89,7 @@ pub(super) fn asked(id: &str, tool: &str, options: &[ApprovalOption], call: Opti
         kind: o.kind.clone(),
     };
     Approval {
+        asking: 0,
         id: id.to_owned(),
         tool: fmt::tool(tool),
         detail: if whole.is_empty() || (known && !brief.is_empty()) {
@@ -97,6 +98,7 @@ pub(super) fn asked(id: &str, tool: &str, options: &[ApprovalOption], call: Opti
             whole
         },
         options: options.iter().map(choice).collect(),
+        questions: None,
     }
 }
 

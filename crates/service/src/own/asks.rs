@@ -52,6 +52,10 @@ impl Ask {
         self.card.id == id
     }
 
+    pub const fn asking(&self) -> u64 {
+        self.card.asking
+    }
+
     /// The agent's form that this card is about.
     pub const fn question(&self) -> Option<&Question> {
         match &self.to {
@@ -90,11 +94,13 @@ impl Hub {
         let mut world = self.world();
         let live = world.live(id)?;
         let before = live.waiting();
+        let numbers = |live: &Live| (live.record.asking, live.record.questions.len());
+        let saved = numbers(live);
         let forms: Vec<Approval> = live.forms().cloned().collect();
         let out = change(live);
         let now = live.waiting();
         if now == before {
-            if !live.forms().eq(&forms) {
+            if saved != numbers(live) || !live.forms().eq(&forms) {
                 world.note(id, |_| {})?;
             }
             return Ok(out);
@@ -150,15 +156,17 @@ impl Hub {
     ) -> Result<Receiver<Vec<Arg>>, Error> {
         let id = crate::auth::new_id()?;
         let (give, take) = channel();
-        let ask = Ask {
+        let mut ask = Ask {
             card: Approval {
                 id: id.clone(),
+                asking: 0,
                 tool: title.to_owned(),
                 detail: why.to_owned(),
                 options: vec![
                     choice("decline", "Decline", "reject_once"),
                     choice(FILL, yes, "allow_once"),
                 ],
+                questions: None,
             },
             form: form.map(|form| {
                 if about.is_some() {
@@ -173,7 +181,10 @@ impl Hub {
             about,
             to: To::Tool(give),
         };
-        self.change_asks(thread, |live| live.asks.push(ask))?;
+        self.change_asks(thread, |live| {
+            ask.card.asking = live.record.next_asking();
+            live.asks.push(ask);
+        })?;
         Ok(take)
     }
 

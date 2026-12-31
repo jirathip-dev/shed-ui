@@ -17,6 +17,7 @@ struct ThreadView: View {
     @State private var side: Side?
     @State private var linking = false
     @State private var asked: Asked?
+    @State private var space = Space()
 
     private var attachments: Attachments { model.attachments(of: id) }
 
@@ -59,6 +60,7 @@ struct ThreadView: View {
                 (model.aimed, panel) = (nil, .file(aimed))
             }
             .environment(reader)
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { space.all = $0 }
             .onDisappear { if panel == nil { reader.stop() } }
             .modifier(ThreadDialogs(renaming: $renaming, deleting: $deleting, grouping: $grouping, napping: $napping, using: $using, asking: $asking))
             .modifier(LinkDialog(thread: id, shown: $linking))
@@ -135,7 +137,7 @@ struct ThreadView: View {
                         if let limit = conversation.thread.limit { LimitCard(thread: conversation.thread, limit: limit) }
                         ForEach(model.waiting.filter { $0.thread == id && $0.text != nil }, id: \.id) { LetterRow(letter: $0) }
                         QueueView(conversation: conversation, attachments: attachments)
-                        if let approval = conversation.approval { ApprovalCard(thread: id, approval: approval) { panel = .pull($0) } }
+                        if let approval = conversation.approval { WaitingCard(thread: id, approval: approval, space: space) { panel = .pull($0) } }
                         SlimRows {
                             LinkRow()
                             TeamRow(team: model.team(of: id), left: model.leftAtWork(id)) { panel = .team } keep: { model.letWork(id) }
@@ -153,6 +155,7 @@ struct ThreadView: View {
                 .padding(.horizontal, 12)
                 .padding(.bottom, 8)
                 .frame(maxWidth: 776)
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { space.taken = $0 }
                 .frame(maxWidth: .infinity)
             }
         } else if model.link == .offline {
@@ -219,17 +222,24 @@ struct FailureCard: View {
 struct ApprovalCard: View {
     let thread: String
     let approval: Approval
+    let hide: () -> Void
     let look: (String) -> Void
     @Environment(Model.self) private var model
     @Environment(\.openURL) private var openURL
     @State private var sent = false
     @State private var asking: Asked?
+    @State private var refusing: String?
 
     var body: some View {
+        let words = cardText()
         let answers = approvalAnswers(approval: approval)
         let layout = answers.long ? AnyLayout(VStackLayout(spacing: 8)) : AnyLayout(HStackLayout(spacing: 8))
         VStack(alignment: .leading, spacing: 10) {
-            Label(answers.heading, systemImage: "lock").font(.subheadline.weight(.semibold))
+            HStack(alignment: .top) {
+                Label(answers.heading, systemImage: "lock").font(.subheadline.weight(.semibold)).frame(minHeight: 36)
+                Spacer(minLength: 0)
+                Button(words.hideRequest, systemImage: "chevron.down", action: hide).labelStyle(Reachable()).tint(Tone.fg).disabled(sent)
+            }
             if !approval.detail.isEmpty {
                 ScrollView {
                     Text(approval.detail)
@@ -245,7 +255,7 @@ struct ApprovalCard: View {
             layout {
                 ForEach(answers.options, id: \.id) { option in
                     let main = option.kind == "allow_once"
-                    Button { answer(option.id) } label: {
+                    Button { if approvalRefuses(approval: approval, choice: option.id) { refusing = option.id } else { answer(option.id) } } label: {
                         Text(option.name).font(.subheadline.weight(.medium)).lineLimit(1).minimumScaleFactor(0.7).frame(maxWidth: .infinity)
                             .foregroundStyle(main ? Tone.onPrimary : Tone.fg)
                     }
@@ -257,7 +267,11 @@ struct ApprovalCard: View {
         }
         .padding(14)
         .modifier(Pane(hue: Tone.need))
-        .onChange(of: approval.id) { (sent, asking) = (false, nil) }
+        .onChange(of: Reply.key(thread, approval)) { (sent, asking, refusing) = (false, nil, nil) }
+        .alert(words.sure, isPresented: Binding { refusing != nil } set: { if !$0 { refusing = nil } }, presenting: refusing) { choice in
+            Button(words.refuse, role: .destructive) { answer(choice) }
+            Button(words.back, role: .cancel) {}
+        }
         .sheet(item: $asking) { form in
             AskView(asked: form) { outcome in
                 if let link = safeLink(outcome.link) { openURL(link) }

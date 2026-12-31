@@ -44,8 +44,14 @@ impl Record {
         self.asked = last;
     }
 
+    pub fn next_asking(&mut self) -> u64 {
+        self.asking += 1;
+        self.asking
+    }
+
     /// End its turn in this state, and settle the stops it is marked with unless an answer is still awaited. Nothing else ends a turn. Returns whether everything that waits has to stay.
     pub fn ends(&mut self, status: Status, awaits: bool) -> bool {
+        self.questions.clear();
         (self.thread.status, self.thread.working_since) = (status, None);
         !awaits && self.end_marks()
     }

@@ -13,6 +13,7 @@ use gpui::{
 use shed_ui_core::timeline::{Noise, Row};
 use shed_ui_kit::Icon;
 
+use crate::base::asks::shorten;
 use crate::base::feature::{Feature, Key, Offer};
 use crate::base::here::{Here, News};
 use crate::base::part::{Asks, Part, Slot, on, open};
@@ -110,6 +111,11 @@ impl Part for Chat {
                 self.find_again(cx);
                 self.reach(cx);
             }
+            News::Card => {
+                self.rerow(cx);
+                self.find_again(cx);
+                cx.notify();
+            }
             News::Reach(thread, item) => {
                 self.aim = Some((thread.clone(), *item));
                 self.reach(cx);
@@ -178,7 +184,11 @@ impl Chat {
 
     fn rerow(&mut self, cx: &App) {
         self.noise = self.noise(cx);
-        let rows = self.here.read(cx).rows(&self.folds, self.noise);
+        let mut rows = self.here.read(cx).rows(&self.folds, self.noise);
+        let here = self.here.read(cx);
+        if let Some((open, asked)) = here.open.as_ref().and_then(|o| Some((o, o.approval.as_ref()?))) {
+            shorten(here, &open.thread.id, asked, &mut rows, cx);
+        }
         self.set_rows(rows);
     }
 }

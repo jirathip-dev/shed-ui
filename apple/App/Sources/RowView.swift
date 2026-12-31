@@ -2,6 +2,10 @@ import ShedFFI
 import SwiftUI
 
 extension Row {
+    var shortened: Row {
+        if case let .note(id, _) = self { .note(id: id, text: cardText().above) } else { self }
+    }
+
     var key: String {
         switch self {
         case let .user(id, _, _, _): "u\(id)"

@@ -30,6 +30,7 @@ impl World {
         }
         self.edit(thread, emit, |r| {
             r.thread.settled = settled;
+            r.left.put_away = settled && r.thread.awaits().is_some();
             r.thread.unread &= !settled;
         })
     }
@@ -88,11 +89,12 @@ impl Hub {
                 remove_worktree,
             } => self.delete_call(&thread, remove_worktree),
             ThreadCall::SetDefaults { defaults } => self.set_defaults(defaults),
+            ThreadCall::DontWait { thread } => self.dont_wait(&thread),
         }
     }
 
     fn archive_call(&self, id: &str, archived: bool) -> Result<Reply, Error> {
-        if archived && self.world().thread(id)?.status.busy() {
+        if archived && self.world().thread(id)?.active() {
             return fail("Stop the agent first, then archive the thread");
         }
         for aside in self.asides(id) {
@@ -192,13 +194,18 @@ impl Hub {
         if self.world().thread(id)?.status.busy() {
             return fail("Wait for the turn to end, then change this");
         }
+        let waits = self.world().thread(id)?.active();
         let params = serde_json::to_value(SetParams {
             name,
             to,
-            confirm: true,
+            confirm: !waits,
         })?;
         let applied: Applied = serde_json::from_value(self.shed().call_raw(Method::Set, params)?)?;
-        if applied == Applied::RestartNeeded {
+        if applied == Applied::RestartNeeded && waits {
+            fail(
+                "The agent must restart to change this, and a command of it still runs. Wait for that, or stop the agent",
+            )
+        } else if applied == Applied::RestartNeeded {
             fail("The agent must restart to change this")
         } else {
             Ok(())

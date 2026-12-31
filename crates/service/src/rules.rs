@@ -70,7 +70,7 @@ fn due(thread: &Thread, rules: &Rules, now: u64) -> Option<Due> {
     if thread.snoozed.is_some_and(|at| at <= now) {
         return Some(Due::Wake);
     }
-    if thread.status.busy()
+    if thread.active()
         || thread.pinned
         || thread.control
         || thread.watched
@@ -100,6 +100,7 @@ impl Hub {
         self.mind_limits(now());
         self.mind_control(now());
         self.mind_deeds(now());
+        self.mind_left(now());
         self.mind_open(now(), up);
         self.run_due(now());
         self.drop_old_secrets();
@@ -208,7 +209,7 @@ impl Hub {
         let rules = self.rules();
         let due = |t: &Thread| {
             let quiet = now.saturating_sub(t.updated) > rules.clean_days.saturating_mul(DAY);
-            t.worktree && t.settled && !t.pinned && !t.status.busy() && quiet
+            t.worktree && t.settled && !t.pinned && !t.active() && quiet
         };
         let world = self.world();
         let all = world.threads.values().map(|l| &l.record);

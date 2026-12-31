@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use shed_ui_core::{
-    Access, Action, Block, Defaults, Glyph, Input, InputKind, Outcome, Page, Project, Reply, Row, Script,
+    Access, Action, Block, Defaults, Glyph, Input, InputKind, Outcome, Page, Project, Reply, Row, Script, fmt,
 };
 
 use super::{
@@ -209,6 +209,7 @@ impl Hub {
         blocks.extend(scripts::listed(&project));
         blocks.extend(scripts::shared(&project));
         blocks.extend(self.environment(id)?);
+        blocks.extend(self.not_awaited(id));
         let mut more = vec![
             long("Folder", &project.path),
             long("Remote", remote.as_deref().unwrap_or("none")),
@@ -242,6 +243,23 @@ impl Hub {
             blocks.push(empty("No values yet"));
         }
         Ok(blocks)
+    }
+
+    fn not_awaited(&self, id: &str) -> Vec<Block> {
+        let commands = self.world().spared_in(id);
+        let row = |command: &String| {
+            let back = Action::new("Wait again", "project.await")
+                .arg("id", id)
+                .arg("command", command);
+            Block::from(Row::new(Glyph::None, fmt::plain(command, 80)).act(back))
+        };
+        let title = section(
+            "Commands nobody waits for",
+            "A thread is done although one of these still runs",
+        );
+        let rows: Vec<Block> = commands.iter().map(row).collect();
+        let title = (!rows.is_empty()).then_some(title);
+        title.into_iter().chain(rows).collect()
     }
 
     fn project_actions(&self, project: &Project) -> Vec<Action> {
@@ -328,6 +346,7 @@ impl Hub {
             "move" => self
                 .move_project(id, &crate::calls::expand(args.need("path")?))
                 .map(|_| done("Saved")),
+            "await" => self.wait_again_for(id, args.need("command")?).map(|()| done("Saved")),
             "remove" => self.remove_project(id).map(|_| go("projects")),
             "pin" => self.edit_project(id, |p| p.pinned = !p.pinned),
             "archive" => self.edit_project(id, |p| p.archived = !p.archived),

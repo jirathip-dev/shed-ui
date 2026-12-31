@@ -29,6 +29,7 @@ pub(super) struct Begun {
 fn awaken(record: &mut Record, by: By) {
     (record.resumed, record.quiet, record.due) = (0, false, false);
     (record.end, record.resets, record.began) = (None, None, new_key());
+    record.left.put_away = false;
     if by == By::Person {
         record.go_on();
         record.asked.clear();
@@ -128,6 +129,7 @@ impl World {
         let Change::Item(item) = self.fold(id)?.add(now(), said) else {
             return fail("no item");
         };
+        let from_hand = self.comes_from_hand(id, prompt);
         let mut record = self.live(id)?.record.clone();
         record.start.iter_mut().for_each(Start::goes_on);
         if let Some(at) = from {
@@ -144,6 +146,7 @@ impl World {
         record.doubt.iter_mut().for_each(|o| o.past = o.stays());
         record.untold |= record.thread.session.is_none();
         awaken(&mut record, by);
+        record.ties.begins(prompt, by == By::Person, from_hand);
         record.quiet = prompt.news.is_some();
         let begins = |ledger: &mut Ledger| ledger.starts(id, prompt);
         if let Err(e) = self.store_with(id, record, std::slice::from_ref(&item), begins) {
@@ -223,7 +226,7 @@ impl World {
     pub(super) fn give_up(&mut self, id: &str, why: &str, back: bool, emit: &dyn Fn(Event)) -> Result<(), Error> {
         self.fold(id)?;
         let mut record = self.live(id)?.record.clone();
-        let out = record.out.take().filter(|_| back);
+        let out = record.out.take().filter(|o| back || o.prompt.wakes());
         record.doubt = out.clone().filter(|o| o.unsure).or(record.doubt.take());
         let stays = out.as_ref().filter(|o| o.stays()).map(|o| (o.text.clone(), o.item));
         let out = out.filter(|o| !o.stays() && o.prompt.news.is_none());
@@ -402,17 +405,17 @@ impl Hub {
 
     fn send_next(self: &Arc<Self>, id: &str, may: fn(&Thread) -> bool) -> Result<bool, Error> {
         let mut world = self.world();
-        if world.live(id)?.held_back() || !may(world.thread(id)?) {
+        if world.live(id)?.held_back() || !may(world.thread(id)?) || world.thread(id)?.status.busy() {
             return Ok(false);
+        }
+        if world.put_together(id)? {
+            self.emit(world.live(id)?.waits(id));
         }
         let record = &world.live(id)?.record;
         let next = record.goes_on().and_then(|at| Some((at, record.held.get(at)?.clone())));
         let Some((at, prompt)) = next else {
             return Ok(false);
         };
-        if record.thread.status.busy() {
-            return Ok(false);
-        }
         let begun = world.begin(id, &prompt, (By::Itself, Some(at)), &|e| self.emit(e))?;
         drop(world);
         self.set_off(id, begun, prompt, |_| Ok(()));

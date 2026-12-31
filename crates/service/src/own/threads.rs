@@ -8,9 +8,10 @@ use shed_ui_core::call::StartThread;
 use shed_ui_core::shelf::group_name;
 use shed_ui_core::{Access, Agent, Body, Reply, Stand, Thread};
 
+use super::mcp::awaited;
 use super::{Tool, flag, text};
 use crate::calls::Since;
-use crate::db::{Held, Record};
+use crate::db::{Held, Record, new_key};
 use crate::hub::{Hub, Seat, World};
 use crate::{Error, fail};
 
@@ -20,6 +21,8 @@ const AT_ONCE: usize = 8;
 const APART: &str = "Another computer started this thread over a link without full access, so it only changes threads of \
                      that link";
 
+const TOLD: &str = "You are told here when it is done, fails or needs the person";
+
 type May<'a> = &'a dyn Fn(&World, &[String]) -> Result<(), Error>;
 
 pub const TOOLS: &[Tool] = &[
@@ -28,7 +31,8 @@ pub const TOOLS: &[Tool] = &[
         about: "Give a piece of work to another agent and get its answer. It knows nothing of this conversation, so \
                 say everything it needs. It works in this folder, or in a worktree of its own from the last commit. \
                 The person sees it beside this thread and approves its requests there. For work in parallel, set \
-                wait to false and call thread_read later. At most eight can start to work for one thread at once; \
+                wait to false. You are told here when it is done, fails or needs the person, so go on with other work or \
+                end your turn, and do not ask again and again. At most eight can start to work for one thread at once; \
                 what already waited for its turn or for a usage limit goes on beside them.",
         takes: || {
             let wait = json!({"type": "boolean", "description": "Wait for the answer. True when left out"});
@@ -67,7 +71,8 @@ pub const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "thread_send",
-        about: "Send a message to another thread. It waits its turn when that agent is working.",
+        about: "Send a message to another thread. While that agent works it waits, and then arrives together with \
+                what else waits there from agents. The answer says how many of yours wait.",
         takes: || {
             json!({"thread": {"type": "string", "description": "Its id"}, "text": {"type": "string"},
                 "wait": {"type": "boolean", "description": "Wait for the answer"}})
@@ -82,6 +87,7 @@ pub const TOOLS: &[Tool] = &[
         needs: &["thread"],
         run: |hub, own, given| {
             let id = text(given, "thread");
+            hub.world().hush(own, id)?;
             let left = hub.stop_when(id, &|world, id| world.reach(own, id).map(drop))?;
             Ok(stopped(left))
         },
@@ -163,7 +169,7 @@ fn delegate(hub: &Arc<Hub>, own: &str, given: &Value) -> Result<String, Error> {
     };
     let thread = hub.begin_for(own, given, None, seat)?;
     if flag(given, "wait") == Some(false) {
-        return Ok(format!("Started as thread {}", thread.id));
+        return Ok(format!("{TOLD}. Started as thread {}", thread.id));
     }
     hub.told_when_done(own, &thread.id)
 }
@@ -232,17 +238,21 @@ fn read(hub: &Arc<Hub>, own: &str, given: &Value) -> Result<String, Error> {
     if id != own && flag(given, "wait") == Some(true) {
         return hub.told_when_done(own, id);
     }
-    hub.told_of(id)
+    hub.told_of(own, id, awaited())
 }
 
-fn sender(own: &str) -> String {
-    format!("agent {own}")
+fn sent(waiting: usize) -> String {
+    match waiting {
+        0 => "Sent".into(),
+        1 => "Sent. It waits there until that agent can read it".into(),
+        n => format!("Sent. {n} messages of yours wait there now"),
+    }
 }
 
 fn send(hub: &Arc<Hub>, own: &str, given: &Value) -> Result<String, Error> {
     let (id, prompt) = (
         text(given, "thread"),
-        Held::new(text(given, "text").to_owned(), Vec::new()).sent_by(sender(own)),
+        Held::new(text(given, "text").to_owned(), Vec::new()).sent_by(Held::agent_of(own)),
     );
     let since = hub.world().live(own)?.since();
     hub.accept_itself(id, prompt, |world| {
@@ -253,7 +263,7 @@ fn send(hub: &Arc<Hub>, own: &str, given: &Value) -> Result<String, Error> {
     if flag(given, "wait") == Some(true) {
         return hub.told_when_done(own, id);
     }
-    Ok("Sent".into())
+    Ok(sent(hub.world().waiting_of(id, &Held::agent_of(own))))
 }
 
 fn meant(own: &str, given: &Value) -> Vec<String> {
@@ -430,8 +440,9 @@ impl Hub {
             record.review = flag(given, "review") == Some(true);
             record.thread.task = task;
             record.thread.parent = task.then(|| own.to_owned());
+            record.ties.handed = new_key();
         };
-        match self.launch_when(start, seat, Some(sender(own)), change, may)? {
+        match self.launch_when(start, seat, Some(Held::agent_of(own)), change, may)? {
             Reply::Thread { thread } => Ok(*thread),
             _ => fail("The thread did not start"),
         }
@@ -448,24 +459,41 @@ impl Hub {
     fn told_when_done(&self, own: &str, id: &str) -> Result<String, Error> {
         let mut events = self.listen();
         let until = Instant::now() + PATIENCE;
-        while self.working(id)? {
-            if !self.world().thread(own)?.status.busy() {
-                return fail("The person stopped this turn");
+        let since = self.world().live(own)?.since();
+        let hears = || {
+            let world = self.world();
+            world.still(own, since)?;
+            if awaited() && world.thread(own)?.status.busy() {
+                Ok(())
+            } else {
+                fail("The turn that asked for this is over, or its agent waits no longer")
             }
+        };
+        while self.working(id)? {
+            hears()?;
             if Instant::now() > until {
+                let ours = self.world().tasks(own).iter().any(|t| t.id == id);
+                let or = if ours {
+                    ", or end your turn: you are told here when it is done"
+                } else {
+                    ""
+                };
                 return Ok(format!(
-                    "Thread {id} still works. Call thread_read with wait to go on waiting"
+                    "Thread {id} still works. Call thread_read with wait to go on waiting{or}"
                 ));
             }
             let next = async { tokio::time::timeout(LOOK, events.recv()).await };
             tokio::runtime::Handle::current().block_on(next).ok();
         }
-        self.world()
-            .edit(id, &|e| self.emit(e), |r| r.thread.unread &= !r.thread.task)?;
-        self.told_of(id)
+        let hears = hears().is_ok();
+        if hears {
+            self.world()
+                .edit(id, &|e| self.emit(e), |r| r.thread.unread &= !r.thread.task)?;
+        }
+        self.told_of(own, id, hears)
     }
 
-    fn told_of(&self, id: &str) -> Result<String, Error> {
+    fn told_of(&self, own: &str, id: &str, hears: bool) -> Result<String, Error> {
         let (thread, path) = self.written(id)?;
         let (last, state) = {
             let mut world = self.world();
@@ -479,7 +507,11 @@ impl Hub {
                 }
             };
             let last = items.iter().rev().find_map(|i| said(&i.body));
-            (last.unwrap_or_default(), state)
+            let last = last.unwrap_or_default();
+            if hears {
+                world.knows_of(own, id).ok();
+            }
+            (last, state)
         };
         let mut out = format!("Thread {id} \"{}\": {state}\nFolder: {}\n", thread.title, thread.cwd);
         if let Some(branch) = &thread.branch {

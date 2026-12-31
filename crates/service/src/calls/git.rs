@@ -161,7 +161,7 @@ impl Hub {
     }
 
     fn at_rest(&self, id: &str) -> Result<(), Error> {
-        if self.world().thread(id)?.status.busy() {
+        if self.world().thread(id)?.active() {
             return fail("Stop the agent first");
         }
         Ok(())

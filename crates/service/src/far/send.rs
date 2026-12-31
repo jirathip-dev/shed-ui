@@ -3,13 +3,13 @@ use std::sync::Arc;
 
 use reqwest::StatusCode;
 use serde::{Deserialize, Serialize};
-use shed_ui_core::{Access, Body, Hand, Item, Moved};
+use shed_ui_core::{Access, Body, Hand, Item, Moved, Thread};
 use shed_ui_forge::{git, parcel};
 
 use super::after::{Said, moving, new_way, unknown};
 use super::{Computer, SLOW, Way, client, repository};
 use crate::db::Record;
-use crate::hub::{Hub, Live};
+use crate::hub::{Hub, World};
 use crate::outside::{Level, MOST};
 use crate::repos::{Kind, inner};
 use crate::{Error, fail, now};
@@ -119,14 +119,17 @@ enum Cargo {
 
 const LATER: &str = "It is not known yet what becomes of a stop, or its agent has news to hear";
 
-fn goes_itself(live: &Live) -> Result<(), Error> {
-    if live.held_back() || live.record.goes_on().is_some() {
+fn goes_itself(world: &World, id: &str) -> Result<(), Error> {
+    let Some(live) = world.threads.get(id) else {
+        return fail("That thread is gone");
+    };
+    if live.held_back() || live.record.thread.active() || live.record.goes_on().is_some() {
         return fail(LATER);
     }
     if live.record.parked {
         return fail("You stopped its agent. Move it from its menu when you want that");
     }
-    if !live.record.words.is_empty() {
+    if !live.record.words.is_empty() || world.owes_news(id) {
         return fail(LATER);
     }
     Ok(())
@@ -138,13 +141,13 @@ impl Hub {
         let thread = &record.thread;
         let why = if thread.moved.is_some() {
             "This thread has moved already"
-        } else if thread.status.busy() {
+        } else if thread.active() {
             "Stop the agent first, or wait until it is done"
         } else if thread.task {
             "This thread works for another one. Move that one"
         } else if !record.held.is_empty() {
             "Messages still wait here. Send or remove them first"
-        } else if self.tasks(id).iter().any(|t| t.status.busy()) {
+        } else if self.tasks(id).iter().any(Thread::active) {
             "Agents still work for this thread. Wait for them, or stop them"
         } else {
             return self.world().held_by_helpers(id).map(|()| record);
@@ -240,7 +243,20 @@ impl Hub {
         (to, code): (&Computer, Option<Code>),
     ) -> Result<Moved, Lost> {
         let thread = &record.thread;
-        let items = self.world().fold(&thread.id)?.items.clone();
+        let (mut items, untold) = {
+            let mut world = self.world();
+            (world.fold(&thread.id)?.items.clone(), world.not_told(&thread.id))
+        };
+        let on = self.config.called();
+        let untold = (!untold.is_empty()).then(|| {
+            let lines = untold.join("\n- ");
+            format!("Before the move this was not told of the agents that work for this thread on {on}:\n\n- {lines}")
+        });
+        items.extend(untold.as_ref().map(|text| Item {
+            id: items.last().map_or(1, |i| i.id + 1),
+            at: now(),
+            body: Body::Note { text: text.clone() },
+        }));
         let items = recent(items.into_iter().map(crate::gone::as_text).collect());
         let files = self.attached(&items);
         let mut load = Load {
@@ -258,7 +274,10 @@ impl Hub {
             code,
             bundle: 0,
             files: files.iter().map(|(n, b)| (n.clone(), b.len())).collect(),
-            next: trip.next.clone(),
+            next: trip.next.as_ref().map(|next| match &untold {
+                Some(untold) => format!("{next}\n\n{untold}"),
+                None => next.clone(),
+            }),
         };
         let files: Vec<u8> = files.into_iter().flat_map(|(_, b)| b).collect();
         for whole in [false, true] {
@@ -287,7 +306,7 @@ impl Hub {
     fn depart(self: &Arc<Self>, trip: &Trip, waited: bool) -> Result<Went, Error> {
         let _alone = self.doing.alone(&moving(&trip.thread));
         if waited {
-            goes_itself(self.world().live(&trip.thread)?)?;
+            goes_itself(&self.world(), &trip.thread)?;
         }
         let record = self.may_move(&trip.thread)?;
         let computer = self.computer(&trip.computer)?;
@@ -342,12 +361,12 @@ impl Hub {
 
     fn claim(&self, trip: &Trip, way: &Way, computer: &Computer, waited: bool) -> Result<Record, Error> {
         let mut world = self.world();
-        let live = world.live(&trip.thread)?;
         if waited {
-            goes_itself(live)?;
+            goes_itself(&world, &trip.thread)?;
         }
+        let live = world.live(&trip.thread)?;
         let record = live.record.clone();
-        if record.thread.status.busy() || !record.held.is_empty() {
+        if record.thread.active() || !record.held.is_empty() {
             return fail("A message came in meanwhile, so the thread stays here");
         }
         world.held_by_helpers(&trip.thread)?;
@@ -369,7 +388,7 @@ impl Hub {
         self.follow_moves(now());
         let due: Vec<Trip> = {
             let world = self.world();
-            let ready = world.threads.values().filter(|l| !l.record.thread.status.busy());
+            let ready = world.threads.values().filter(|l| !l.record.thread.active());
             let ready = ready.filter(|l| !l.held_back());
             ready.filter_map(|l| l.record.going.clone()).collect()
         };

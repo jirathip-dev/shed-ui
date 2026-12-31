@@ -70,7 +70,7 @@ impl Hub {
                         .act(act("Stay here", "stay"))
                         .into();
                 }
-                let (name, verb) = if thread.status.busy() {
+                let (name, verb) = if thread.active() {
                     ("Continue there when it is done", "later")
                 } else {
                     ("Continue there", "to")

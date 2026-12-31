@@ -52,6 +52,8 @@ pub struct Live {
     pub unsaved: Vec<Item>,
     /// Entries that still have to be deleted.
     pub gone: Vec<u64>,
+    /// Shed was asked, or said by itself, what its agent left running since the service started.
+    pub sure: bool,
     /// Whether the thread itself still has to be saved.
     pub dirty: bool,
     /// The last shed event taken, also while a message still grows.
@@ -313,7 +315,9 @@ impl Hub {
     pub(crate) fn go_further(self: &Arc<Self>, id: &str, next: bool) {
         let (hub, id) = (Arc::clone(self), id.to_owned());
         std::thread::spawn(move || {
-            let went = hub.tells_between(&id, now()) || (next && hub.send_due(&id).unwrap_or(false));
+            let went = hub.tells_between(&id, now())
+                || hub.tells_helpers(&id, now())
+                || (next && hub.send_due(&id).unwrap_or(false));
             if !went {
                 hub.learn_limit(&id);
                 hub.suggest(&id);
@@ -324,9 +328,9 @@ impl Hub {
 
 impl Live {
     pub fn again(mut record: Record) -> Self {
-        let thread = &mut record.thread;
-        if thread.status == Status::Approval && record.approval.is_none() {
-            thread.status = Status::Working;
+        if record.thread.status == Status::Approval && record.approval.is_none() {
+            record.thread.status = record.after_answer();
+            record.has_answer(now());
         }
         let thread = record.thread.clone();
         record.line_up(&thread, now());
@@ -429,7 +433,7 @@ impl Live {
             Change::Working => self.works(),
             Change::Resumed => {
                 if thread.status == Status::Approval && !self.asks.iter().any(Ask::blocks) {
-                    thread.status = Status::Working;
+                    self.record.thread.status = self.record.after_answer();
                 }
             }
             Change::Steered { item, outcome } => next = self.steered(id, item, outcome, emit),
@@ -461,7 +465,7 @@ impl Live {
             self.record.began = new_key();
         }
         (thread.status, thread.working_since) = (Status::Working, Some(now()));
-        (thread.updated, thread.settled, thread.error) = (now(), false, None);
+        (thread.updated, thread.settled, thread.error) = (now(), self.record.left.put_away, None);
     }
 
     fn steered(&mut self, id: &str, item: u64, outcome: SteerOutcome, emit: &mut dyn FnMut(Event)) -> bool {
@@ -482,9 +486,10 @@ impl Live {
         self.settled(id, emit)
     }
 
-    /// End a turn that waited for word about its messages, once nothing is open. Returns whether the next prompt goes.
+    /// End a turn that waited for word about its messages, once nothing is open. Returns whether the next prompt goes. Shed is asked again what the agent left running, since what it said in between was for a thread that still worked.
     pub fn settled(&mut self, id: &str, emit: &mut dyn FnMut(Event)) -> bool {
         let end = self.record.end.take_if(|_| self.record.joining.is_empty());
+        self.sure &= end.is_none();
         end.is_some_and(|end| self.over(id, end, emit))
     }
 
@@ -508,7 +513,7 @@ impl Live {
         let (free, first) = (self.record.is_free(), self.record.first_free().is_some());
         let thread = &mut self.record.thread;
         if thread.status.busy() {
-            (thread.unread, thread.updated, thread.snoozed) = (true, now(), None);
+            (thread.updated, thread.snoozed) = (now(), None);
             thread.rise(moment());
             next = !end.limited && first;
             (self.record.due, self.record.out) = (!end.limited && free, None);
@@ -521,8 +526,17 @@ impl Live {
                 self.record.resumed = 0;
             }
             let whole = !end.failed && !end.limited && self.fold.as_ref().is_some_and(Fold::finished);
-            thread.finished = whole.then(now);
+            let held = whole && self.record.holds_end(now());
+            if !held {
+                self.record.left.since = now();
+            }
+            let thread = &mut self.record.thread;
+            let away = self.record.left.put_away && whole;
+            thread.settled &= !(self.record.left.put_away && (end.failed || end.limited));
+            (thread.finished, thread.unread) = ((whole && !held).then(now), !held && !away);
+            self.record.left.put_away &= held;
         }
+        let thread = &mut self.record.thread;
         let why = self.record.why.take().filter(|_| end.failed);
         thread.error = thread.error.take().or(why);
         let status = match thread.status {
@@ -546,12 +560,19 @@ impl Live {
     }
 
     pub fn hush(&mut self, before: &Thread) {
-        let thread = &mut self.record.thread;
-        if !before.status.busy() || thread.status.busy() || !std::mem::take(&mut self.record.quiet) {
+        let silent = self.record.quiet && self.fold.as_ref().is_some_and(Fold::silent);
+        self.record.hush(before, silent);
+    }
+}
+
+impl Record {
+    /// Settle a thread whose task had nothing to say, once it is done.
+    pub fn hush(&mut self, before: &Thread, silent: bool) {
+        let thread = &mut self.thread;
+        if !before.active() || thread.active() || !std::mem::take(&mut self.quiet) {
             return;
         }
-        let kept = thread.pinned || thread.watched || before.snoozed.is_some() || !self.record.held.is_empty();
-        let silent = self.fold.as_ref().is_some_and(Fold::silent);
+        let kept = thread.pinned || thread.watched || before.snoozed.is_some() || !self.held.is_empty();
         if silent && thread.status == Status::Idle && (thread.control || !kept) {
             (thread.settled, thread.unread) = (!thread.control, false);
         }

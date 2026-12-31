@@ -103,13 +103,15 @@ impl Hub {
         let (blocked, asks) = (live.blocked(), live.question());
         let status = match (blocked, status) {
             (true, _) => Status::Approval,
-            (false, Status::Approval) => Status::Working,
+            (false, Status::Approval) => live.record.after_answer(),
             _ => status,
         };
         world.edit(id, &|e| self.emit(e), |r| {
             (r.thread.status, r.thread.asks) = (status, asks);
             if blocked {
                 r.thread.snoozed = None;
+            } else {
+                r.has_answer(crate::now());
             }
         })?;
         self.emit(Event::Approval {

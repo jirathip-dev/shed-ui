@@ -316,12 +316,12 @@ fn a_message_that_loses_its_answer_again_and_again_holds_only_its_own_thread() {
     between.lose(None);
     until("nothing that waits", || line.letters().is_empty().then_some(()));
     until("the first", || (prompted(&rig, "Stuck one") == 1).then_some(()));
-    let all: Vec<String> = texts(&rig.detail(&thread))
-        .into_iter()
-        .chain(rig.detail(&thread).queued)
-        .collect();
-    let at = ["Stuck one", "After it"].map(|text| all.iter().position(|t| t == text));
-    assert!(at[0].is_some() && at[0] < at[1], "{all:?}");
+    until("both in their order", || {
+        let all = texts(&rig.detail(&thread)).into_iter();
+        let all: Vec<String> = all.chain(rig.detail(&thread).queued).collect();
+        let at = ["Stuck one", "After it"].map(|text| all.iter().position(|t| t == text));
+        (at[0].is_some() && at[0] < at[1]).then_some(())
+    });
 }
 
 #[test]

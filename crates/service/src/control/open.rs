@@ -56,7 +56,7 @@ impl<'a> Open<'a> {
         let listed = |t: &&&'a Thread| !t.archived && t.moved.is_none() && t.parent.is_none() && !t.control;
         let own = threads.iter().filter(listed);
         let (rests, busy): (Vec<&'a Thread>, Vec<&'a Thread>) =
-            own.partition(|t| !taken.contains(t.id.as_str()) && !t.status.busy());
+            own.partition(|t| !taken.contains(t.id.as_str()) && !t.active());
         for thread in rests {
             let pulls = merged(thread);
             let ended = thread.finished.filter(|at| *at >= today);

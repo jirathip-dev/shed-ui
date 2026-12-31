@@ -9,6 +9,7 @@ use shed_ui_core::crew::TOOK_OVER;
 use shed_ui_core::{Access, Body, Event, Item, Reply, Thread, fmt};
 
 use crate::db::{Carry, Record, Tip};
+use crate::far::Ties;
 use crate::hub::{Hub, Live, Seat, World};
 use crate::{Error, crew, fail, moment, now};
 
@@ -244,6 +245,10 @@ impl Hub {
             tip: tip(id, &items),
             thread: thread.clone(),
             start: world.live(id)?.record.start.clone(),
+            ties: Ties {
+                apart: true,
+                ..Ties::default()
+            },
             ..Record::default()
         };
         world.db.save(&record, &items)?;
@@ -377,7 +382,7 @@ impl Hub {
     }
 
     fn rest_when(&self, id: &str, may: &dyn Fn(&World) -> Result<(), Error>) -> Result<Reply, Error> {
-        if self.world().thread(id)?.status.busy() {
+        if self.world().thread(id)?.active() {
             return fail(BUSY);
         }
         let running = self.running(id)?;

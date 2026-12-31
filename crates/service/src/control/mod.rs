@@ -204,6 +204,18 @@ impl World {
         (free && calm).then_some(live)
     }
 
+    /// Whether a thread may be told something now, as far as it is the control thread.
+    pub fn may_be_told(&self, id: &str, now: u64) -> bool {
+        let charge = self.ledger.charge.as_ref().filter(|c| c.thread == id);
+        charge.is_none_or(|charge| self.may_hear_news(charge, now).is_some())
+    }
+
+    /// Whether the last turn of the control thread was one for news.
+    pub fn was_told(&self, id: &str) -> bool {
+        let mut charge = self.ledger.charge.iter();
+        charge.any(|c| c.thread == id && c.told)
+    }
+
     fn rests(&self, charge: &Charge, now: u64, starts: bool) -> bool {
         self.may_hear_news(charge, now).is_some_and(|live| {
             let thread = &live.record.thread;
@@ -219,7 +231,9 @@ impl World {
         let live = self.may_hear_news(charge, now).filter(|_| old && !starts_over);
         live.is_some_and(|live| {
             let thread = &live.record.thread;
-            let well = thread.status == Status::Idle && thread.finished.is_some();
+            let left = &live.record.left;
+            let ended = thread.finished.is_some() || (left.owed && left.acts.is_none());
+            let well = thread.status == Status::Idle && ended;
             let mut held = live.record.held.iter();
             let has_turn = held.len() == 0 || !charge.told;
             well && has_turn && held.all(|h| h.by.is_some() && !h.rests && !h.by_hand)
@@ -288,7 +302,7 @@ impl Hub {
         if thread.parent.is_some() || thread.moved.is_some() || thread.archived {
             return fail("Only a thread of the list can be the control thread");
         }
-        if thread.status.busy() {
+        if thread.active() {
             return fail("Wait until its agent is done");
         }
         if world.is_control(id) {

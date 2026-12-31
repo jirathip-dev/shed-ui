@@ -293,7 +293,7 @@ fn an_agent_and_the_page_read_that_a_thread_was_stopped_here_and_elsewhere() {
     assert_eq!(rows(&page)[0].tags[0].text, "Stopped");
 
     let said = tool("delegate", json!({"prompt": "Count the files", "wait": false}));
-    let here = said.strip_prefix("Started as thread ").unwrap();
+    let here = said.rsplit(' ').next().unwrap();
     crate::late::handed(&pair.here, here, "Count the files");
     pair.here
         .emit(here, json!({"event": "turn", "prompt": "Count the files", "agent": []}));

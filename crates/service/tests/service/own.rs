@@ -27,7 +27,7 @@ impl Agent {
         }
     }
 
-    fn say(&self, message: &Value) -> (String, Value) {
+    fn sent(&self, message: &Value) -> TcpStream {
         let mut stream = TcpStream::connect(&self.at).unwrap();
         let body = message.to_string();
         write!(
@@ -39,6 +39,11 @@ impl Agent {
             body.len()
         )
         .unwrap();
+        stream
+    }
+
+    fn say(&self, message: &Value) -> (String, Value) {
+        let mut stream = self.sent(message);
         let mut answer = String::new();
         stream.read_to_string(&mut answer).unwrap();
         let (head, body) = answer.split_once("\r\n\r\n").unwrap();
@@ -240,7 +245,7 @@ fn an_agent_hands_work_over_and_hears_the_answer_while_the_person_can_follow_it(
     let quick = agent.call("delegate", &json!({"prompt": "Look", "wait": false, "agent": "nobody"}));
     assert!(!quick.0, "{}", quick.1);
     let quick = agent.call("delegate", &json!({"prompt": "Look", "wait": false}));
-    let task = quick.1.strip_prefix("Started as thread ").unwrap().to_owned();
+    let task = quick.1.rsplit(' ').next().unwrap().to_owned();
     crate::late::handed(&rig, &task, "Look");
     rig.emit(&task, json!({"event": "turn", "prompt": "Look", "agent": []}));
     working(&rig, &task);
@@ -307,7 +312,7 @@ fn a_worktree_for_handed_over_work_goes_with_its_thread() {
     );
     let work = json!({"prompt": "Look", "wait": false, "worktree": true});
     let started = Agent::of(&rig, &id).call("delegate", &work).1;
-    let task = started.strip_prefix("Started as thread ").unwrap();
+    let task = started.rsplit(' ').next().unwrap();
     let task = until("the task", || rig.session.store().thread(task).cloned());
     let path = PathBuf::from(&task.cwd);
     rig.emit(&task.id, json!({"event": "turn", "prompt": "Look", "agent": []}));

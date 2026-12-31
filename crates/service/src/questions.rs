@@ -188,7 +188,7 @@ impl Live {
     pub fn drop_question(&mut self, id: &str, question: &str, emit: &mut dyn FnMut(Event)) {
         self.asks.retain(|a| a.question().is_none_or(|q| q.id != question));
         if self.record.thread.status == Status::Approval && !self.blocked() {
-            self.record.thread.status = Status::Working;
+            self.record.thread.status = self.record.after_answer();
         }
         emit(self.asked(id));
     }

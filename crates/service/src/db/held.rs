@@ -35,6 +35,12 @@ pub struct Held {
     /// The agent, the task or the app that sent it by itself. What waits of one sender goes in order.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub by: Option<String>,
+    /// The senders of the messages that were put together in it, one for each.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub all: Vec<String>,
+    /// The key it had when it came, when it has another one by now.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub first: Option<u64>,
 }
 
 #[derive(Deserialize)]
@@ -55,6 +61,10 @@ struct Saved {
     news: Option<News>,
     #[serde(default)]
     by: Option<String>,
+    #[serde(default)]
+    all: Vec<String>,
+    #[serde(default)]
+    first: Option<u64>,
 }
 
 impl From<Saved> for Held {
@@ -68,6 +78,8 @@ impl From<Saved> for Held {
             rests: saved.rests,
             news: saved.news,
             by: saved.by,
+            all: saved.all,
+            first: saved.first,
         }
     }
 }
@@ -83,11 +95,17 @@ impl Default for Held {
             rests: false,
             news: None,
             by: None,
+            all: Vec::new(),
+            first: None,
         }
     }
 }
 
 const REPORT: &str = "report ";
+const HELPERS: &str = "helpers";
+const AGENT: &str = "agent ";
+const AGENTS: &str = "agents";
+const SECOND: u64 = 1_000_000;
 
 /// A prompt on its way to the agent, with its entry in the timeline.
 #[expect(clippy::struct_excessive_bools, reason = "each flag is set on its own")]
@@ -159,6 +177,11 @@ impl Held {
         }
     }
 
+    /// The name of the agent of a thread on this computer, as a sender.
+    pub fn agent_of(thread: &str) -> String {
+        format!("{AGENT}{thread}")
+    }
+
     /// The same, sent by an agent, a task or an app.
     pub fn sent_by(self, sender: String) -> Self {
         Self {
@@ -167,9 +190,45 @@ impl Held {
         }
     }
 
+    /// The same, as news of the agents that work for the thread.
+    pub fn sent_by_helpers(self) -> Self {
+        self.sent_by(HELPERS.to_owned())
+    }
+
+    /// Whether it is news of the agents that work for the thread.
+    pub fn wakes(&self) -> bool {
+        self.by.as_deref() == Some(HELPERS)
+    }
+
     /// Whether both come from the same agent, task or app. What a person sends has no such order.
     pub fn follows(&self, earlier: &Self) -> bool {
-        self.by.is_some() && self.by == earlier.by
+        self.senders().any(|own| earlier.senders().any(|by| by == own))
+    }
+
+    /// Who sent it, one for each message in it. Nobody when a person did.
+    pub fn senders(&self) -> impl Iterator<Item = &str> {
+        let one = self.by.as_deref().filter(|_| self.all.is_empty());
+        self.all.iter().map(String::as_str).chain(one)
+    }
+
+    /// The same, for messages of several agents that were put together.
+    pub fn sent_by_agents(self) -> Self {
+        self.sent_by(AGENTS.to_owned())
+    }
+
+    /// The thread on this computer whose agent sent it.
+    pub fn agent(&self) -> Option<&str> {
+        self.by.as_deref()?.strip_prefix(AGENT)
+    }
+
+    /// When it came, in seconds since 1970.
+    pub fn came(&self) -> u64 {
+        self.first_key() / SECOND
+    }
+
+    /// The key it had when it came, by which the oldest is known.
+    pub fn first_key(&self) -> u64 {
+        self.first.unwrap_or(self.key)
     }
 
     /// Whether it is the same prompt, whatever it waits for.

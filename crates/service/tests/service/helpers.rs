@@ -9,6 +9,7 @@ use shed_ui_service::Hub;
 use crate::answers::{Answer::Done, given};
 use crate::astray::{Fate, Road};
 use crate::computers::{begun, link, link_at, project};
+use crate::control::now;
 use crate::late::is;
 use crate::over::queued;
 use crate::own::Agent;
@@ -85,20 +86,26 @@ impl Pair {
         })
     }
 
+    /// End the turn here. News that waits then begins the next one at once
     pub fn turn_ends(&self) {
         let end = json!({"event": "reply", "text": "", "stop_reason": "end_turn"});
         self.here.emit(&self.id, end);
-        is(&self.here, &self.id, Status::Idle);
+        let status = || self.here.hub.world().thread(&self.id).unwrap().status;
+        until("the end", || (status() != Status::Working).then_some(()));
+    }
+
+    /// Wait until the agent here has the news that is on its way
+    pub fn has_news(&self) {
+        until("the news", || {
+            let mut world = self.here.hub.world();
+            let out = world.live(&self.id).unwrap().record.out.clone();
+            out.is_none_or(|o| o.handed || !o.prompt.wakes()).then_some(())
+        });
     }
 
     pub fn told(&self) -> usize {
-        let (hub, before) = (&self.here.hub, given(&self.here, NEWS));
-        let status = || hub.world().thread(&self.id).unwrap().status;
-        let was = status();
-        hub.tell_of_helpers();
-        if was == Status::Idle && status().busy() {
-            until("the news", || (given(&self.here, NEWS) > before).then_some(()));
-        }
+        self.here.hub.tell_of_helpers(now());
+        self.has_news();
         given(&self.here, NEWS)
     }
 
@@ -142,7 +149,7 @@ fn an_agent_elsewhere_is_listed_with_its_thread_and_its_end_is_told_once() {
     let (again, ..) = serve(&pair.here.shed, &kept(&pair.here));
     for hub in [&pair.here.hub, &again] {
         hub.look_there(&pair.far, 0);
-        hub.tell_of_helpers();
+        hub.tell_of_helpers(now());
         hub.send_left();
         assert_eq!(hub.world().thread(&pair.id).unwrap().status, Status::Idle);
     }
@@ -155,7 +162,13 @@ fn the_service_looks_and_tells_by_itself() {
     let thread = pair.hands_over();
     pair.begins(&thread);
     pair.turn_ends();
+    let seen = |hub: &Hub| {
+        let mut world = hub.world();
+        let errands = world.live(&pair.id).unwrap().record.errands.clone();
+        errands.into_values().next().unwrap().seen
+    };
     let hub = &pair.here.hub;
+    assert_eq!(seen(hub), Stand::Starting, "nobody said yet that it works");
     until("the state", || {
         hub.mind_helpers();
         (pair.helper().stand == Stand::Working).then_some(())
@@ -181,7 +194,7 @@ fn what_ends_while_either_service_is_away_is_told_after_that() {
     let (again, ..) = serve(&pair.here.shed, &data);
     assert_eq!(helper(&again, &pair.id).stand, Stand::Starting);
     again.look_there(&pair.far, 0);
-    again.tell_of_helpers();
+    again.tell_of_helpers(now());
     assert_eq!(helper(&again, &pair.id).stand, Stand::Done);
     until("the news", || (given(&pair.here, NEWS) == 1).then_some(()));
     assert_eq!(pair.there.hub.snapshot().threads.len(), 1);
@@ -370,9 +383,8 @@ fn what_ended_while_the_thread_was_stopped_is_told_when_the_person_goes_on() {
     assert_eq!((pair.look(), pair.told()), (Stand::Done, 0));
     crate::queue::send(&pair.here, &pair.id, "Go on then", false);
     until("the prompt", || (given(&pair.here, "Go on then") == 1).then_some(()));
-    pair.here.finish(&pair.id, "Go on then", "Fine");
-    pair.told();
-    until("the news", || (given(&pair.here, NEWS) == 1).then_some(()));
+    pair.here.turn(&pair.id, "Go on then", "Fine");
+    until("the news", || (pair.told() == 1).then_some(()));
 }
 
 #[test]

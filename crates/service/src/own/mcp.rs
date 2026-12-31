@@ -1,5 +1,6 @@
+use std::cell::RefCell;
 use std::convert::Infallible;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 use axum::Json;
 use axum::extract::{Path, State};
@@ -15,6 +16,15 @@ use crate::auth::hash;
 use crate::hub::Hub;
 
 const PROTOCOL: &str = "2025-06-18";
+
+thread_local! {
+    static ASKED: RefCell<Option<Weak<()>>> = const { RefCell::new(None) };
+}
+
+/// Whether the client still waits for the answer of the tool that runs here.
+pub fn awaited() -> bool {
+    ASKED.with_borrow(|a| a.as_ref().is_none_or(|a| a.strong_count() > 0))
+}
 
 /// The answer to a message of the protocol.
 pub fn answer(id: &Value, result: &Value) -> Value {
@@ -115,7 +125,16 @@ pub fn talk(
         "tools/list" => Json(answer(&id, &json!({"tools": tools}))).into_response(),
         "tools/call" => {
             let work = async move {
-                let done = tokio::task::spawn_blocking(move || run(&params)).await;
+                let waits = Arc::new(());
+                let asked = Arc::downgrade(&waits);
+                let done = tokio::task::spawn_blocking(move || {
+                    ASKED.set(Some(asked));
+                    let said = run(&params);
+                    ASKED.set(None);
+                    said
+                });
+                let done = done.await;
+                drop(waits);
                 let message = done.map_or_else(
                     |_| refusal(&id, -32603, "The service failed on that call"),
                     |result| answer(&id, &result),
@@ -127,5 +146,38 @@ pub fn talk(
                 .into_response()
         }
         _ => Json(refusal(&id, -32601, "The service does not know that method")).into_response(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use futures_util::StreamExt as _;
+    use std::sync::mpsc::channel;
+
+    #[test]
+    fn a_tool_knows_whether_its_client_still_waits() {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let _here = runtime.enter();
+        for stays in [true, false] {
+            let ((began, begins), (go, goes), (tell, told)) = (channel(), channel(), channel());
+            let ask = json!({"id": 1, "method": "tools/call", "params": {}});
+            let answer = talk(&ask, &json!({}), &[], move |_| {
+                began.send(()).unwrap();
+                goes.recv().unwrap();
+                tell.send(awaited()).unwrap();
+                json!({})
+            });
+            let mut body = answer.into_body().into_data_stream();
+            let reading = runtime.spawn(async move { while body.next().await.is_some() {} });
+            begins.recv().unwrap();
+            if !stays {
+                reading.abort();
+                assert!(runtime.block_on(reading).unwrap_err().is_cancelled());
+            }
+            go.send(()).unwrap();
+            assert_eq!(told.recv().unwrap(), stays);
+        }
+        assert!(awaited());
     }
 }

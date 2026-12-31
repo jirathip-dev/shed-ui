@@ -57,6 +57,7 @@ fn stand(thread: &Thread) -> Thread {
     Thread {
         status: thread.status,
         helpers: thread.helpers.clone(),
+        runs: thread.runs.clone(),
         ..Thread::default()
     }
 }
@@ -115,7 +116,7 @@ impl Phone {
     const fn wants(&self, now: Status) -> bool {
         match now {
             Status::Approval => self.asks,
-            Status::Failed => self.asks || self.done,
+            Status::Failed | Status::Working => self.asks || self.done,
             _ => self.done,
         }
     }

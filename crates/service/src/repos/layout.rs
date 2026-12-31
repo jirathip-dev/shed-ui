@@ -165,7 +165,7 @@ impl Hub {
     fn busy_in(&self, cwd: &str) -> bool {
         let world = self.world();
         let mut all = world.threads.values().map(|l| &l.record.thread);
-        all.any(|t| t.cwd == cwd && t.status.busy())
+        all.any(|t| t.cwd == cwd && t.active())
     }
 
     fn note_trees(&self, record: &Record, wish: Wish<'_>) -> Result<(), Error> {

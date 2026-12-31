@@ -10,6 +10,7 @@ mod seen;
 mod send;
 mod ssh;
 mod tools;
+mod wake;
 mod watch;
 mod word;
 
@@ -31,6 +32,7 @@ pub use seen::{helpers, start_name};
 pub use send::{Trip, Went};
 pub use ssh::{shell, warm};
 pub use tools::{ABOUT, CARRIED, carried};
+pub use wake::Ties;
 pub use watch::Desk;
 pub use word::Word;
 

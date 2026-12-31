@@ -184,9 +184,11 @@ impl Thread {
             Status::Failed => (Stand::Failed, stood),
             Status::Starting => (Stand::Starting, begun),
             Status::Working => self.doing.map_or((Stand::Working, begun), |d| (d.deed.into(), d.since)),
-            Status::Idle => self
-                .held_up()
-                .map_or((Stand::Done, stood), |(_, since)| (Stand::NeedsYou, since)),
+            Status::Idle => match (self.held_up(), self.awaits()) {
+                (Some((_, since)), _) => (Stand::NeedsYou, since),
+                (None, Some(runs)) => (Stand::Working, runs.since),
+                (None, None) => (Stand::Done, stood),
+            },
         }
     }
 
@@ -202,10 +204,10 @@ impl Thread {
         (if stopped { Stand::Stopped } else { stand }, since)
     }
 
-    /// What is worth telling about a thread that stood at `was` before.
+    /// What is worth telling about a thread whose [`Thread::stage`] was this before.
     #[must_use]
-    pub const fn news(&self, was: Status) -> Option<&'static str> {
-        match (was, self.status) {
+    pub fn news(&self, was: Status) -> Option<&'static str> {
+        match (was, self.stage()) {
             (Status::Approval, Status::Approval) | (Status::Failed, Status::Failed) => None,
             (_, Status::Approval) => Some("Needs your answer"),
             (_, Status::Failed) => Some("Stopped with an error"),
@@ -238,6 +240,9 @@ impl Thread {
     #[must_use]
     pub fn goes(&self, now: u64) -> String {
         let (stand, since) = self.stand();
+        if let Some(runs) = self.awaits().filter(|_| stand == Stand::Working) {
+            return runs.line(now);
+        }
         let word = stand.word();
         let is = match fmt::ago(now, since).as_str() {
             "now" => word.to_owned(),

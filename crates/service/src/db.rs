@@ -16,7 +16,8 @@ use shed_ui_core::{Approval, Body, Item, Limit, Project, Stand, Status, Thread, 
 
 use crate::calls::owner;
 use crate::early::{ROOM, Start};
-use crate::far::{Entry, Errand, Trip, Way, Word};
+use crate::far::{Entry, Errand, Ties, Trip, Way, Word};
+use crate::left::Left;
 use crate::watch::Watch;
 use crate::{Error, fail, now};
 use held::LAST;
@@ -177,10 +178,12 @@ pub struct Record {
     pub errands: BTreeMap<String, Errand>,
     /// What its agent still has to be told of them.
     pub words: Vec<Word>,
-    /// What happened to it, for the computer that started it.
+    /// What happened to it, for the thread or the computer that started it.
     pub log: Vec<Entry>,
-    /// How it stood for that computer last.
+    /// How it stood for that one last.
     pub shown: Option<Stand>,
+    pub ties: Ties,
+    pub left: Left,
     /// It reads and judges work, until it changes files itself.
     pub review: bool,
     /// Its agent has changed files.
@@ -296,7 +299,8 @@ impl Record {
 
     /// Bring what follows from the rest up to date, when the thread was `was` before.
     pub fn line_up(&mut self, was: &Thread, now: u64) {
-        if self.thread.status != was.status {
+        self.line_up_left();
+        if self.thread.stage() != was.stage() {
             self.thread.stood = Some(now);
         }
         self.mode.take_if(|m| m.trim().is_empty());

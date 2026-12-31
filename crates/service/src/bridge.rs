@@ -97,7 +97,10 @@ impl Hub {
     fn hears_again(&self, version: String) {
         let mut world = self.world();
         (world.shed, world.hears) = (Some(version), true);
-        world.threads.values_mut().for_each(|l| l.signs += 1);
+        world
+            .threads
+            .values_mut()
+            .for_each(|l| (l.signs, l.sure) = (l.signs + 1, false));
     }
 
     fn on_event(self: &Arc<Self>, event: &shed_client::proto::Event) -> Result<(), Error> {

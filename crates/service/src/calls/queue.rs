@@ -112,10 +112,10 @@ impl World {
         let Change::Item(item) = self.fold(id)?.add(now(), said) else {
             return fail("no item");
         };
-        record.take(prompt);
-        if way.by == By::Person {
-            record.go_on_with(awaits);
+        if way.by == By::Person || !self.comes_from_hand(id, prompt) {
+            record.ties.woken = 0;
         }
+        record.lets_in(prompt, way.by == By::Person, awaits);
         record.joining.push(Joining {
             item: item.id,
             prompt: Held {

@@ -65,6 +65,16 @@ fn says(agent: &Agent, id: &str, text: &str) {
     assert!(fine, "{said}");
 }
 
+fn both_go(rig: &Rig, id: &str, before: usize) {
+    until("both", || (given(rig, SECOND) == 1).then_some(()));
+    let last = rig.told(id).pop().unwrap();
+    let places = (last.find(FIRST), last.find(SECOND));
+    assert!(places.0.is_some() && places.0 < places.1, "{last}");
+    assert_eq!((given(rig, FIRST), queued(rig, id)), (before + 1, vec![]));
+    rig.turn(id, &last, "Done");
+    is(rig, id, Status::Idle);
+}
+
 fn send_from_another(rig: &Rig, id: &str) {
     says(&Agent::of(rig, &done(rig)), id, OTHER);
     until("the other one", || (given(rig, OTHER) == 1).then_some(()));
@@ -84,11 +94,18 @@ fn stays_in_order((hold, by_an_app): (Hold, bool)) {
     let before = given(&rig, FIRST);
     sends(SECOND);
     if hold != Hold::Limit {
-        assert_eq!(queued(&rig, &id), [FIRST, SECOND], "{hold:?}");
+        let waits = queued(&rig, &id);
+        assert!(
+            waits[0].ends_with(FIRST) && waits[1..] == [SECOND],
+            "{hold:?} {waits:?}"
+        );
         assert_eq!((given(&rig, FIRST), given(&rig, SECOND)), (before, 0), "{hold:?}");
         let shown = rig.hub.world().thread(&id).unwrap().clone();
         assert!(shown.error.is_some() || shown.unsent.is_some(), "{hold:?}");
         rig.call(ThreadCall::Resume { thread: id.clone() });
+    }
+    if hold == Hold::Limit && !by_an_app {
+        return both_go(&rig, &id, before);
     }
     until("the first one", || (given(&rig, FIRST) == before + 1).then_some(()));
     assert_eq!((queued(&rig, &id), given(&rig, SECOND)), (vec![SECOND.into()], 0));
@@ -123,8 +140,7 @@ fn what_comes_during_a_turn_does_not_pass_what_its_sender_said_before() {
     assert_eq!((given(&rig, FIRST), given(&rig, SECOND)), (0, 0));
     send(&rig, &id, "Go on, all of you", false);
     goes_after(&rig, &id, "Go on, all of you");
-    goes_after(&rig, &id, FIRST);
-    goes_after(&rig, &id, SECOND);
+    both_go(&rig, &id, 0);
 }
 
 #[test]
@@ -247,15 +263,21 @@ fn cannot_start(by_a_task: bool) {
         let log = format!("{:?}", rig.page("log").blocks);
         log.contains("A message did not go and waits again").then_some(())
     });
-    assert_eq!(queued(&rig, &id), [FIRST, second]);
+    let waits = queued(&rig, &id);
+    assert_eq!(waits.len(), if by_a_task { 2 } else { 1 }, "{waits:?}");
+    assert!([FIRST, second].iter().all(|text| waits.concat().contains(text)));
     until("the reason", || {
         let shown = rig.session.store().thread(&id).unwrap().held_up();
         shown.filter(|(why, _)| *why == "A message waits for you")
     });
+    assert_eq!(rig.detail(&id).queued, waits);
     allow(&disk);
     rig.hub.send_left();
     assert_eq!((given(&rig, FIRST), given(&rig, second)), (0, 0));
     rig.call(ThreadCall::Resume { thread: id.clone() });
+    if !by_a_task {
+        return both_go(&rig, &id, 0);
+    }
     goes_after(&rig, &id, FIRST);
     goes_after(&rig, &id, second);
     is(&rig, &id, Status::Idle);

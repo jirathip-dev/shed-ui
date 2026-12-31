@@ -2,7 +2,7 @@ use shed_ui_core::call::{Picked, StartThread};
 use shed_ui_core::store::Sections;
 use shed_ui_core::{
     Access, Action, Approval, Before, Choice, Deed, Defaults, Doing, Hand, Helper, Limit, Linked, Moved, Pull, Pulls,
-    Stand, Status, Team, Thread, ThreadCall, Tie, Why, WorkedIn, Worker,
+    Runs, Stand, Status, Team, Thread, ThreadCall, Tie, Why, WorkedIn, Worker,
 };
 
 #[uniffi::remote(Enum)]
@@ -113,6 +113,9 @@ pub enum ThreadCall {
     SetDefaults {
         defaults: Defaults,
     },
+    DontWait {
+        thread: String,
+    },
 }
 
 #[uniffi::remote(Record)]
@@ -198,6 +201,7 @@ pub struct Thread {
     pub moved: Option<Moved>,
     pub glass: Option<String>,
     pub doing: Option<Doing>,
+    pub runs: Option<Runs>,
     pub stood: Option<u64>,
     pub finished: Option<u64>,
     pub merged: Option<u64>,
@@ -205,6 +209,15 @@ pub struct Thread {
     pub helpers: Vec<Helper>,
     pub at_work: Vec<Hand>,
     pub repos: Vec<WorkedIn>,
+}
+
+#[uniffi::remote(Record)]
+pub struct Runs {
+    pub what: String,
+    pub since: u64,
+    pub more: u32,
+    pub awaited: bool,
+    pub slow: bool,
 }
 
 #[uniffi::remote(Record)]

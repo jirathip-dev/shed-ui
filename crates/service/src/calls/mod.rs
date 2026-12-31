@@ -18,6 +18,7 @@ mod shelf;
 mod stop;
 mod terminal;
 mod thread;
+mod together;
 mod turn;
 mod write;
 

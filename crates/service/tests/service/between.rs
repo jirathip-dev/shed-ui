@@ -9,6 +9,7 @@ use crate::asked::asks;
 use crate::charge::{news, without_done};
 use crate::control::{LATE, LATER, control, done, fails, of};
 use crate::late::is;
+use crate::outside::{call, enter};
 use crate::over::{begins, queued, tell};
 use crate::own::Agent;
 use crate::queue::send;
@@ -21,7 +22,7 @@ struct Busy {
     rig: Rig,
     id: String,
     other: String,
-    agent: Agent,
+    app: String,
 }
 
 fn ages(rig: &Rig, secs: u64) {
@@ -40,18 +41,18 @@ fn busy() -> Busy {
     let id = control(&rig);
     without_done(&rig);
     let other = done(&rig);
-    let agent = Agent::of(&rig, &other);
-    let busy = Busy { rig, id, other, agent };
+    let app = enter(&rig, "full");
+    let busy = Busy { rig, id, other, app };
     busy.says("one");
     busy.has("one");
+    tell(&busy.rig, &busy.id, json!({"event": "state", "state": "working"}));
     busy
 }
 
 impl Busy {
     fn says(&self, text: &str) {
         let given = json!({"thread": self.id, "text": text});
-        let (fine, said) = self.agent.call("thread_send", &given);
-        assert!(fine, "{said}");
+        call(&self.rig, &self.app, "thread_send", &given).unwrap();
     }
 
     fn has(&self, text: &str) -> String {

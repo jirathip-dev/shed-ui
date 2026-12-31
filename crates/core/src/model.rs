@@ -11,6 +11,7 @@ use crate::job::Job;
 use crate::linked::Linked;
 use crate::mention;
 use crate::repos::WorkedIn;
+use crate::runs::Runs;
 use crate::screen::Screen;
 use crate::shared::{Extent, Script, Shared};
 use crate::sketch::Sketch;
@@ -186,6 +187,9 @@ pub struct Thread {
     /// What its agent does while it works.
     #[serde(skip_serializing_if = "unset")]
     pub doing: Option<Doing>,
+    /// What its agent left running when its turn ended.
+    #[serde(skip_serializing_if = "unset")]
+    pub runs: Option<Runs>,
     /// When it came to stand as it does; none: not since the service knows of this.
     #[serde(skip_serializing_if = "unset")]
     pub stood: Option<u64>,
@@ -263,16 +267,6 @@ pub enum Body {
         secs: u64,
         reason: String,
     },
-}
-
-/// A server that listens on the service's computer.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Port {
-    pub port: u16,
-    pub program: String,
-    pub folder: String,
-    /// Whether it runs in the folder that was asked about.
-    pub here: bool,
 }
 
 /// A tool call.

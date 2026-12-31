@@ -8,6 +8,7 @@ use shed_ui_service::Hub;
 
 use crate::answers::given;
 use crate::astray::Fate;
+use crate::control::now;
 use crate::helpers::{Pair, pair};
 use crate::late::is;
 use crate::rig::{kept, serve, until};
@@ -117,6 +118,8 @@ fn sends_with(fate: Fate) -> (Pair, Arc<Hub>, impl Sized) {
         until("the far prompt", || (given(&pair.there, MORE) == 1).then_some(()));
     }
     pair.turn_ends();
+    until("the first news", || (given(&pair.here, NEWS) == 1).then_some(()));
+    pair.has_news();
     let there = serve(&pair.there.shed, &kept(&pair.there));
     pair.road.leads_to(&there.1);
     let here = serve(&pair.here.shed, &kept(&pair.here));
@@ -158,14 +161,13 @@ fn a_message_that_never_arrived_is_not_sent_again_and_the_agent_hears_that() {
     ages(&again, &pair.id);
     again.look_there(&pair.far, 0);
     assert_eq!((helper().stand, given(&pair.there, MORE)), (Stand::Done, 0));
-    again.tell_of_helpers();
+    pair.here.turn(&pair.id, NEWS, "Fine");
+    let lost = "did not get your message \u{201c}Now fix it\u{201d}";
     let news = until("the news", || {
-        pair.here.prompts().into_iter().find(|p| p.contains(NEWS))
+        again.tell_of_helpers(now());
+        let all = pair.here.prompts().into_iter().filter(|p| p.contains(NEWS));
+        Some(all.collect::<String>()).filter(|all| all.contains(lost))
     });
-    assert!(
-        news.contains("did not get your message \u{201c}Now fix it\u{201d}"),
-        "{news}"
-    );
     assert_eq!(news.matches("is done").count(), 1, "{news}");
 }
 
@@ -381,8 +383,9 @@ fn a_thread_stays_while_a_helper_is_away_or_something_is_still_to_be_told() {
 #[test]
 fn a_helper_that_comes_in_while_a_move_begins_keeps_the_thread_here() {
     let (pair, _) = finished();
-    pair.turn_ends();
     pair.here.hub.edit(&pair.id, |r| r.words.clear()).unwrap();
+    pair.turn_ends();
+    is(&pair.here, &pair.id, Status::Idle);
     pair.here.shed.hold(Method::Rm, None);
     let closes = || pair.here.shed.seen().iter().any(|(m, _)| *m == Method::Rm);
     let args = [("thread", pair.id.as_str()), ("computer", pair.far.as_str())];

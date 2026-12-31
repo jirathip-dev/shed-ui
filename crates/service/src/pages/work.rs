@@ -337,7 +337,7 @@ impl Hub {
             };
             let only = only.unwrap_or_default();
             let remove = removal(&tree.path, &only);
-            let busy = tree.thread.as_ref().is_some_and(|t| t.status.busy());
+            let busy = tree.thread.as_ref().is_some_and(shed_ui_core::Thread::active);
             blocks.push(if busy { row } else { row.act(remove) }.into());
         }
         if blocks.is_empty() {
@@ -361,7 +361,7 @@ impl Hub {
         let Some(tree) = trees.iter().find(|t| t.path == Path::new(path)) else {
             return fail("That worktree is gone");
         };
-        if tree.thread.as_ref().is_some_and(|t| t.status.busy()) {
+        if tree.thread.as_ref().is_some_and(shed_ui_core::Thread::active) {
             return fail("Its thread is still working");
         }
         let Some(repo) = &tree.repo else {

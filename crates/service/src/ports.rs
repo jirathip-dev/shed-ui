@@ -140,14 +140,19 @@ fn own_user(proc: &Path) -> Result<u32, Error> {
     }
 }
 
-fn from_proc(proc: &Path) -> Result<Servers, Error> {
+fn all_in(proc: &Path) -> Result<Servers, Error> {
     let (user, open) = (own_user(proc)?, open(proc)?);
     let server = |process: std::fs::DirEntry| {
         let pid = process.file_name().to_str()?.parse().ok()?;
-        let found = server(&process.path(), &open, user)?;
-        (pid != std::process::id()).then_some((pid, found))
+        Some((pid, server(&process.path(), &open, user)?))
     };
     Ok(std::fs::read_dir(proc)?.flatten().filter_map(server).collect())
+}
+
+fn from_proc(proc: &Path) -> Result<Servers, Error> {
+    let mut found = all_in(proc)?;
+    found.remove(&std::process::id());
+    Ok(found)
 }
 
 #[derive(Clone, PartialEq)]
@@ -239,6 +244,16 @@ fn listens(home: &Path, port: u16) -> Result<bool, Error> {
         return Ok(listed(home)?.values().any(|l| l.ports.contains(&port)));
     }
     Ok(open(Path::new(PROC))?.values().any(|p| *p == port))
+}
+
+/// The programs on this computer that listen on a port.
+pub fn listening() -> Result<BTreeSet<i32>, Error> {
+    let all: Vec<u32> = if cfg!(target_os = "macos") {
+        listed(Path::new("/"))?.into_keys().collect()
+    } else {
+        all_in(Path::new(PROC))?.into_keys().collect()
+    };
+    Ok(all.into_iter().filter_map(|pid| i32::try_from(pid).ok()).collect())
 }
 
 /// The servers that programs in `dir` run on this computer, then those of every other folder under `home`.

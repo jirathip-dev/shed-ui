@@ -9,7 +9,7 @@ use crate::control::{KEY, Ledger};
 use crate::db::{Change, Db, Record, astray};
 use crate::fold::{self, Fold};
 use crate::hub::{Live, World};
-use crate::{Error, fail, now};
+use crate::{Error, fail, left, now};
 
 impl Live {
     /// Every thread as it was saved.
@@ -429,6 +429,7 @@ impl World {
         if let Some(prompt) = heard(kind) {
             self.takes_off(id, prompt);
         }
+        let spared = self.spared_by(id, kind);
         let Some(live) = self.threads.get_mut(id) else {
             return false;
         };
@@ -448,10 +449,18 @@ impl World {
             live.lose(id, &mut items, emit);
         }
         let Some(fold) = live.fold.as_mut() else { return false };
-        for change in fold.apply(kind, now()) {
+        let changes = fold.apply(kind, now());
+        live.record.left.turns = Some(fold.turns());
+        for change in changes {
             next |= live.change(id, change, &mut items, emit);
         }
+        if let Some(spared) = &spared {
+            live.sure |= left::lists(kind);
+            live.record.hears_left(kind, spared, now());
+            next |= left::answers(kind) && live.record.goes_itself();
+        }
         live.hush(&before);
+        live.record.line_up_left();
         live.record.thread.asks = live.question();
         let turn = matches!(kind, EventKind::Turn { .. });
         self.follow(id, &items, (&before, turn), now(), emit);
@@ -468,16 +477,7 @@ impl World {
             live.record.turns = Some(turns);
             live.record.seq = live.record.seq.max(live.heard);
             live.owe(items);
-            if let Err((unsaved, why)) = self.flush()
-                && let Ok(shown) = self.thread(&unsaved).cloned()
-            {
-                emit(Event::Thread {
-                    thread: Box::new(Thread {
-                        error: Some(why.0),
-                        ..shown
-                    }),
-                });
-            }
+            self.flush_or_say(emit);
         }
         self.look_above(&before, now(), emit);
         if modes.is_some_and(|m| self.learn_modes(&before.agent, &m)) {
@@ -486,6 +486,19 @@ impl World {
             });
         }
         next
+    }
+
+    fn flush_or_say(&mut self, emit: &mut dyn FnMut(Event)) {
+        if let Err((unsaved, why)) = self.flush()
+            && let Ok(shown) = self.thread(&unsaved).cloned()
+        {
+            emit(Event::Thread {
+                thread: Box::new(Thread {
+                    error: Some(why.0),
+                    ..shown
+                }),
+            });
+        }
     }
 
     /// The highest number of shed's events that any thread has taken.

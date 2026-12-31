@@ -3,15 +3,14 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use reqwest::StatusCode;
 use serde_json::{Value, json};
-use shed_ui_core::{Event, Helper, Stand, Status, Thread};
+use shed_ui_core::{Event, Helper, Stand, Thread};
 use shed_ui_forge::text as at;
 
 use super::crew::{once, short};
 use super::errand::{Entry, Errand};
 use super::seen::{AT_ONCE, Found, Known, Look, Sight, Told};
-use super::word::{Word, message};
+use super::word::Word;
 use super::{Computer, PLACE, QUICK, client};
-use crate::db::Held;
 use crate::hub::{Hub, World};
 use crate::now;
 use crate::outside::{ENDED, Level};
@@ -136,18 +135,6 @@ impl World {
         let same = |c: &Computer| c.id == asked.id && c.token == asked.token;
         all.is_some_and(|all| all.iter().any(same))
     }
-
-    fn tellable(&self, id: &str) -> Vec<Word> {
-        let Some(live) = self.threads.get(id) else {
-            return Vec::new();
-        };
-        let (record, thread) = (&live.record, &live.record.thread);
-        let away = thread.archived || thread.settled || thread.moved.is_some() || thread.limit.is_some();
-        if live.held_back() || away || thread.status != Status::Idle || record.goes_on().is_some() {
-            return Vec::new();
-        }
-        record.words.iter().filter(|w| !w.rests).cloned().collect()
-    }
 }
 
 impl Hub {
@@ -257,35 +244,6 @@ impl Hub {
         now()
     }
 
-    /// Tell the agents here what became of the ones that work for them elsewhere, once each.
-    pub fn tell_of_helpers(self: &Arc<Self>) {
-        let ids: Vec<String> = {
-            let world = self.world();
-            let with = world.threads.iter().filter(|(_, l)| !l.record.words.is_empty());
-            with.map(|(id, _)| id.clone()).collect()
-        };
-        for id in ids {
-            let mut world = self.world();
-            let Ok(watched) = world.watched() else { return };
-            let mut words = world.tellable(&id);
-            words.retain(|w| watched.contains(&w.computer));
-            let Ok(live) = world.live(&id) else { continue };
-            if words.is_empty() {
-                continue;
-            }
-            let prompt = Held::new(message(&words, &live.record), Vec::new());
-            let told = world.edit(&id, &|e| self.emit(e), |r| {
-                r.words.retain(|w| w.rests && watched.contains(&w.computer));
-                r.held.insert(0, prompt);
-                r.due = true;
-            });
-            drop(world);
-            if told.is_ok() {
-                self.send_due(&id).ok();
-            }
-        }
-    }
-
     /// Ask every computer where agents work for threads here, each at its own pace, and tell what is new.
     pub fn mind_helpers(self: &Arc<Self>) {
         let changed = self.world().follow_links().unwrap_or_default();
@@ -300,9 +258,9 @@ impl Hub {
             std::thread::spawn(move || {
                 let next = hub.look_there(&computer, WAIT);
                 hub.crew.rest(&computer, next);
-                hub.tell_of_helpers();
+                hub.tell_of_helpers(now());
             });
         }
-        self.tell_of_helpers();
+        self.tell_of_helpers(now());
     }
 }

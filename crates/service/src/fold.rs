@@ -40,6 +40,7 @@ pub struct Fold {
     pub said: Option<u64>,
     streaming: Option<u64>,
     unanswered: usize,
+    cut: bool,
 }
 
 impl Fold {
@@ -58,6 +59,7 @@ impl Fold {
             said: None,
             streaming: None,
             unanswered: if turn_at.is_some() { prompts } else { 0 },
+            cut: false,
         }
     }
 
@@ -181,6 +183,7 @@ impl Fold {
         }
         if self.unanswered == 0 {
             self.turn_at = Some(now);
+            self.cut = false;
         }
         self.unanswered += 1;
         out.push(Change::Working);
@@ -227,7 +230,7 @@ impl Fold {
             Body::TurnEnd { reason, .. } => Some(reason.as_str()),
             _ => None,
         });
-        reason == Some("end_turn")
+        reason == Some("end_turn") && !self.cut
     }
 
     /// The latest note, which says why right when a turn or its agent broke off.
@@ -301,6 +304,7 @@ impl Fold {
     pub fn gone(&mut self, code: Option<i32>, now: u64, out: &mut Vec<Change>) {
         self.close(out);
         let running = self.turn_at.is_some();
+        self.cut = !running;
         if let Some(code) = code {
             out.push(self.add(
                 now,

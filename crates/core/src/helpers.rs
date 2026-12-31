@@ -191,8 +191,9 @@ impl Thread {
     #[must_use]
     pub fn alerts(&self, was: &Self) -> Vec<(Status, String)> {
         let far = self.far_news(was).map(|text| (Status::Approval, text));
-        let own = self.news(was.status).map(|text| (self.status, text.to_owned()));
-        far.into_iter().chain(own).collect()
+        let own = self.news(was.stage()).map(|text| (self.status, text.to_owned()));
+        let slow = self.slow_news(was).map(|text| (Status::Working, text));
+        far.into_iter().chain(own).chain(slow).collect()
     }
 }
 

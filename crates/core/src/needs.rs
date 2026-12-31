@@ -122,7 +122,7 @@ impl NeedYou {
 fn at_work<'a>(threads: &[&'a Thread]) -> BTreeMap<&'a str, Vec<Seat<'a>>> {
     let mut all: BTreeMap<&str, Vec<Seat<'a>>> = BTreeMap::new();
     for thread in threads {
-        let above = thread.parent.as_deref().filter(|_| thread.task && thread.status.busy());
+        let above = thread.parent.as_deref().filter(|_| thread.task && thread.active());
         if let Some(above) = above.filter(|_| !thread.archived) {
             let seat = Seat(&thread.agent, thread.model.as_deref());
             all.entry(step(above)).or_default().push(seat);

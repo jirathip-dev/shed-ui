@@ -96,6 +96,7 @@ impl Record {
     pub fn wait_again(&mut self, lost: Vec<Joining>) {
         let by_hand = |j: Joining| Held {
             key: super::new_key(),
+            first: Some(j.prompt.first_key()),
             by_hand: true,
             ..j.prompt
         };
@@ -122,7 +123,7 @@ impl Record {
         self.held.iter_mut().for_each(|h| h.rests = false);
         self.thread.helpers.iter_mut().for_each(|h| h.left = false);
         self.words.iter_mut().for_each(|w| w.rests = false);
-        self.parked = false;
+        (self.parked, self.ties.rested) = (false, 0);
     }
 
     /// The same for a message that the person sends into the turn or first, so the thread stays here too. Unless shed's answer is still awaited, no stop is asked any more.
@@ -134,6 +135,14 @@ impl Record {
         self.go_on();
     }
 
+    /// Note that a message goes into the running turn. With one of the person, the person goes on.
+    pub fn lets_in(&mut self, prompt: &Held, by_person: bool, awaits: bool) {
+        self.take(prompt);
+        if by_person {
+            self.go_on_with(awaits);
+        }
+    }
+
     /// Give the prompts of an older service what tells them apart. Returns whether there were any.
     pub fn name_prompts(&mut self) -> bool {
         let words = |h: &Held| (h.text.clone(), h.files.clone(), h.once.clone());
@@ -141,7 +150,9 @@ impl Record {
         let all = sent.chain(self.joining.iter().map(|j| &j.prompt)).chain(&self.held);
         let marks = self.asked.iter().map(|a| a.n);
         let told = self.log.last().map(|e| e.n);
-        let own = marks.chain(told).chain([self.began]);
+        let own = marks
+            .chain(told)
+            .chain([self.began, self.ties.rested, self.ties.handed]);
         LAST.fetch_max(all.map(|p| p.key).chain(own).max().unwrap_or(0), Ordering::SeqCst);
         let held = self.held.iter_mut();
         let new = held.filter(|h| h.key == 0).map(|h| h.key = super::new_key()).count() > 0;
@@ -170,7 +181,11 @@ impl Record {
         if changes {
             self.hold_all();
         }
-        changes
+        let stopped = self.parked && self.ties.rested == 0;
+        if stopped {
+            self.ties.rested = super::new_key();
+        }
+        changes || stopped
     }
 
     /// Settle the thread like a stop, since the turn was stopped or nobody knows whether it was.
@@ -179,6 +194,7 @@ impl Record {
         self.thread.helpers.iter_mut().for_each(|h| h.left = true);
         self.words.iter_mut().for_each(|w| w.rests = true);
         (self.due, self.parked, self.thread.watched) = (false, true, false);
+        self.ties.rested = super::new_key();
         if let Some(limit) = &mut self.thread.limit {
             limit.resume = None;
         }
@@ -255,6 +271,29 @@ mod tests {
     }
 
     #[test]
+    fn a_message_that_waits_again_is_as_old_as_before() {
+        let [older, newer] = ["one", "two"].map(|text| Held::new(text.into(), Vec::new()));
+        let mut record = Record {
+            held: vec![newer.clone()],
+            ..Record::default()
+        };
+        for _ in 0..2 {
+            let prompt = record
+                .held
+                .pop()
+                .filter(|h| h.text == "one")
+                .unwrap_or_else(|| older.clone());
+            record.wait_again(vec![Joining {
+                prompt,
+                ..Joining::default()
+            }]);
+            let back = record.held.remove(0);
+            assert!(back.key > newer.key && back.first_key() == older.key);
+            record.held = vec![back];
+        }
+    }
+
+    #[test]
     fn what_an_older_service_held_waits_for_the_person_still() {
         let read = |own: &str| {
             let text = format!(r#"{{"thread": {{}}, "held": [{{"text": "later", "files": []}}], {own}}}"#);
@@ -267,6 +306,22 @@ mod tests {
         assert_eq!(read(r#""parked": true, "due": true"#), (Some(0), false, false));
         assert_eq!(read(r#""due": true"#), (Some(0), false, false));
         assert_eq!(read(r#""halted": false"#), (None, true, false));
+    }
+
+    #[test]
+    fn a_thread_that_an_older_service_stopped_hears_only_of_work_it_gives_after_that() {
+        let read_as = |thread: &str, own: &str| {
+            let text = format!(r#"{{"thread": {{{thread}}}, {own}}}"#);
+            let mut record: Record = serde_json::from_str(&text).unwrap();
+            let changed = record.older_holds();
+            assert!(!record.older_holds(), "once");
+            (changed, record.ties.rested > 0)
+        };
+        let read = |own: &str| read_as("", own);
+        assert_eq!(read(r#""parked": true"#), (true, true));
+        assert_eq!(read(r#""parked": true, "due": true"#), (true, true));
+        assert_eq!(read_as(r#""status": "working""#, r#""parked": true"#), (true, true));
+        assert_eq!(read(r#""parked": false"#), (false, false));
     }
 
     #[test]

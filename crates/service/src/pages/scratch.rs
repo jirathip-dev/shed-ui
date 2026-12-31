@@ -52,7 +52,7 @@ impl Hub {
             }
             let question = "Delete this folder and every file in it? This cannot be undone.";
             let remove = sure("Delete", "storage.scratch", question).arg("path", folder.path.display().to_string());
-            let busy = folder.thread.as_ref().is_some_and(|t| t.status.busy());
+            let busy = folder.thread.as_ref().is_some_and(shed_ui_core::Thread::active);
             blocks.push(if busy { row } else { row.act(remove) }.into());
         }
         if blocks.is_empty() {
@@ -74,7 +74,7 @@ impl Hub {
         if folder.project {
             return fail("That folder is a project. Remove the project first");
         }
-        if folder.thread.as_ref().is_some_and(|t| t.status.busy()) {
+        if folder.thread.as_ref().is_some_and(shed_ui_core::Thread::active) {
             return fail("Its thread is still working");
         }
         Ok(std::fs::remove_dir_all(&folder.path)?)

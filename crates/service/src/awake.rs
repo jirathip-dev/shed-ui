@@ -98,7 +98,7 @@ impl Drop for Awake {
 impl Hub {
     /// Whether an agent works and the person wants the computer to stay awake for it.
     pub fn at_work(&self) -> bool {
-        let works = |t: &shed_ui_core::Thread| t.status.busy() && t.status != shed_ui_core::Status::Approval;
+        let works = |t: &shed_ui_core::Thread| t.active() && t.status != shed_ui_core::Status::Approval;
         self.rules().awake && self.world().threads.values().any(|l| works(&l.record.thread))
     }
 }

@@ -228,8 +228,8 @@ impl Ledger {
                 charge.briefed.clear();
             }
         }
-        if was.status.busy()
-            && !now.status.busy()
+        if was.active()
+            && !now.active()
             && let Some(charge) = self.of(&now.id).filter(|c| c.closing.asked.is_some())
         {
             let well = now.status == Status::Idle && now.finished.is_some();
@@ -256,7 +256,7 @@ impl Ledger {
     /// Note that a turn begins, and whether it is one for news, whatever goes into it later.
     pub fn starts(&mut self, thread: &str, prompt: &Held) {
         if let Some(charge) = self.of(thread) {
-            charge.told = prompt.news.is_some();
+            charge.told = prompt.news.is_some() || prompt.wakes();
         }
         self.begins(thread, prompt);
     }

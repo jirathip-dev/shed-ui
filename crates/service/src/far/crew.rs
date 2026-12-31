@@ -80,10 +80,10 @@ impl World {
                 "Agents still work for this thread: \u{201c}{title}\u{201d} on {on}{away}. Wait for it, or stop it"
             ));
         }
-        if record.words.is_empty() {
+        if record.words.is_empty() && !self.owes_news(id) {
             return Ok(());
         }
-        fail("Its agent was not told yet what became of its agents on other computers. Wait until it was")
+        fail("Its agent was not told yet what became of its agents. Wait until it was")
     }
 
     /// Change what is known of a helper and note what is new, all in one save: for its thread, for the agent there and for the control thread.
@@ -163,6 +163,7 @@ impl Hub {
                 words: String::new(),
                 at: now(),
             }],
+            seen: Stand::Starting,
             ..Errand::default()
         };
         world.edit(&own.id, &|e| self.emit(e), |r| {

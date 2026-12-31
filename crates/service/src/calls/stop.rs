@@ -139,6 +139,9 @@ impl World {
         self.store_all(ids, |r| {
             r.thin_marks(&flying);
             r.asked.push(mark);
+            if ids.first() != Some(&r.thread.id) {
+                r.ties.hushed = r.began;
+            }
         })?;
         for id in ids {
             self.live(id)?.flying.insert(mark.n);
@@ -153,6 +156,9 @@ impl World {
         live.why = Some(live.why_stopped());
         let person = live.record.stopped_by_person();
         live.end_marks();
+        if status.busy() {
+            live.record.drop_left();
+        }
         if person {
             live.record.rest();
         }
@@ -162,7 +168,7 @@ impl World {
         }
         self.bury(id, turn, &EventKind::Killed, &mut |e| emit(e))?;
         if self.live(id)?.why.take().is_some() {
-            self.note(id, |_| {})?;
+            self.note(id, Record::drop_left)?;
             self.tell(id, emit)?;
         }
         Ok(())
@@ -198,7 +204,10 @@ impl World {
         match told {
             Told::Ended if !kill => return self.cancelled(id, emit),
             Told::Ended | Told::Gone => return self.stopped(id, emit),
-            Told::Refused(_) => live.record.asked.retain(|a| a.n != n),
+            Told::Refused(_) => {
+                live.record.asked.retain(|a| a.n != n);
+                live.record.ties.hushed = 0;
+            }
             Told::Unsure(_) => {}
         }
         if !live.record.thread.status.busy() && live.flying.is_empty() {
@@ -221,7 +230,7 @@ impl Hub {
         let (n, helpers, forbidden) = {
             let mut world = self.world();
             may(&world, id)?;
-            let busy = world.tasks(id).into_iter().filter(|t| t.status.busy());
+            let busy = world.tasks(id).into_iter().filter(Thread::active);
             let (mine, others): (Vec<_>, Vec<_>) = busy.partition(|t| may(&world, &t.id).is_ok());
             let ids = std::iter::once(id).chain(mine.iter().map(|t| t.id.as_str()));
             let n = world.mark(&ids.map(str::to_owned).collect::<Vec<_>>(), false)?;
@@ -255,7 +264,9 @@ impl Hub {
             return Ok(());
         }
         let record = &world.live(id)?.record;
-        let kill = !record.joining.is_empty() || record.thread.status == Status::Starting;
+        let left = record.thread.awaits().is_some();
+        let alone = record.left.is_free() && record.thread.status == Status::Approval;
+        let kill = left || alone || !record.joining.is_empty() || record.thread.status == Status::Starting;
         let forbidden = may(&world, id).err();
         drop(world);
         let told = forbidden.map_or_else(|| self.cease(id, kill), Told::Refused);

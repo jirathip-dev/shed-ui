@@ -127,7 +127,7 @@ pub fn pull_place(thread: Thread, git: Option<Git>) -> Option<String> {
     place::pull_place(&thread, git.as_ref())
 }
 
-/// What is worth telling about a thread that stood at `was` before.
+/// What is worth telling about a thread whose stage was `was` before.
 #[uniffi::export]
 #[must_use]
 #[expect(clippy::needless_pass_by_value, reason = "Swift hands over what it passes")]
@@ -140,6 +140,13 @@ pub fn news(thread: Thread, was: Status) -> Option<String> {
 #[must_use]
 pub fn far_news(thread: &Thread, was: &Thread) -> Option<String> {
     thread.far_news(was)
+}
+
+/// What is worth telling once when a thread waits for a command for long, by how it stood before.
+#[uniffi::export]
+#[must_use]
+pub fn slow_news(thread: &Thread, was: &Thread) -> Option<String> {
+    thread.slow_news(was)
 }
 
 /// A link to a thread, for a prompt.
@@ -200,6 +207,20 @@ pub fn thread_stand(thread: &Thread) -> Standing {
         word: stand.word().to_owned(),
         since,
     }
+}
+
+/// Where a thread stands for everybody who waits for it: it works while a command of it has to end, although no turn runs.
+#[uniffi::export]
+#[must_use]
+pub fn thread_stage(thread: &Thread) -> Status {
+    thread.stage()
+}
+
+/// What a thread says of the commands that still run after its turn.
+#[uniffi::export]
+#[must_use]
+pub fn thread_runs(thread: &Thread, now: u64) -> Option<String> {
+    thread.runs.as_ref().map(|runs| runs.line(now))
 }
 
 /// The agents a thread had, in order, the current one last.

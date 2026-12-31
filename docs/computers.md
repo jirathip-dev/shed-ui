@@ -73,7 +73,7 @@ An agent that a thread hands work to with `delegate` stays part of that thread. 
 | | |
 | --- | --- |
 | It asks for something | The thread here shows "Needs you", also in the row of the thread and in an alert, and says on which computer to answer |
-| It is done, fails, asks or is stopped there | The agent here is told of each event once, when its turn is over: two questions are two events. Not when it waited for the answer or read it already. The control thread hears when it asks or fails, as with helpers here |
+| It is done, fails, asks or is stopped there | The agent here is told of each event once, when its turn is over, together with what agents on this computer did: two questions are two events. Not when it waited for the answer or read it already. The control thread hears when it asks or fails, as with helpers here |
 | It rests | Only then it is over: nothing runs or is queued there, and it does not go on by itself after a usage limit. That computer decides it. Stopped is not called done |
 | Another thread, or you, write to it | It is followed again for the thread that started it, and that one is told |
 | The computer does not answer | The list says so and keeps what was known last. Nothing is started a second time |
@@ -81,7 +81,7 @@ An agent that a thread hands work to with `delegate` stays part of that thread. 
 | An older shed-ui there can't say that | After five minutes the row says "Not known whether it began on" that computer. It counts as over, and a click shows what is there. The agent here is told the same |
 | It is done and gets a message | It is at work again, and takes a place like a new one |
 | You stop the thread here | The agents elsewhere work on. The list offers to stop them, each only in the turn it was in when you saw the offer. The agent here hears of them again when you go on |
-| The thread is to move to another computer | Not while one of them works or something is still to be told, also when its computer does not answer. The reason says which |
+| The thread is to move to another computer | Not while one of them works or something is still to be told, also when its computer does not answer. News of an agent on this computer holds it only when the thread would hear it soon: not when it failed, is at its usage limit or went on 30 times. The reason says which |
 | How many at once | Eight for each thread, on all computers together |
 | The computer is forgotten, or its link may only read or was ended there | The agent moves to "Previous agents". Nothing more is heard of it, and what was not told yet is told to nobody |
 

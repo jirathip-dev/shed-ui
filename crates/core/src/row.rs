@@ -38,11 +38,16 @@ impl Row<'_> {
         self.over.map_or(self.thread.status, |(status, _)| status)
     }
 
+    fn at_work(&self) -> bool {
+        let own = || self.thread.active() && !self.thread.settled;
+        self.over.map_or_else(own, |(status, _)| status.busy())
+    }
+
     pub fn section(&self) -> Section {
         let (thread, held) = (self.thread, self.status() == Status::Approval);
         if thread.snoozed.is_some() && !held {
             Section::Snoozed
-        } else if self.status().busy() && !held && !thread.pinned && thread.group.is_none() {
+        } else if self.at_work() && !held && !thread.pinned && thread.group.is_none() {
             Section::Working
         } else if thread.settled && !held {
             Section::Settled
@@ -56,7 +61,7 @@ impl Row<'_> {
     }
 
     pub fn works(&self) -> bool {
-        matches!(self.status(), Status::Starting | Status::Working)
+        self.at_work() && self.status() != Status::Approval
     }
 
     pub fn unseen(&self) -> bool {

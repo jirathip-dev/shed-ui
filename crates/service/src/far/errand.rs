@@ -1,5 +1,5 @@
 use serde::{Deserialize, Serialize};
-use shed_ui_core::{Helper, Stand};
+use shed_ui_core::{Helper, Stand, Status, Thread};
 
 use super::seen::Found;
 use crate::calls::free;
@@ -175,14 +175,22 @@ impl Record {
         }
     }
 
-    /// Note for the computer that started it when it stands another way, or when it asks something new.
-    pub fn logs(&mut self, asks: bool) {
-        if self.by.is_none() || self.thread.parent.is_some() {
+    /// Note for the thread or the computer that started it when it stands another way than it did as `was`, or when it asks something new.
+    pub fn logs(&mut self, was: &Thread, asks: bool) {
+        let hand = self.is_hand();
+        if !hand && (self.by.is_none() || self.thread.parent.is_some()) {
             return;
         }
         let stand = self.outlook();
+        if hand {
+            let before = Some(was.outcome().0).filter(|s| self.began != 0 || *s != Stand::Stopped);
+            self.shown.get_or_insert(before.unwrap_or(Stand::Done));
+        }
+        let named = self.began != 0 && self.ties.hushed == self.began;
+        let hushed = hand && named && self.thread.status != Status::Approval;
         let turned = self.shown.replace(stand) != Some(stand);
         let new = Entry::of(stand, self.began).filter(|e| turned || asks && e.what == What::Asks);
+        let new = new.filter(|e| !(hushed && matches!(e.what, What::Stopped | What::Asks)));
         self.log.extend(new);
         let old = self.log.len().saturating_sub(KEPT);
         self.log.drain(..old);

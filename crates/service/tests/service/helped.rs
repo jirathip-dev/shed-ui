@@ -29,7 +29,7 @@ fn helped() -> (Rig, Agent, String, String) {
     let work = json!({"prompt": WORK, "title": "Slow tests", "wait": false});
     let (fine, said) = agent.call("delegate", &work);
     assert!(fine, "{said}");
-    let helper = said.strip_prefix("Started as thread ").unwrap().to_owned();
+    let helper = said.rsplit(' ').next().unwrap().to_owned();
     until("its prompt", || (given(&rig, WORK) == 1).then_some(()));
     rig.emit(&helper, json!({"event": "turn", "prompt": WORK, "agent": []}));
     is(&rig, &helper, Status::Working);

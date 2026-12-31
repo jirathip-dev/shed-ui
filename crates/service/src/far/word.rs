@@ -39,7 +39,8 @@ impl Word {
         record.thread.helpers.iter().any(|h| same(&h)) && errand.is_some_and(|e| e.heard == self.entry.n)
     }
 
-    fn for_agent(&self, record: &Record) -> String {
+    /// The line for the agent it works for.
+    pub fn for_agent(&self, record: &Record) -> String {
         let (on, who) = (&self.on, format!("\u{201c}{}\u{201d} on {}", self.title, self.on));
         let thread = self.thread.as_deref().unwrap_or_default();
         let at = format!("(computer {}, thread {thread})", self.computer);
@@ -80,11 +81,11 @@ impl Word {
     }
 }
 
-/// The message with this news for the agent that the helpers work for.
-pub fn message(words: &[Word], record: &Record) -> String {
-    let mut out = String::from("News of the agents that work for you on other computers:\n");
-    for word in words {
-        write!(out, "\n- {}", word.for_agent(record)).ok();
+/// The message with these lines of news for the agent that others work for.
+pub fn message(lines: &[String]) -> String {
+    let mut out = String::from("News of the agents that work for you:\n");
+    for line in lines {
+        write!(out, "\n- {line}").ok();
     }
     out.push_str(
         "\n\nGo on with what this thread's work needs because of it, or say in one line that nothing is needed.",

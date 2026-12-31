@@ -143,7 +143,7 @@ fn happened(was: &Thread, record: &Record, open: &[&Approval]) -> Option<Found> 
     if let Some(at) = thread.unsent.filter(|_| was.unsent.is_none()) {
         return Some(found(Kind::Asks, at, "A message waits".into()));
     }
-    let ended = was.status.busy() && thread.status == Status::Idle && !thread.settled && thread.parent.is_none();
+    let ended = was.active() && thread.stage() == Status::Idle && !thread.settled && thread.parent.is_none();
     let finished = thread.finished.filter(|_| ended);
     finished.map(|at| found(Kind::Done, at, String::new()))
 }
@@ -189,7 +189,7 @@ impl World {
     /// Whether anything that belongs to a thread works, such as a helper.
     pub fn works_under(&self, id: &str) -> bool {
         let threads = self.threads.values().map(|l| &l.record.thread);
-        let mut below = threads.filter(|t| t.status.busy() && t.id != id);
+        let mut below = threads.filter(|t| t.active() && t.id != id);
         below.any(|t| self.top_of(t).id == id)
     }
 
@@ -211,7 +211,7 @@ impl World {
             let new: Vec<String> = new.collect();
             record.called.extend(new);
         }
-        record.logs(asks);
+        record.logs(was, asks);
         let (thread, top) = (&record.thread, self.top_of(&record.thread));
         let line = |found: Found| Line {
             id: 0,

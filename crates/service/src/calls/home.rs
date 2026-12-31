@@ -65,7 +65,7 @@ impl Hub {
 
     pub(super) fn relocate(&self, id: &str, project: Option<&str>) -> Result<Reply, Error> {
         let thread = self.world().thread(id)?.clone();
-        if thread.status.busy() {
+        if thread.active() {
             return fail("Stop the agent first, then move the thread");
         }
         let (at, name) = match project {

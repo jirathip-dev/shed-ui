@@ -3,7 +3,7 @@ use crate::own::Agent;
 use crate::rig::{Rig, rig, rows, texts, until};
 use serde_json::json;
 use shed_ui_core::call::StartThread;
-use shed_ui_core::{Access, Project, ProjectCall, Reply, Status, Thread, ThreadCall};
+use shed_ui_core::{Access, Project, ProjectCall, Reply, Runs, Status, Thread, ThreadCall};
 use std::path::Path;
 use std::process::Command as Shell;
 
@@ -71,6 +71,14 @@ fn a_thread_goes_on_elsewhere_with_its_work_and_can_come_back() {
     let busy = go(&here, &far, &thread.id).unwrap_err();
     assert!(busy.contains("Stop the agent first"), "{busy}");
     here.finish(&thread.id, "Fix the login page", "I changed the form");
+    let waits = |runs| here.hub.edit(&thread.id, |r| r.thread.runs = runs).unwrap();
+    waits(Some(Runs {
+        awaited: true,
+        ..Runs::default()
+    }));
+    let busy = go(&here, &far, &thread.id).unwrap_err();
+    assert!(busy.contains("Stop the agent first"), "a command still runs: {busy}");
+    waits(None);
     let at = Path::new(&thread.cwd);
     sh(
         at,

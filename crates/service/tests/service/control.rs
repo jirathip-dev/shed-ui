@@ -22,7 +22,7 @@ pub fn of(rig: &Rig, id: &str) -> Thread {
     rig.hub.world().thread(id).unwrap().clone()
 }
 
-fn now() -> u64 {
+pub fn now() -> u64 {
     shed_ui_service::now()
 }
 

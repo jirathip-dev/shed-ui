@@ -117,6 +117,9 @@ pub enum ThreadCall {
     SetDefaults {
         defaults: Defaults,
     },
+    DontWait {
+        thread: String,
+    },
 }
 
 /// What a new thread starts with.

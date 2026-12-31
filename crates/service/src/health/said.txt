@@ -137,7 +137,7 @@ It is merged, but its branch is still there: …
 It waits for your answer, so it cannot be snoozed
 It was not a worktree
 It was to stay here after all
-Its agent was not told yet what became of its agents on other computers. Wait until it was
+Its agent was not told yet what became of its agents. Wait until it was
 Its branch is in use elsewhere
 Its moment has passed. Edit it to run again
 Its thread is archived. Bring it back, and settle it to have it out of the way

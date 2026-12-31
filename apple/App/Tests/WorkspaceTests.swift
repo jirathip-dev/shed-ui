@@ -42,10 +42,16 @@ nonisolated final class WorkspaceTests: XCTestCase {
         let allow = app.buttons["Allow once"]
         XCTAssertTrue(allow.waitForExistence(timeout: 20))
         shoot("3-approval")
+        let clock = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Working for'")).firstMatch
+        XCTAssertTrue(clock.exists)
+        XCTAssertGreaterThan(clock.frame.minY, app.scrollViews.staticTexts["Change the greeting"].firstMatch.frame.maxY)
         queue()
         allow.tap()
         XCTAssertTrue(app.staticTexts["Nothing is committed yet"].waitForExistence(timeout: 20))
         XCTAssertTrue(allow.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Worked for'")).firstMatch.waitForExistence(timeout: 10))
+        XCTAssertTrue(clock.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Thinking"].waitForNonExistence(timeout: 5))
         shoot("4-reply")
         table()
         let readers = app.buttons.matching(identifier: "Read aloud")

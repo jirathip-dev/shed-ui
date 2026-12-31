@@ -138,7 +138,6 @@ struct ThreadView: View {
                         if let approval = conversation.approval { ApprovalCard(thread: id, approval: approval) { panel = .pull($0) } }
                         SlimRows {
                             LinkRow()
-                            working(conversation.thread)
                             TeamRow(team: model.team(of: id), left: model.leftAtWork(id)) { panel = .team } keep: { model.letWork(id) }
                             SideChats(thread: conversation.thread)
                         }
@@ -160,24 +159,6 @@ struct ThreadView: View {
             ContentUnavailableView("This thread is not kept on this device", systemImage: "wifi.slash")
         } else {
             ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
-        }
-    }
-
-    @ViewBuilder private func working(_ thread: Thread) -> some View {
-        if thread.status == .working || thread.status == .starting {
-            HStack(spacing: 8) {
-                ProgressView().controlSize(.small)
-                if thread.status == .starting {
-                    Text("Starting the agent")
-                } else {
-                    TimelineView(.periodic(from: .now, by: 1)) { _ in
-                        Text("Working for \(Elapsed.since(thread.workingSince))").monospacedDigit()
-                    }
-                }
-                Spacer()
-            }
-            .font(.caption)
-            .foregroundStyle(Tone.muted)
         }
     }
 

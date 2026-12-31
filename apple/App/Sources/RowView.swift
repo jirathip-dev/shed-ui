@@ -20,10 +20,12 @@ extension Row {
 struct RowView: View, Equatable {
     let row: Row
     let cwd: String
+    /// What the agent does now, when this row is where it shows.
+    var doing: Doing?
     let toggle: (UInt64) -> Void
 
     nonisolated static func == (a: Self, b: Self) -> Bool {
-        a.row == b.row && a.cwd == b.cwd
+        a.row == b.row && a.cwd == b.cwd && a.doing == b.doing
     }
 
     var body: some View {
@@ -33,7 +35,15 @@ struct RowView: View, Equatable {
         case let .assistant(id, text):
             VStack(alignment: .leading, spacing: 6) {
                 MessageView(text: text, id: id)
-                AnswerTools(id: id, text: text)
+                // the line stands where the buttons will be, so nothing moves when they come
+                ZStack(alignment: .leading) {
+                    Text(verbatim: " ").font(.footnote).hidden()
+                    AnswerTools(id: id, text: text)
+                        .opacity(doing == nil ? 1 : 0)
+                        .disabled(doing != nil)
+                        .accessibilityHidden(doing != nil)
+                    if let doing { StepLine(doing) }
+                }
             }
         case let .worked(id, label, open):
             Button { toggle(id) } label: {
@@ -43,21 +53,14 @@ struct RowView: View, Equatable {
                 }
             }
             .buttonStyle(.plain)
-        case let .tools(id, label, tools, open, running):
+        case let .tools(id, label, tools, open, _):
             VStack(alignment: .leading, spacing: 8) {
                 Button { toggle(id) } label: {
-                    HStack(spacing: 7) {
-                        if running {
-                            ProgressView().controlSize(.mini)
-                        } else {
-                            Image(systemName: ToolView.symbol(tools.first?.kind ?? "")).foregroundStyle(Tone.faint)
-                        }
-                        FoldLabel(text: label.replacing("\(cwd)/", with: ""), open: open)
-                        if tools.contains(where: { $0.status == "failed" }) {
-                            Text("failed").foregroundStyle(Tone.bad)
-                        }
-                    }
-                    .font(.footnote)
+                    StepLine(
+                        icon: doing?.icon ?? ToolView.symbol(tools.first?.kind ?? ""),
+                        text: doing?.text ?? label.replacing("\(cwd)/", with: ""),
+                        glows: doing?.glows ?? false, open: open, failed: doing == nil && tools.contains { $0.status == "failed" }
+                    )
                 }
                 .buttonStyle(.plain)
                 if open {
@@ -175,7 +178,7 @@ struct ToolView: View {
             HStack(spacing: 7) {
                 Image(systemName: Self.symbol(tool.kind))
                     .foregroundStyle(tool.status == "failed" ? Tone.bad : toolEnded(tool: tool) ? Tone.faint : Tone.info)
-                Text(tool.title.isEmpty ? tool.kind : tool.title.replacing("\(cwd)/", with: "")).lineLimit(2)
+                Text(tool.name(in: cwd)).lineLimit(2)
                 if let code = tool.exit, code != 0 {
                     Text("exit \(code)").foregroundStyle(Tone.bad)
                 }

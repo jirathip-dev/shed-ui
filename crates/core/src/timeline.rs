@@ -206,8 +206,8 @@ impl Noise {
         items.iter().filter(|i| self.keeps(i, live)).cloned().collect()
     }
 
-    fn unended(self, turn: &[Item], over: bool) -> Vec<Item> {
-        let mut kept = self.of(turn, !over);
+    fn unended(self, turn: &[Item], over: bool, live: bool) -> Vec<Item> {
+        let mut kept = self.of(turn, live);
         let said = |i: &&Item| matches!(&i.body, Body::Assistant { text } if !text.trim().is_empty());
         if self == Self::Zen
             && over
@@ -218,6 +218,10 @@ impl Noise {
         }
         kept
     }
+}
+
+fn runs_on(rest: &[Item]) -> bool {
+    !rest.iter().any(|i| matches!(i.body, Body::TurnEnd { .. }))
 }
 
 /// The rows a thread shows. `open` holds the ids of the folds the reader opened.
@@ -239,9 +243,9 @@ pub fn rows(items: &[Item], open: &BTreeSet<u64>, noise: Noise) -> Vec<Row> {
             .iter()
             .rposition(|i| matches!(i.body, Body::Tool(_) | Body::Plan { .. }));
         let (Some((id, secs)), Some(last)) = (end, last_work) else {
-            let live = end.is_none();
-            if live {
-                work(&noise.unended(turn, !rest.is_empty()), open, true, &mut out);
+            if end.is_none() {
+                let live = runs_on(rest);
+                work(&noise.unended(turn, !rest.is_empty(), live), open, live, &mut out);
             } else {
                 work(turn, open, false, &mut out);
             }
@@ -255,7 +259,7 @@ pub fn rows(items: &[Item], open: &BTreeSet<u64>, noise: Noise) -> Vec<Row> {
         work(head, open, false, &mut out);
         let mute = noise == Noise::Zen && reply.iter().any(|i| matches!(i.body, Body::Assistant { .. }));
         let done = if noise == Noise::Zen && !mute {
-            noise.unended(done, true)
+            noise.unended(done, true, false)
         } else {
             noise.of(done, false)
         };
@@ -323,6 +327,29 @@ mod tests {
         let rows = rows(&turn(), &BTreeSet::new(), Noise::All);
         assert_eq!(rows.len(), 4);
         assert!(matches!(&rows[2], Row::Tools { label, running: true, .. } if label == "Read 1 file, ran 1 command"));
+    }
+
+    #[test]
+    fn a_step_runs_on_when_a_message_joins_and_not_after_the_turn() {
+        let runs = |items: &[Item]| {
+            [Noise::All, Noise::Failed].map(|noise| {
+                let rows = rows(items, &BTreeSet::new(), noise);
+                rows.iter().any(|r| matches!(r, Row::Tools { running: true, .. }))
+            })
+        };
+        let mut items = turn();
+        items.push(item(6, user("and this")));
+        assert_eq!(runs(&items), [true, true]);
+        items.push(item(
+            7,
+            Body::TurnEnd {
+                secs: 20,
+                reason: "cancelled".into(),
+            },
+        ));
+        assert_eq!(runs(&items), [false, false]);
+        items.push(item(8, user("next")));
+        assert_eq!(runs(&items), [false, false]);
     }
 
     #[test]

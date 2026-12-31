@@ -20,7 +20,8 @@ struct TalkView: View {
     @State private var atEnd = true
     @State private var searches = 0
 
-    private static let rows = "rows"
+    nonisolated private static let rows = "rows"
+    private static let gap: CGFloat = 14
     private static let batch = 30
     private static let most = 120
 
@@ -31,13 +32,16 @@ struct TalkView: View {
     }
 
     var body: some View {
-        let from = from
+        let (from, asked, doing, last) = (from, conversation.asked, conversation.doing, conversation.rows.last?.key)
         ScrollViewReader { place in
             ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
+                VStack(alignment: .leading, spacing: Self.gap) {
                     ForEach(conversation.rows[from...], id: \.key) { row in
-                        RowView(row: row, cwd: conversation.thread.cwd) { model.toggle($0) }.equatable()
-                            .onGeometryChange(for: Extent.self) { Extent($0.frame(in: .named(Self.rows))) } action: { was, now in grew(was, now) }
+                        said(row, doing: row.key == last ? doing : nil)
+                        if row.key == asked { clock(row.key) }
+                    }
+                    if let doing, conversation.rows.last?.holdsDoing != true {
+                        StepLine(doing).accessibilityElement(children: .combine)
                     }
                 }
                 .padding(16)
@@ -72,11 +76,30 @@ struct TalkView: View {
                 atEnd = steps < 1
             }
             .onChange(of: conversation.rows.map(\.key), initial: true) { before, now in begin(before, now) }
+            .onChange(of: asked) { was, _ in stopped(was) }
             .task(id: Search(goal: model.goal, all: conversation.live)) { await go(to: model.goal, in: place) }
         }
         .defaultScrollAnchor(.bottom)
         .defaultScrollAnchor(.bottom, for: .sizeChanges)
         .scrollDismissesKeyboard(.interactively)
+    }
+
+    private func said(_ row: Row, doing: Doing?) -> some View {
+        RowView(row: row, cwd: conversation.thread.cwd, doing: row.holdsDoing ? doing : nil) { model.toggle($0) }.equatable()
+            .onGeometryChange(for: Extent.self) { Extent($0.frame(in: .named(Self.rows))) } action: { was, now in grew(by: now.height - was.height, from: now.bottom - now.height + was.height) }
+    }
+
+    private func clock(_ message: String) -> some View {
+        ClockRow(since: conversation.thread.status == .starting ? nil : conversation.thread.workingSince)
+            .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Self.rows)) } action: { sight.clocks[message] = $0 }
+    }
+
+    /// The time under a message went without the row that takes its place, so what lies below moves up.
+    private func stopped(_ message: String?) {
+        guard let message, let clock = sight.clocks.removeValue(forKey: message) else { return }
+        let rows = conversation.rows
+        if let at = rows.firstIndex(where: { $0.key == message }), rows.indices.contains(at + 1), rows[at + 1].isWorked { return }
+        grew(by: -clock.height - Self.gap, from: clock.maxY)
     }
 
     /// Keep the first row, or the nearest one after it when rows folded together. At the end only the latest rows stay.
@@ -101,11 +124,10 @@ struct TalkView: View {
         start(at: near.from - Self.batch, of: conversation.rows)
     }
 
-    /// A picture that loads above the reader would push down what they read.
-    private func grew(_ was: Extent, _ now: Extent) {
+    /// A picture that loads above the reader would push down what they read. `end` is where the row ended before.
+    private func grew(by more: CGFloat, from end: CGFloat) {
         let place = due ?? sight.above
-        let more = now.height - was.height
-        guard still, moved, !atEnd, held == nil, searches == 0, abs(more) >= 1, now.bottom - more < place else { return }
+        guard still, moved, !atEnd, held == nil, searches == 0, abs(more) >= 1, end < place else { return }
         let goal = place + more
         due = goal
         spot.scrollTo(y: goal)
@@ -114,6 +136,8 @@ struct TalkView: View {
     /// How far down the reader is. Nothing is drawn again for it.
     private final class Sight {
         var above: CGFloat = 0
+        /// Where the time under a message stands. For a moment there are two, when a second message joins the turn.
+        var clocks: [String: CGRect] = [:]
     }
 
     /// The height of a row, and where it ends. Only the height counts as a change.

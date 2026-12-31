@@ -44,14 +44,16 @@ pub fn until<T>(what: &str, mut check: impl FnMut() -> Option<T>) -> T {
                 late.store(true, Ordering::SeqCst);
             }
         });
+        let mut look = Duration::from_millis(1);
         loop {
             let heard = *BELL.0.lock().unwrap();
             if let Some(found) = check() {
                 return found;
             }
             let rings = BELL.0.lock().unwrap();
-            drop(BELL.1.wait_timeout_while(rings, LOOK, |now| *now == heard).unwrap());
+            drop(BELL.1.wait_timeout_while(rings, look, |now| *now == heard).unwrap());
             assert!(!late.load(Ordering::SeqCst), "timed out: {what}");
+            look = (look * 2).min(LOOK);
         }
     })
 }

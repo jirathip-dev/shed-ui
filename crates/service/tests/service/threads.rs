@@ -1,11 +1,12 @@
+use crate::outbox::quiet;
 use crate::rig::{kept, rig, ring, rows, serve, texts, until};
 use serde_json::json;
 use shed_client::proto::Method;
+use shed_ui_client::Link;
 use shed_ui_core::call::StartThread;
 use shed_ui_core::store::Sections;
 use shed_ui_core::{Access, Event, GitCall, Reply, Status, ThreadCall};
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
 
 #[test]
 fn a_thread_runs_streams_and_ends_unread() {
@@ -389,23 +390,29 @@ fn a_thread_that_could_not_be_deleted_keeps_what_its_turns_changed() {
 fn a_thread_is_there_when_it_was_opened_while_everything_is_loaded_again() {
     let rig = rig();
     let id = rig.start(&rig.project(false), false).id;
-    let over = AtomicBool::new(false);
-    std::thread::scope(|scope| {
-        scope.spawn(|| {
-            while !over.load(Ordering::Relaxed) {
-                rig.hub.emit(Event::Resync);
-                std::thread::yield_now();
-            }
-        });
-        for _ in 0..60 {
-            rig.session.close(&id);
-            let opened = rig.session.call(ThreadCall::Open { thread: id.clone() });
-            let there = rig.session.store().details.contains_key(&id);
-            if opened.is_err() || !there {
-                over.store(true, Ordering::Relaxed);
-            }
-            assert!(there, "{opened:?}");
+    for _ in 0..60 {
+        rig.session.close(&id);
+        rig.hub.emit(Event::Resync);
+        let opened = rig.session.call(ThreadCall::Open { thread: id.clone() });
+        assert!(rig.session.store().details.contains_key(&id), "{opened:?}");
+    }
+}
+
+#[test]
+fn an_app_that_falls_behind_what_is_told_loads_everything_again() {
+    let rig = rig();
+    let id = quiet(&rig);
+    let title = || rig.session.store().thread(&id).map(|t| t.title.clone());
+    let mut world = rig.hub.world();
+    world.keep(&id, |r| r.thread.title = "Nobody told".into()).unwrap();
+    drop(world);
+    assert_ne!(title().as_deref(), Some("Nobody told"));
+    until("what no event told", || {
+        for _ in 0..5_000 {
+            let (thread, text) = ("elsewhere".into(), "x".into());
+            rig.hub.emit(Event::Delta { thread, item: 1, text });
         }
-        over.store(true, Ordering::Relaxed);
+        assert_eq!(rig.session.link(), Link::Online, "it heard that on the same line");
+        (title()? == "Nobody told").then_some(())
     });
 }

@@ -120,7 +120,7 @@ struct QuestionCard: View {
     }
 
     private func decline() {
-        tell(.thread(.answer(thread: thread, approval: approval.id, choice: "decline")))
+        tell(.thread(.answer(thread: thread, approval: approval.id, asking: approval.asking, choice: "decline")))
     }
 
     private func tell(_ command: Command) {

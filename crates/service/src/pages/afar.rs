@@ -190,11 +190,7 @@ impl Hub {
     fn answer_there(&self, computer: &Computer, thread: &str, args: &Args) -> Result<Outcome, Error> {
         let mut given = json!({"thread": thread, "asks": args.need("asks")?, "choice": args.get("choice")});
         if let Some(given) = given.as_object_mut() {
-            if !args.get("asking").is_empty() {
-                let asking = args
-                    .get("asking")
-                    .parse::<u64>()
-                    .map_err(|_| Error(crate::own::OVER.into()))?;
+            if let Some(asking) = args.asking()? {
                 given.insert("asking".into(), asking.into());
             }
             if args.get("choice").is_empty() {

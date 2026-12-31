@@ -210,6 +210,7 @@ impl Approval {
     #[must_use]
     pub fn reply(&self, thread: &str, given: &[Arg]) -> PageCall {
         let args = written(given, "thread", thread);
+        let args = written(&args, "asking", self.asking.to_string());
         PageCall::Act {
             act: "ask.fill".into(),
             args: written(&args, "ask", self.id.clone()),
@@ -394,6 +395,7 @@ mod tests {
     fn the_answers_go_out_with_the_thread_and_the_card() {
         let card = Approval {
             id: "a1".into(),
+            asking: 7,
             ..Approval::default()
         };
         let PageCall::Act { act, args } = card.reply("t1", &colour().tap(&[], "1")) else {
@@ -401,8 +403,8 @@ mod tests {
         };
         let of = |key| filled(&args, key);
         assert_eq!(
-            (act.as_str(), of("thread"), of("ask"), of("colour")),
-            ("ask.fill", "t1", "a1", "1")
+            (act.as_str(), of("thread"), of("ask"), of("asking"), of("colour")),
+            ("ask.fill", "t1", "a1", "7", "1")
         );
     }
 }

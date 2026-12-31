@@ -6,6 +6,7 @@ use shed_ui_core::{Action, Arg, Block, Glyph, Input, InputKind, Outcome, Page, P
 
 use super::ENTRIES;
 use crate::hub::Hub;
+use crate::own::OVER;
 use crate::{Error, fail};
 
 type Show = fn(&Arc<Hub>, &str) -> Result<Page, Error>;
@@ -38,6 +39,14 @@ impl Args {
 
     pub fn on(&self, key: &str) -> bool {
         self.get(key) == "true"
+    }
+
+    /// The number of the asking that is answered. None when nobody says it.
+    pub fn asking(&self) -> Result<Option<u64>, Error> {
+        match self.get("asking") {
+            "" => Ok(None),
+            number => number.parse().map(Some).map_err(|_| Error(OVER.into())),
+        }
     }
 
     /// The names of the switches that are on.
@@ -166,7 +175,10 @@ impl Hub {
         crate::gone::refuse_act(act, &args)?;
         let (head, verb) = act.split_once('.').unwrap_or((act, ""));
         if head == "ask" {
-            self.fill_ask(args.need("thread")?, args.need("ask")?, args.0.clone())?;
+            let (thread, ask) = (args.need("thread")?, args.need("ask")?);
+            let of_tool = self.world().is_of_tool(thread, ask);
+            let asking = if of_tool { None } else { args.asking()? };
+            self.fill_ask(thread, (ask, asking), args.0.clone())?;
             return Ok(done("Given to the agent"));
         }
         let known = ENTRIES.iter().flat_map(|e| e.acts).find(|(name, _)| *name == head);

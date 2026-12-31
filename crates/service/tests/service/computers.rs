@@ -228,7 +228,7 @@ fn an_agent_asks_for_a_link_and_hears_of_it() {
     assert!(agent.call("computer_link", &json!({"name": "Studio"})).0);
     let card = until("the card", || here.detail(&id).approval);
     assert_eq!(card.tool, "Link Studio?");
-    let Reply::Outcome { outcome } = here.hub.answer(&id, &card.id, "fill").unwrap() else {
+    let Reply::Outcome { outcome } = here.hub.answer(&id, (&card.id, Some(card.asking)), "fill").unwrap() else {
         panic!()
     };
     let both = outcome

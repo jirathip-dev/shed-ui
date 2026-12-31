@@ -360,6 +360,7 @@ fn an_answer_to_an_old_card_of_a_guest_answers_no_question_of_the_agent() {
         rig.session.call(ThreadCall::Answer {
             thread,
             approval,
+            asking: None,
             choice,
         })
     };

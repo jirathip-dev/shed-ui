@@ -139,6 +139,7 @@ fn an_agent_asks_to_move_and_a_message_keeps_it_here() {
         let answer = ThreadCall::Answer {
             thread: id.clone(),
             approval: card.id,
+            asking: None,
             choice: "fill".into(),
         };
         let Reply::Outcome { outcome } = here.call(answer) else {

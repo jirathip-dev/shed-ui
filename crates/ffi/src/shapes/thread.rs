@@ -43,6 +43,7 @@ pub enum ThreadCall {
     Answer {
         thread: String,
         approval: String,
+        asking: Option<u64>,
         choice: String,
     },
     SetAgent {

@@ -134,6 +134,7 @@ fn opened(rig: &Rig, id: &str, card: String) -> String {
     let answer = ThreadCall::Answer {
         thread: id.to_owned(),
         approval: card,
+        asking: None,
         choice: "fill".into(),
     };
     let Reply::Outcome { outcome } = rig.call(answer) else {

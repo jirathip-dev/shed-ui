@@ -290,6 +290,7 @@ fn an_agent_asks_before_it_uses_a_real_phone() {
         rig.call(ThreadCall::Answer {
             thread: thread.clone(),
             approval: asked.id,
+            asking: None,
             choice: "fill".into(),
         });
         asking.join().unwrap()

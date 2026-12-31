@@ -91,7 +91,10 @@ fn an_old_linked_button_and_form_cannot_answer_the_same_question_again() {
         .ask
         .unwrap()
         .arg("field question_0_custom", "Green");
-    there.hub.answer(&id, &first.id, "pick:0").unwrap();
+    there
+        .hub
+        .answer(&id, (&first.id, Some(first.asking)), "pick:0")
+        .unwrap();
     there.emit(&id, colour("q1"));
     let next = until("asked again", || {
         there.detail(&id).approval.filter(|a| a.asking > first.asking)
@@ -265,7 +268,10 @@ fn a_permission_hiding_a_question_does_not_make_it_news_again() {
         there.hub.edit(&id, |r| r.thread.status = status).unwrap();
         assert_eq!(alerts(), 2);
     }
-    there.hub.answer(&id, &first.id, "pick:0").unwrap();
+    there
+        .hub
+        .answer(&id, (&first.id, Some(first.asking)), "pick:0")
+        .unwrap();
     there.emit(&id, colour("q2"));
     until("a new question", || {
         there.detail(&id).approval.filter(|a| a.asking > permission.asking)
@@ -311,7 +317,10 @@ fn a_phone_hears_the_same_question_again_only_when_asked_anew() {
     assert_eq!(look(), 0);
     there.hub.edit(&id, |r| r.thread.title = "Changed".into()).unwrap();
     assert_eq!(look(), 0);
-    there.hub.answer(&id, &first.id, "pick:0").unwrap();
+    there
+        .hub
+        .answer(&id, (&first.id, Some(first.asking)), "pick:0")
+        .unwrap();
     there.emit(&id, colour("q1"));
     until("the next asking", || {
         there.detail(&id).approval.filter(|a| a.asking > first.asking)

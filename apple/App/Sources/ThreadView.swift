@@ -287,7 +287,7 @@ struct ApprovalCard: View {
     private func answer(_ choice: String) {
         sent = true
         Task {
-            let reply = await model.ask(.thread(.answer(thread: thread, approval: approval.id, choice: choice)))
+            let reply = await model.ask(.thread(.answer(thread: thread, approval: approval.id, asking: approval.asking, choice: choice)))
             var stays = reply == nil
             if case let .outcome(outcome)? = reply {
                 if let form = outcome.ask { asking = Asked(action: form, note: outcome.text) }

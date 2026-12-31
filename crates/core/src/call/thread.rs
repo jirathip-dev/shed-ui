@@ -47,6 +47,8 @@ pub enum ThreadCall {
     Answer {
         thread: String,
         approval: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        asking: Option<u64>,
         choice: String,
     },
     SetAgent {

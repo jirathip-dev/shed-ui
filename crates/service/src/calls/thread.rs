@@ -68,8 +68,9 @@ impl Hub {
             ThreadCall::Answer {
                 thread,
                 approval,
+                asking,
                 choice,
-            } => self.answer(&thread, &approval, &choice),
+            } => self.answer(&thread, (&approval, asking), &choice),
             ThreadCall::SetAgent { thread, agent, model } => self.set_agent(&thread, agent, model),
             ThreadCall::SetModel { thread, model } => self.set_model(&thread, model),
             ThreadCall::SetEffort { thread, effort } => self.set_effort(&thread, effort),
@@ -147,9 +148,15 @@ impl Hub {
         self.snooze(thread, Some(until), once)
     }
 
-    /// Answer what the agent of a thread asks.
-    pub fn answer(self: &Arc<Self>, thread: &str, approval: &str, choice: &str) -> Result<Reply, Error> {
-        self.answer_when(thread, approval, choice, &|_| Ok(()))
+    /// Answer what the agent of a thread asks. The number is that of the asking on the card. None when the app does not say it.
+    pub fn answer(
+        self: &Arc<Self>,
+        thread: &str,
+        (approval, asking): (&str, Option<u64>),
+        choice: &str,
+    ) -> Result<Reply, Error> {
+        let may = |world: &World| world.still_asks(thread, approval, asking);
+        self.answer_when(thread, approval, choice, &may)
     }
 
     pub(crate) fn answer_when(

@@ -6,6 +6,7 @@ use shed_ui_service::now;
 use crate::charge::{news, without_done};
 use crate::control::{LATE, LATER, control, done, hears, of, silent};
 use crate::late::handed;
+use crate::own::{self, Agent, busy};
 use crate::rig::{Rig, kept, rig, serve, until};
 
 fn question(id: &str, says: &str) -> serde_json::Value {
@@ -292,9 +293,19 @@ fn answers(rig: &Rig) -> Vec<String> {
 }
 
 fn choose(rig: &Rig, thread: &str, card: &str, choice: &str) -> Result<Reply, shed_ui_client::Error> {
+    choose_as(rig, thread, (card, None), choice)
+}
+
+fn choose_as(
+    rig: &Rig,
+    thread: &str,
+    (card, asking): (&str, Option<u64>),
+    choice: &str,
+) -> Result<Reply, shed_ui_client::Error> {
     rig.session.call(ThreadCall::Answer {
         thread: thread.into(),
         approval: card.into(),
+        asking,
         choice: choice.into(),
     })
 }
@@ -374,10 +385,21 @@ fn a_question_keeps_the_id_of_its_card_through_a_start_and_an_old_card_stays_ref
     let answer = ThreadCall::Answer {
         thread: one,
         approval: old,
+        asking: None,
         choice: "decline".into(),
     };
     let no = session.call(answer).unwrap_err().to_string();
     assert!(no.contains("your answer went to nobody"), "{no}");
+}
+
+fn allowed(rig: &Rig) -> Vec<String> {
+    let sent = rig.shed.seen().into_iter().filter(|(m, _)| *m == Method::Send);
+    let inputs = sent.flat_map(|(_, p)| unframe(p["text"].as_str().unwrap_or_default()).unwrap_or_default());
+    let named = inputs.filter_map(|i| match i {
+        Input::Approve { request, .. } => request,
+        _ => None,
+    });
+    named.collect()
 }
 
 #[test]
@@ -395,20 +417,39 @@ fn a_permission_is_not_given_to_another_command_under_the_same_id() {
     let old = wants("ls");
     let new = wants("rm notes");
     assert_eq!((old.as_str(), wants("rm notes") == new), ("7", true));
-    let given = || {
-        let sent = rig.shed.seen().into_iter().filter(|(m, _)| *m == Method::Send);
-        let inputs = sent.flat_map(|(_, p)| unframe(p["text"].as_str().unwrap_or_default()).unwrap_or_default());
-        let named = inputs.filter_map(|i| match i {
-            Input::Approve { request, .. } => request,
-            _ => None,
-        });
-        named.collect::<Vec<_>>()
-    };
     let no = choose(&rig, &one, &old, "yes").unwrap_err().to_string();
     assert!(no.contains("your answer went to nobody"), "{no}");
-    assert_eq!(given(), [""; 0]);
+    assert_eq!(allowed(&rig), [""; 0]);
     choose(&rig, &one, &new, "yes").unwrap();
-    assert_eq!(given(), ["7"]);
+    assert_eq!(allowed(&rig), ["7"]);
+}
+
+#[test]
+fn an_old_card_does_not_give_the_same_permission_again() {
+    let rig = rig();
+    let one = opens(&rig);
+    let wants = || {
+        let options = json!([{"id": "yes", "name": "Yes", "kind": "allow_once"}]);
+        rig.emit(
+            &one,
+            json!({"event": "approval_request", "id": "7", "tool": "ls", "options": options}),
+        );
+        card(&rig, &one, "ls")
+    };
+    let old = wants();
+    rig.emit(&one, json!({"event": "approved", "id": "7", "option": "yes"}));
+    until("no card", || {
+        rig.hub.world().live(&one).unwrap().waiting().is_none().then_some(())
+    });
+    let new = wants();
+    assert_eq!(old.id, new.id);
+    let no = choose_as(&rig, &one, (&old.id, Some(old.asking)), "yes")
+        .unwrap_err()
+        .to_string();
+    assert!(no.contains("your answer went to nobody"), "{no}");
+    assert_eq!(allowed(&rig), [""; 0]);
+    choose_as(&rig, &one, (&new.id, Some(new.asking)), "yes").unwrap();
+    assert_eq!(allowed(&rig), ["7"]);
 }
 
 #[test]
@@ -438,4 +479,29 @@ fn a_question_whose_end_was_told_is_news_when_it_is_open_again() {
         assert!(said.contains("needs the person: Which hall?"), "{said}");
         assert_eq!(said.matches("needs the person").count(), news, "{said}");
     }
+}
+
+#[test]
+fn a_secret_may_have_the_name_that_the_number_of_an_asking_has() {
+    let rig = rig();
+    let id = busy(&rig);
+    let agent = Agent::of(&rig, &id);
+    let wants = json!({"title": "A word", "reason": "To go on", "names": ["asking"]});
+    let (filled, given) = std::thread::scope(|scope| {
+        let waiting = scope.spawn(|| agent.call("ask_secret", &wants));
+        let ask = own::card(&rig, &id);
+        let sent = [("thread", id.as_str()), ("ask", &ask), ("asking", "words")];
+        let filled = rig.act("ask.fill", &sent);
+        if filled.is_err() {
+            rig.call(ThreadCall::Answer {
+                thread: id.clone(),
+                approval: ask.clone(),
+                asking: None,
+                choice: "decline".into(),
+            });
+        }
+        (filled.map(drop), waiting.join().unwrap())
+    });
+    filled.unwrap();
+    assert!(given.0 && given.1.contains("asking: /"), "{}", given.1);
 }

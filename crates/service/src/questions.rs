@@ -194,8 +194,9 @@ fn input(field: &QuestionField, alone: bool) -> Input {
     input
 }
 
-fn form(thread: &str, id: &str, q: &Question) -> Action {
+fn form(thread: &str, (id, asking): (&str, u64), q: &Question) -> Action {
     let form = Action::new("Answer", "ask.fill").arg("thread", thread).arg("ask", id);
+    let form = form.arg("asking", asking.to_string());
     let inputs = q.fields.iter().map(|f| input(f, q.fields.len() == 1));
     inputs.fold(form, Action::input)
 }
@@ -260,7 +261,7 @@ impl Live {
                 n
             }
         };
-        let new = Ask::of_agent(q.clone(), card(id.clone(), asking, q), form(thread, &id, q));
+        let new = Ask::of_agent(q.clone(), card(id.clone(), asking, q), form(thread, (&id, asking), q));
         match old {
             Some(old) => *old = new,
             None => self.asks.push(new),

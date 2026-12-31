@@ -94,6 +94,29 @@ impl Live {
     }
 }
 
+impl World {
+    /// Refuse an answer to an asking that is over, also when the same was asked again since. An answer without a number passes.
+    pub fn still_asks(&self, thread: &str, ask: &str, asking: Option<u64>) -> Result<(), Error> {
+        if asking.is_none() {
+            return Ok(());
+        }
+        let live = self.threads.get(thread).ok_or_else(|| Error(OVER.into()))?;
+        let own = live.asks.iter().find(|a| a.is(ask)).map(Ask::asking);
+        let permission = live.record.approval.as_ref().filter(|a| a.id == ask);
+        if own.or_else(|| permission.map(|a| a.asking)) == asking {
+            Ok(())
+        } else {
+            fail(OVER)
+        }
+    }
+
+    /// Whether this is the card of a tool. No other card ever gets its id, and its form has names of its own.
+    pub fn is_of_tool(&self, thread: &str, ask: &str) -> bool {
+        let of_tool = |a: &Ask| a.is(ask) && a.question().is_none();
+        self.threads.get(thread).is_some_and(|l| l.asks.iter().any(of_tool))
+    }
+}
+
 impl Hub {
     pub fn change_asks<T>(&self, id: &str, change: impl FnOnce(&mut Live) -> T) -> Result<T, Error> {
         self.change_asks_when(id, &|_| Ok(()), change)
@@ -239,8 +262,8 @@ impl Hub {
         Ok(Some(Reply::Done))
     }
 
-    pub fn fill_ask(&self, thread: &str, ask: &str, args: Vec<Arg>) -> Result<(), Error> {
-        self.fill_when(thread, ask, args, &|_| Ok(()))
+    pub fn fill_ask(&self, thread: &str, (ask, asking): (&str, Option<u64>), args: Vec<Arg>) -> Result<(), Error> {
+        self.fill_when(thread, ask, args, &|world| world.still_asks(thread, ask, asking))
     }
 
     pub(crate) fn fill_when(

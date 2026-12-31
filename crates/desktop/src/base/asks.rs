@@ -175,6 +175,7 @@ impl Card {
         let call = ThreadCall::Answer {
             thread: self.thread.clone(),
             approval: self.approval.id.clone(),
+            asking: Some(self.approval.asking),
             choice,
         };
         self.reply(call, window, cx);

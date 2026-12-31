@@ -33,6 +33,7 @@ fn answer(rig: &Rig, id: &str, card: &Approval, choice: &str) -> Reply {
     rig.call(ThreadCall::Answer {
         thread: id.into(),
         approval: card.id.clone(),
+        asking: Some(card.asking),
         choice: choice.into(),
     })
 }
@@ -74,6 +75,61 @@ fn only_an_answered_question_gets_a_new_number_when_asked_again() {
     assert_eq!(answer(&rig, &id, &next, "pick:1"), Reply::Done);
     working(&rig, &id);
     assert_eq!(given(&rig).len(), 2);
+}
+
+#[test]
+fn an_old_card_and_form_cannot_answer_the_same_question_again() {
+    let rig = rig();
+    let (id, first) = asked(&rig, colour("q1"));
+    let old = form(&rig, &id, &first).arg("field question_0", "1");
+    let old: Vec<_> = old.args.iter().map(|a| (a.key.as_str(), a.value.as_str())).collect();
+    answer(&rig, &id, &first, "pick:0");
+    working(&rig, &id);
+    rig.emit(&id, colour("q1"));
+    let next = until("the same question again", || rig.detail(&id).approval);
+    assert_eq!(first.id, next.id);
+    let choose = |choice: &str| {
+        let call = ThreadCall::Answer {
+            thread: id.clone(),
+            approval: first.id.clone(),
+            asking: Some(first.asking),
+            choice: choice.into(),
+        };
+        rig.session.call(call)
+    };
+    let filled = first.reply(&id, &written(&[], "field question_0", "1"));
+    let refused = [
+        choose("pick:1").err(),
+        choose("decline").err(),
+        choose("fill").err(),
+        rig.session.call(filled).err(),
+        rig.act("ask.fill", &old).err(),
+    ];
+    for (at, why) in refused.into_iter().enumerate() {
+        let why = why.map_or_default(|w| w.to_string());
+        assert!(why.contains("your answer went to nobody"), "{at}: {why}");
+    }
+    assert_eq!(given(&rig).len(), 1);
+    assert_eq!(rig.detail(&id).approval.as_ref(), Some(&next));
+    rig.call(next.reply(&id, &written(&[], "field question_0", "1")));
+    assert_eq!(given(&rig)[1]["content"], json!({"question_0": "Red"}));
+    working(&rig, &id);
+}
+
+#[test]
+fn an_older_app_answers_without_the_number() {
+    let rig = rig();
+    let (id, card) = asked(&rig, colour("q1"));
+    let old = json!({"do": "answer", "thread": id, "approval": card.id, "choice": "pick:1"});
+    let old: ThreadCall = serde_json::from_value(old).unwrap();
+    assert_eq!(rig.call(old), Reply::Done);
+    working(&rig, &id);
+    rig.emit(&id, colour("q2"));
+    let next = until("the next card", || rig.detail(&id).approval);
+    let old = [("thread", id.as_str()), ("ask", &next.id), ("field question_0", "0")];
+    rig.act("ask.fill", &old).unwrap();
+    let given: Vec<_> = given(&rig).iter().map(|g| g["content"].clone()).collect();
+    assert_eq!(given, [json!({"question_0": "Red"}), json!({"question_0": "Blue"})]);
 }
 
 #[test]

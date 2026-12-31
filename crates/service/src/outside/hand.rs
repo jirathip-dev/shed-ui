@@ -31,20 +31,11 @@ pub const TOOL: Tool = Tool {
 fn answer(hub: &Arc<Hub>, who: &Outsider, given: &Value) -> Result<Said, Error> {
     let (thread, asks) = (text(given, "thread"), text(given, "asks"));
     let form = given.get("form");
+    let number = |asking: &Value| asking.as_u64().ok_or_else(|| Error(OVER.into()));
+    let asking = given.get("asking").map(number).transpose()?;
     let may = |world: &World| {
         who.current(world, ANSWER, thread)?;
-        let Some(number) = given.get("asking") else {
-            return Ok(());
-        };
-        let live = world.threads.get(thread).ok_or_else(|| Error(OVER.into()))?;
-        let own = live.asks.iter().find(|a| a.is(asks)).map(crate::own::Ask::asking);
-        let permission = live.record.approval.as_ref().filter(|a| a.id == asks);
-        let open = own.or_else(|| permission.map(|a| a.asking));
-        if open.is_some() && open == number.as_u64() {
-            Ok(())
-        } else {
-            fail(OVER)
-        }
+        world.still_asks(thread, asks, asking)
     };
     {
         let mut world = hub.world();

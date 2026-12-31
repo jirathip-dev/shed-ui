@@ -66,11 +66,11 @@ impl Agent {
     }
 }
 
-fn card(rig: &Rig, id: &str) -> String {
+pub fn card(rig: &Rig, id: &str) -> String {
     until("the card", || rig.detail(id).approval.map(|a| a.id))
 }
 
-fn busy(rig: &Rig) -> String {
+pub fn busy(rig: &Rig) -> String {
     let id = rig.start(&rig.project(false), false).id;
     rig.emit(
         &id,
@@ -108,6 +108,7 @@ fn an_agent_gets_a_secret_in_a_private_file_and_nobody_else_can_ask() {
         let answer = ThreadCall::Answer {
             thread: id.clone(),
             approval: ask.clone(),
+            asking: None,
             choice: "fill".into(),
         };
         let Reply::Outcome { outcome } = rig.call(answer) else {
@@ -126,8 +127,7 @@ fn an_agent_gets_a_secret_in_a_private_file_and_nobody_else_can_ask() {
         (waiting.join().unwrap(), thread.asks)
     });
     assert_eq!(asks.as_deref(), Some("Staging token"));
-    let path = given.1.lines().find_map(|l| l.strip_prefix("TOKEN: ")).unwrap();
-    let path = PathBuf::from(path);
+    let path = PathBuf::from(given.1.lines().find_map(|l| l.strip_prefix("TOKEN: ")).unwrap());
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "s3cret");
     assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
     assert!(given.0 && given.1.contains("USER: left empty") && !given.1.contains("s3cret"));
@@ -176,6 +176,7 @@ fn an_agent_hears_that_the_person_declined_or_the_turn_ended() {
             rig.call(ThreadCall::Answer {
                 thread: id.clone(),
                 approval: ask.to_owned(),
+                asking: None,
                 choice: "decline".into(),
             });
         },
@@ -363,6 +364,7 @@ fn an_agent_uses_the_page_beside_its_thread_and_asks_before_a_new_site() {
         rig.call(ThreadCall::Answer {
             thread: id.clone(),
             approval: card.id,
+            asking: None,
             choice: "decline".into(),
         });
         waiting.join().unwrap()
@@ -375,6 +377,7 @@ fn an_agent_uses_the_page_beside_its_thread_and_asks_before_a_new_site() {
         rig.call(ThreadCall::Answer {
             thread: id.clone(),
             approval: card(&rig, &id),
+            asking: None,
             choice: "fill".into(),
         });
         let run = page(&rig, other, "2");

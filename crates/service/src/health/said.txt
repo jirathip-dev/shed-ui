@@ -87,14 +87,17 @@ A message came in meanwhile, so the thread stays here
 A message started the agent again, so nothing went back
 A project has that folder already
 A side chat stays with its thread
+A stop in this thread is not settled yet
 A thread needs a title
 A worktree needs a git repository
 A worktree needs a project
 A … has no such state here
 An agent works in that folder
 An issue is only closed or opened again: say close or reopen
+Another agent stopped this turn
 Another server answered. Start again in shed-ui
 Another thread took that folder just now. Try again
+Another turn began since then
 Anvil cannot do that
 Anvil has no owners. Give the name alone
 Ask for a review on Azure DevOps itself
@@ -393,6 +396,7 @@ This app sent no proof that the answer is for it
 This app wants to go back to an address it did not name before
 This archive cannot be opened here
 This branch follows no branch on the remote yet
+This call cannot go on
 This computer could not sign with that key
 This computer does not know … yet. Run ssh … once in a terminal and check its key
 This computer does not tell which programs run here, so their ports are not known
@@ -446,6 +450,7 @@ What was not pushed is larger than 50 MB. Push the branch first
 With this link that computer only changes threads it started itself
 git could not write …
 shed and the service cannot be ended here
+shed did not answer
 shed did not say to the end what happened meanwhile
 shed does not know that agent
 shed is not installed on …. Install it there first

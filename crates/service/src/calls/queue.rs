@@ -30,8 +30,10 @@ pub struct Silence {
 /// Whether shed surely did not get what was sent.
 pub fn never_went(e: &shed_client::Error) -> bool {
     match e {
-        shed_client::Error::Io { source, .. } => {
-            matches!(source.kind(), ErrorKind::NotFound | ErrorKind::ConnectionRefused)
+        shed_client::Error::Io { socket, source } => {
+            crate::shed::before_call(source)
+                || (!socket.as_os_str().is_empty()
+                    && matches!(source.kind(), ErrorKind::NotFound | ErrorKind::ConnectionRefused))
         }
         shed_client::Error::Bad(_) => false,
         _ => true,

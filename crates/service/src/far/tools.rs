@@ -9,11 +9,10 @@ use shed_ui_forge::text as at;
 
 use super::Computer;
 use super::crew::once;
-use crate::calls::Since;
 use crate::db::Right;
 use crate::hub::Hub;
 use crate::outside::Level;
-use crate::own::{NOT_AFAR, flag, text};
+use crate::own::{AgentCall, NOT_AFAR, flag, text};
 use crate::{Error, fail};
 
 /// The tools for threads that also work on another computer.
@@ -40,7 +39,7 @@ struct Far<'a> {
     hub: &'a Arc<Hub>,
     computer: Computer,
     own: Thread,
-    since: Since,
+    caller: AgentCall<'a>,
 }
 
 /// Do what a tool does on the computer that was named; none when none was.
@@ -49,21 +48,20 @@ pub fn carried(hub: &Arc<Hub>, own: &str, tool: &str, given: &Value) -> Option<R
     if wanted.is_empty() || !CARRIED.contains(&tool) {
         return None;
     }
-    Some(Far::new(hub, own, wanted).and_then(|far| far.run(tool, given)))
+    let waits =
+        matches!(tool, "delegate" | "thread_send" | "thread_read") && flag(given, "wait").unwrap_or(tool == "delegate");
+    Some(Far::new(hub, own, wanted, waits).and_then(|far| far.run(tool, given)))
 }
 
 impl<'a> Far<'a> {
-    fn new(hub: &'a Arc<Hub>, own: &str, wanted: &str) -> Result<Self, Error> {
-        let (thread, since) = {
-            let mut world = hub.world();
-            let live = world.live(own)?;
-            (live.record.thread.clone(), live.since())
-        };
+    fn new(hub: &'a Arc<Hub>, own: &'a str, wanted: &str, waits: bool) -> Result<Self, Error> {
+        let caller = hub.agent_call(own, waits)?;
+        let thread = hub.world().thread(own)?.clone();
         Ok(Self {
             hub,
             computer: hub.computer(wanted)?,
             own: thread,
-            since,
+            caller,
         })
     }
 
@@ -91,7 +89,7 @@ impl<'a> Far<'a> {
 
     fn run(&self, tool: &str, given: &Value) -> Result<String, Error> {
         let thread = text(given, "thread");
-        let waits = |usual: bool| flag(given, "wait").unwrap_or(usual);
+        let waits = self.caller.waits;
         match tool {
             "threads" => self
                 .call("threads", &json!({"query": text(given, "query")}))
@@ -102,21 +100,17 @@ impl<'a> Far<'a> {
                 self.call("thread_change", &there).map(|t| said(&t))
             }
             "thread_stop" => {
-                let done = self.call("thread_stop", &json!({"thread": thread}))?;
+                let done = self.call("thread_stop", &json!({"thread": thread, "by_agent": true}))?;
                 self.hub.stopped_there(&self.own.id, &self.computer.id, thread);
                 Ok(said(&done))
             }
-            "thread_read" if waits(false) => self.wait(thread),
+            "thread_read" if waits => self.wait(thread),
             "thread_read" => self.read(thread),
             "thread_send" => {
-                let by = Some((self.own.id.as_str(), self.since));
+                let by = Some((self.own.id.as_str(), self.caller.since));
                 let there = (&self.computer, self.most());
                 self.hub.send_there(by, there, thread, text(given, "text"))?;
-                let said = if waits(false) {
-                    self.wait(thread)?
-                } else {
-                    "Sent".into()
-                };
+                let said = if waits { self.wait(thread)? } else { "Sent".into() };
                 Ok(match flag(given, "urgent") {
                     Some(true) => format!("{said}\n\n{NOT_AFAR}"),
                     _ => said,
@@ -124,7 +118,7 @@ impl<'a> Far<'a> {
             }
             "delegate" => {
                 let thread = self.delegate(given)?;
-                if waits(true) {
+                if waits {
                     return self.wait(&thread);
                 }
                 let told = "You are told here when it is done, fails or needs the person.";
@@ -162,7 +156,7 @@ impl<'a> Far<'a> {
             .unwrap_or(&self.own.agent);
         let id = self
             .hub
-            .enlist((&self.own, self.since), &self.computer, (&title, agent))?;
+            .enlist((&self.own, self.caller.since), &self.computer, (&title, agent))?;
         if let Some(ask) = ask.as_object_mut() {
             ask.insert("once".into(), once(&id).into());
         }
@@ -228,37 +222,37 @@ impl<'a> Far<'a> {
     }
 
     fn still(&self) -> Result<(), Error> {
-        self.hub.world().still(&self.own.id, self.since)
+        self.hub.world().still(&self.own.id, self.caller.since)
     }
 
     fn read(&self, thread: &str) -> Result<String, Error> {
         let told = self.call("thread_read", &json!({"thread": thread, "messages": 1}))?;
-        Ok(self.shown(thread, &told))
+        self.shown(thread, &told)
     }
 
-    fn shown(&self, thread: &str, told: &Value) -> String {
+    fn shown(&self, thread: &str, told: &Value) -> Result<String, Error> {
         let title = at(told, "/structuredContent/title");
         if let Some(told) = told.get("structuredContent") {
-            self.hub.read_there(&self.own.id, &self.computer.id, thread, told);
+            self.hub.read_there(&self.caller, &self.computer.id, thread, told)?;
         }
-        format!(
+        Ok(format!(
             "On {}, {}\n\n{}",
             self.computer.name,
             self.link(&title, thread),
             said(told)
-        )
+        ))
     }
 
     fn wait(&self, thread: &str) -> Result<String, Error> {
         let until = Instant::now() + PATIENCE;
         loop {
-            let told = self.call("thread_wait", &json!({"thread": thread, "seconds": TURN}))?;
+            self.caller.check(&self.hub.world())?;
+            let told = self.call("thread_wait", &json!({"thread": thread, "seconds": TURN}));
+            self.caller.check(&self.hub.world())?;
+            let told = told?;
             let state = at(&told, "/structuredContent/status");
             if !matches!(state.as_str(), "working" | "starting") {
-                return Ok(self.shown(thread, &told));
-            }
-            if !self.hub.world().thread(&self.own.id)?.status.busy() {
-                return fail("The person stopped this turn");
+                return self.shown(thread, &told);
             }
             if Instant::now() > until {
                 return Ok(format!(

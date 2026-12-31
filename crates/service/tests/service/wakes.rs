@@ -417,7 +417,7 @@ fn a_wait_of_a_turn_that_is_over_leaves_the_news_to_be_told() {
         crew.rests();
         waiting.join().unwrap()
     });
-    assert!(!fine, "{said}");
+    assert_eq!((fine, said.as_str()), (false, "That turn is over"));
     ends(&crew.rig, &helper);
     is(&crew.rig, &helper, Status::Idle);
     assert_eq!(crew.told(TOGETHER), 1);
@@ -533,4 +533,32 @@ fn news_of_helpers_waits_for_less_access_on_a_cloud_machine_and_goes_once_it_is_
     });
     assert!(news.contains("Draw the lamp"), "{news}");
     assert_eq!(made(&crew.rig, &crew.id).access, Access::Ask);
+}
+
+#[test]
+fn a_waiting_helper_hears_who_stopped_it() {
+    for by_agent in [true, false] {
+        let crew = crew();
+        let helper = crew.hands("Check the log");
+        let agent = Agent::of(&crew.rig, &helper);
+        crate::commands::state(&crew.rig, &helper, &[crate::commands::check()]);
+        ends(&crew.rig, &helper);
+        crate::commands::state(&crew.rig, &helper, &[]);
+        let read = json!({"thread": crew.id, "wait": true});
+        std::thread::scope(|scope| {
+            let waiting = scope.spawn(|| agent.call("thread_read", &read));
+            crate::own::waits_on(&crew.rig, &helper, 1);
+            let why = if by_agent {
+                let (fine, said) = crew.agent.call("thread_stop", &json!({"thread": helper}));
+                assert!(fine, "{said}");
+                "Another agent stopped this turn"
+            } else {
+                crew.rig.hub.stop(&helper).unwrap();
+                "The person stopped this turn"
+            };
+            assert_eq!(waiting.join().unwrap(), (false, why.into()));
+            assert_eq!(agent.call("thread_read", &read), (false, why.into()));
+        });
+        assert!(crew.rig.hub.world().threads[&helper].record.parked);
+    }
 }

@@ -47,6 +47,7 @@ mod scribe;
 mod servers;
 mod settled;
 mod shared;
+mod shed;
 mod skills;
 mod spent;
 mod terminals;
@@ -95,8 +96,13 @@ impl std::error::Error for Error {}
 
 const DATABASE: &str = "database: ";
 const OPEN: &str = "not known yet: ";
+const SHED: &str = "shed: ";
 
 impl Error {
+    fn is_shed(&self) -> bool {
+        self.0.starts_with(SHED) || self.0 == shed::SILENT
+    }
+
     /// One that leaves open whether it was done, so that it is asked again under the same name.
     #[must_use]
     pub fn open(why: &str) -> Self {
@@ -118,7 +124,10 @@ impl From<rusqlite::Error> for Error {
 
 impl From<shed_client::Error> for Error {
     fn from(e: shed_client::Error) -> Self {
-        Self(format!("shed: {e}"))
+        if matches!(&e, shed_client::Error::Io { source, .. } if source.kind() == std::io::ErrorKind::TimedOut) {
+            return Self(shed::SILENT.into());
+        }
+        Self(format!("{SHED}{e}"))
     }
 }
 

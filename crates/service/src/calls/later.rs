@@ -567,7 +567,7 @@ impl Hub {
     fn waits_on(&self, id: &str, why: &Error) -> bool {
         let mut world = self.world();
         let Ok(live) = world.live(id) else { return true };
-        let shed = why.0.starts_with("shed: ") || why.is_own();
+        let shed = why.is_shed() || why.is_own();
         live.record.thread.active() || shed && now().saturating_sub(*live.tried.get_or_insert(now())) < TRIES
     }
 

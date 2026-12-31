@@ -1,8 +1,8 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use shed_client::Calls;
 use shed_client::proto::{Cost, Method, Tokens, UsageDay, UsageParams};
-use shed_client::{Calls as _, Shed};
 use shed_ui_core::{Bar, Block, Glyph, Page, Row, fmt};
 
 use super::{Doors, empty, section, tabs};
@@ -103,7 +103,7 @@ fn bars(days: &[UsageDay], from: jiff::civil::Date, count: i64) -> Vec<Bar> {
         .collect()
 }
 
-fn shed_days(shed: &Shed, params: &UsageParams) -> Result<Vec<UsageDay>, Error> {
+fn shed_days(shed: &impl Calls, params: &UsageParams) -> Result<Vec<UsageDay>, Error> {
     let answer = shed.call_raw(Method::AccountUsage, serde_json::to_value(params)?)?;
     Ok(serde_json::from_value(answer)?)
 }

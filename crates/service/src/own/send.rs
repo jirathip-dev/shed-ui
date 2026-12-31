@@ -28,14 +28,13 @@ fn sent(waiting: usize) -> String {
 /// Send a message to another thread, into its running turn when it is urgent and may be.
 pub fn send(hub: &Arc<Hub>, own: &str, given: &Value) -> Result<String, Error> {
     let id = text(given, "thread");
-    let (since, sender) = {
-        let mut world = hub.world();
-        (world.live(own)?.since(), world.sender(own))
-    };
+    let waits = flag(given, "wait") == Some(true);
+    let call = hub.agent_call(own, waits)?;
+    let sender = hub.world().sender(own);
     let right = sender.right;
     let prompt = Held::new(text(given, "text").to_owned(), Vec::new()).sent_from(sender);
     let may = |world: &World| {
-        world.still(own, since)?;
+        world.still(own, call.since)?;
         if world.sender(own).right != right {
             return fail(CHANGED);
         }
@@ -48,8 +47,8 @@ pub fn send(hub: &Arc<Hub>, own: &str, given: &Value) -> Result<String, Error> {
         hub.accept_itself(id, prompt, |world| may(world))?;
         None
     };
-    if flag(given, "wait") == Some(true) {
-        let told = hub.told_when_done(own, id)?;
+    if waits {
+        let told = hub.told_when_done(&call, id)?;
         let pressed = match pressed {
             Some(Pressed::Unsure(key)) => Some(hub.pressed(id, key).unwrap_or(Pressed::Unsure(key))),
             known => known,

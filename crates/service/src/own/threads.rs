@@ -10,9 +10,9 @@ use shed_ui_core::{Access, Agent, Body, Reply, Stand, Thread};
 
 use super::mcp::awaited;
 use super::send::send;
-use super::{Tool, flag, text};
+use super::{AgentCall, Tool, flag, text};
 use crate::calls::Since;
-use crate::db::{Held, Record, Sender, new_key};
+use crate::db::{Held, Record, Sender, StopBy, new_key};
 use crate::hub::{Hub, Seat, World};
 use crate::{Error, fail};
 
@@ -95,7 +95,7 @@ pub const TOOLS: &[Tool] = &[
         run: |hub, own, given| {
             let id = text(given, "thread");
             hub.world().hush(own, id)?;
-            let left = hub.stop_when(id, &|world, id| world.reach(own, id).map(drop))?;
+            let left = hub.stop_when(id, StopBy::Agent, &|world, id| world.reach(own, id).map(drop))?;
             Ok(stopped(left))
         },
     },
@@ -174,11 +174,13 @@ fn delegate(hub: &Arc<Hub>, own: &str, given: &Value) -> Result<String, Error> {
     } else {
         Seat::Beside(own.to_owned())
     };
-    let thread = hub.begin_for(own, given, None, seat)?;
-    if flag(given, "wait") == Some(false) {
+    let waits = flag(given, "wait") != Some(false);
+    let call = hub.agent_call(own, waits)?;
+    let thread = hub.begin_for(own, given, None, seat, call.since)?;
+    if !waits {
         return Ok(format!("{TOLD}. Started as thread {}", thread.id));
     }
-    hub.told_when_done(own, &thread.id)
+    hub.told_when_done(&call, &thread.id)
 }
 
 fn start(hub: &Arc<Hub>, own: &str, given: &Value) -> Result<String, Error> {
@@ -193,7 +195,8 @@ fn start(hub: &Arc<Hub>, own: &str, given: &Value) -> Result<String, Error> {
             None => return fail("There is no such project. Call threads to see them"),
         }
     };
-    let thread = hub.begin_for(own, given, Some(&project), Seat::New)?;
+    let since = hub.world().live(own)?.since();
+    let thread = hub.begin_for(own, given, Some(&project), Seat::New, since)?;
     Ok(format!("Started as thread {}", thread.id))
 }
 
@@ -243,9 +246,9 @@ pub fn state(record: &Record) -> &'static str {
 fn read(hub: &Arc<Hub>, own: &str, given: &Value) -> Result<String, Error> {
     let id = text(given, "thread");
     if id != own && flag(given, "wait") == Some(true) {
-        return hub.told_when_done(own, id);
+        return hub.told_when_done(&hub.agent_call(own, true)?, id);
     }
-    hub.told_of(own, id, awaited())
+    hub.told_of(own, id, None)
 }
 
 fn meant(own: &str, given: &Value) -> Vec<String> {
@@ -381,13 +384,14 @@ impl Hub {
         given: &Value,
         project: Option<&str>,
         seat: Seat,
+        since: Since,
     ) -> Result<Thread, Error> {
         let (title, task) = (text(given, "title"), project.is_none());
-        let (start, mode, by, since) = {
+        let (start, mode, by) = {
             let world = self.world();
             let live = world.threads.get(own);
             let live = live.ok_or_else(|| Error("This thread is gone".into()))?;
-            let (record, since) = (&live.record, live.since());
+            let record = &live.record;
             world.still(own, since)?;
             let me = &record.thread;
             if me.task {
@@ -410,7 +414,7 @@ impl Hub {
                 group: me.group.clone().filter(|_| !task),
                 ..StartThread::default()
             };
-            (start, record.mode.clone().filter(|_| same), record.by.clone(), since)
+            (start, record.mode.clone().filter(|_| same), record.by.clone())
         };
         let access = start.access;
         let sender = Sender {
@@ -442,21 +446,12 @@ impl Hub {
         Ok(record.thread.status.busy() || !(stand.over() || stand == Stand::NeedsYou))
     }
 
-    pub(super) fn told_when_done(&self, own: &str, id: &str) -> Result<String, Error> {
+    pub(super) fn told_when_done(&self, call: &AgentCall<'_>, id: &str) -> Result<String, Error> {
         let mut events = self.listen();
         let until = Instant::now() + PATIENCE;
-        let since = self.world().live(own)?.since();
-        let hears = || {
-            let world = self.world();
-            world.still(own, since)?;
-            if awaited() && world.thread(own)?.status.busy() {
-                Ok(())
-            } else {
-                fail("The turn that asked for this is over, or its agent waits no longer")
-            }
-        };
+        let own = call.own;
         while self.working(id)? {
-            hears()?;
+            call.check(&self.world())?;
             if Instant::now() > until {
                 let ours = self.world().tasks(own).iter().any(|t| t.id == id);
                 let or = if ours {
@@ -471,15 +466,10 @@ impl Hub {
             let next = async { tokio::time::timeout(LOOK, events.recv()).await };
             tokio::runtime::Handle::current().block_on(next).ok();
         }
-        let hears = hears().is_ok();
-        if hears {
-            self.world()
-                .edit(id, &|e| self.emit(e), |r| r.thread.unread &= !r.thread.task)?;
-        }
-        self.told_of(own, id, hears)
+        self.told_of(own, id, Some(call))
     }
 
-    fn told_of(&self, own: &str, id: &str, hears: bool) -> Result<String, Error> {
+    fn told_of(&self, own: &str, id: &str, call: Option<&AgentCall<'_>>) -> Result<String, Error> {
         let (thread, path) = self.written(id)?;
         let (last, state) = {
             let mut world = self.world();
@@ -494,7 +484,11 @@ impl Hub {
             };
             let last = items.iter().rev().find_map(|i| said(&i.body));
             let last = last.unwrap_or_default();
-            if hears {
+            if let Some(call) = call {
+                call.check(&world)?;
+                world.edit(id, &|e| self.emit(e), |r| r.thread.unread &= !r.thread.task)?;
+            }
+            if awaited() {
                 world.knows_of(own, id).ok();
             }
             (last, state)

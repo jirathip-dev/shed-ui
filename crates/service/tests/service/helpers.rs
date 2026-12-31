@@ -8,6 +8,7 @@ use shed_ui_service::Hub;
 
 use crate::answers::{Answer::Done, given};
 use crate::astray::{Fate, Road};
+use crate::commands::{QUIET, check, later, state, waits};
 use crate::computers::{begun, link, link_at, project};
 use crate::control::now;
 use crate::late::is;
@@ -295,18 +296,23 @@ fn a_start_that_never_arrived_is_told_as_one_and_a_refused_one_is_not_listed() {
     assert_eq!(pair.here.hub.world().thread(&pair.id).unwrap().helpers.len(), 1);
 }
 
-#[test]
-fn an_answer_that_the_agent_waited_for_is_not_told_again() {
-    let pair = pair();
+fn wait_for_helper(pair: &Pair, meanwhile: impl FnOnce()) {
     let work = pair.work(true);
     let answer = std::thread::scope(|scope| {
         let waiting = scope.spawn(|| pair.agent.call("delegate", &work));
         until("the far prompt", || (given(&pair.there, WORK) == 1).then_some(()));
         let thread = until("the far thread", || pair.helper().thread);
+        meanwhile();
         pair.there.turn(&thread, WORK, "It is the login test");
         waiting.join().unwrap()
     });
     assert!(answer.0 && answer.1.contains("It is the login test"), "{answer:?}");
+}
+
+#[test]
+fn an_answer_that_the_agent_waited_for_is_not_told_again() {
+    let pair = pair();
+    wait_for_helper(&pair, || ());
     pair.turn_ends();
     assert_eq!((pair.look(), pair.told()), (Stand::Done, 0));
     let thread = pair.helper().thread.unwrap();
@@ -504,4 +510,80 @@ fn a_computer_that_is_no_longer_linked_keeps_what_was_known_and_runs_no_more() {
     let team = pair.team();
     assert_eq!((team.running.len(), team.previous[0].stand), (0, Stand::Working));
     assert_eq!(team.previous[0].place, None);
+}
+
+#[test]
+fn an_agent_that_goes_on_by_itself_waits_for_its_helper_on_another_computer() {
+    let pair = pair();
+    let (here, id) = (&pair.here, &pair.id);
+    state(here, id, &[check()]);
+    crate::answers::ends(here, id);
+    state(here, id, &[]);
+    wait_for_helper(&pair, || assert!(waits(&later(here, id, QUIET))));
+}
+
+fn directs(pair: &Pair, computer: &str, target: &str, allowed: bool) {
+    let mut work = json!({"prompt": "Check the build", "worktree": false, "computer": computer});
+    let send = json!({"thread": target, "text": "Check the log", "computer": computer});
+    let start = work.clone();
+    work["wait"] = json!(false);
+    for (name, given) in [("delegate", work), ("thread_send", send), ("thread_start", start)] {
+        let (fine, said) = pair.agent.call(name, &given);
+        assert_eq!(fine, allowed, "{name}: {said}");
+        if !allowed {
+            assert_eq!(said, "The person stopped this turn");
+        }
+    }
+}
+
+#[test]
+fn a_settled_stop_refuses_late_work_here_and_away_until_the_person_goes_on() {
+    let pair = pair();
+    let (here, there, id) = (&pair.here, &pair.there, &pair.id);
+    let far = pair.hands_over();
+    pair.begins(&far);
+    let near = here.start(&here.project(false), false).id;
+    crate::over::begins(here, &near, "Fix the login page");
+    here.hub.stop(id).unwrap();
+    crate::over::tell(
+        here,
+        id,
+        json!({"event": "reply", "text": "", "stop_reason": "cancelled"}),
+    );
+    is(here, id, Status::Idle);
+    assert_eq!(here.hub.world().threads[id].record.asked.len(), 0);
+    let count = || (here.hub.snapshot().threads.len(), there.hub.snapshot().threads.len());
+    let before = count();
+    let both = |allowed| {
+        directs(&pair, "", &near, allowed);
+        directs(&pair, &pair.far, &far, allowed);
+    };
+    both(false);
+    assert_eq!(count(), before);
+    for (rig, target) in [(here, &near), (there, &far)] {
+        assert_eq!(queued(rig, target).len(), 0);
+        assert_eq!(given(rig, "Check the log") + given(rig, "Check the build"), 0);
+    }
+    crate::queue::send(here, id, "Go on", false);
+    crate::late::handed(here, id, "Go on");
+    crate::over::begins(here, id, "Go on");
+    both(true);
+}
+
+#[test]
+fn a_linked_helper_keeps_the_source_of_its_stop() {
+    let pair = pair();
+    let thread = pair.hands_over();
+    pair.begins(&thread);
+    let stop = json!({"computer": pair.far, "thread": thread});
+    let (fine, said) = pair.agent.call("thread_stop", &stop);
+    assert!(fine, "{said}");
+    crate::over::tell(
+        &pair.there,
+        &thread,
+        json!({"event": "reply", "text": "", "stop_reason": "cancelled"}),
+    );
+    let world = pair.there.hub.world();
+    let record = &world.threads[&thread].record;
+    assert_eq!(record.held_stop().unwrap().reason(), "Another agent stopped this turn");
 }

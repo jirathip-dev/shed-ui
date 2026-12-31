@@ -1,3 +1,4 @@
+use crate::commands::{Ear, QUIET, check, later, leaves, of, state, waits, writes};
 use crate::rig::{Rig, kept, rig, serve, takes_all, until};
 use serde_json::{Value, json};
 use shed_client::proto::Method;
@@ -467,4 +468,123 @@ fn a_key_in_a_prompt_goes_to_a_private_file() {
     let path = text.split_once("file ").unwrap().1.split_once(": use").unwrap().0;
     assert_eq!(std::fs::read_to_string(path).unwrap(), key);
     assert_eq!(std::fs::metadata(path).unwrap().permissions().mode() & 0o777, 0o600);
+}
+
+pub fn waits_on(rig: &Rig, own: &str, count: usize) {
+    until("the agent's waits", || {
+        let world = rig.hub.world();
+        (world.threads[own].record.left.waits.len() == count).then_some(())
+    });
+}
+
+pub fn after_command() -> (Rig, String, Agent, String) {
+    let (rig, id) = leaves(&[check()]);
+    let agent = Agent::of(&rig, &id);
+    let other = rig.start(&rig.project(false), false).id;
+    crate::over::begins(&rig, &other, "Fix the login page");
+    state(&rig, &id, &[]);
+    (rig, id, agent, other)
+}
+
+#[test]
+fn an_agent_that_goes_on_waits_for_an_answer_even_before_shed_reports_its_tool() {
+    for (speaks, finished) in [(true, false), (false, false), (false, true)] {
+        let (rig, id, agent, other) = after_command();
+        let mut ear = Ear::of(&rig, &id);
+        if finished {
+            assert!(later(&rig, &id, crate::commands::GRACE).finished.is_some());
+            assert_eq!(ear.told(), ["Finished"]);
+        }
+        if speaks {
+            writes(&rig, &id);
+        }
+        let read = json!({"thread": other, "wait": true});
+        let answer = std::thread::scope(|scope| {
+            let waiting = scope.spawn(|| agent.call("thread_read", &read));
+            waits_on(&rig, &id, 1);
+            assert!(waits(&of(&rig, &id)));
+            state(&rig, &id, &[]);
+            assert!(waits(&later(&rig, &id, QUIET)));
+            assert!(!waiting.is_finished());
+            writes(&rig, &other);
+            crate::answers::ends(&rig, &other);
+            waiting.join().unwrap()
+        });
+        assert!(answer.0 && answer.1.ends_with("It is fine"), "{answer:?}");
+        assert_eq!(ear.told(), [""; 0]);
+        assert!(waits(&of(&rig, &id)));
+        assert!(later(&rig, &id, QUIET).finished.is_some());
+        later(&rig, &id, QUIET * 2);
+        assert_eq!(ear.told(), ["Finished"]);
+    }
+}
+
+fn interrupted(why: &str, interrupt: impl FnOnce(&Rig, &str)) {
+    let (rig, id, agent, other) = after_command();
+    let read = json!({"thread": other, "wait": true});
+    std::thread::scope(|scope| {
+        let waiting = scope.spawn(|| agent.call("thread_read", &read));
+        waits_on(&rig, &id, 1);
+        interrupt(&rig, &id);
+        assert_eq!(waiting.join().unwrap(), (false, why.into()));
+    });
+}
+
+#[test]
+fn a_wait_after_a_command_ends_only_names_the_person_for_their_stop() {
+    interrupted("The person stopped this turn", |rig, id| rig.hub.stop(id).unwrap());
+    interrupted("Another turn began since then", |rig, id| {
+        crate::queue::send(rig, id, "Look again", false);
+    });
+    interrupted("That turn is over", |rig, id| crate::over::exits(rig, id, 0));
+}
+
+#[test]
+fn one_answer_does_not_end_another_wait_of_the_same_agent() {
+    let (rig, id, agent, other) = after_command();
+    let work = json!({"prompt": "Check it again"});
+    let read = json!({"thread": other, "wait": true});
+    std::thread::scope(|scope| {
+        let waiting = scope.spawn(|| agent.call("thread_read", &read));
+        let task = scope.spawn(|| agent.call("delegate", &work));
+        waits_on(&rig, &id, 2);
+        let helper = until("the helper", || rig.hub.tasks(&id).pop());
+        crate::late::handed(&rig, &helper.id, "Check it again");
+        crate::answers::ends(&rig, &other);
+        assert!(waiting.join().unwrap().0);
+        assert!(waits(&later(&rig, &id, QUIET)));
+        rig.turn(&helper.id, "Check it again", "All good");
+        let (fine, said) = task.join().unwrap();
+        assert!(fine && said.ends_with("All good"), "{said}");
+    });
+}
+
+#[test]
+fn an_agent_can_send_and_wait_after_its_command_ends() {
+    let (rig, id, agent, other) = after_command();
+    crate::answers::ends(&rig, &other);
+    let send = json!({"thread": other, "text": "Count again", "wait": true});
+    std::thread::scope(|scope| {
+        let waiting = scope.spawn(|| agent.call("thread_send", &send));
+        crate::late::handed(&rig, &other, "Count again");
+        assert!(waits(&later(&rig, &id, QUIET)));
+        rig.turn(&other, "Count again", "Four");
+        let (fine, said) = waiting.join().unwrap();
+        assert!(fine && said.ends_with("Four"), "{said}");
+    });
+}
+
+#[test]
+fn a_client_that_goes_away_leaves_no_wait_behind() {
+    let (rig, id, agent, other) = after_command();
+    let read = json!({"name": "thread_read", "arguments": {"thread": other, "wait": true}});
+    let stream = agent.sent(&json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": read}));
+    waits_on(&rig, &id, 1);
+    assert!(waits(&later(&rig, &id, QUIET)));
+    drop(stream);
+    writes(&rig, &other);
+    waits_on(&rig, &id, 0);
+    assert!(waits(&of(&rig, &id)));
+    assert!(later(&rig, &id, QUIET).finished.is_some());
+    assert_eq!(of(&rig, &other).status, Status::Working);
 }

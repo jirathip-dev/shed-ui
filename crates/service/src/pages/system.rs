@@ -1,7 +1,7 @@
 use std::path::Path;
 
+use shed_client::Calls;
 use shed_client::proto::{CheckStatus, DoctorCheck, DoctorParams, Method};
-use shed_client::{Calls as _, Shed};
 use shed_ui_core::menu::MORE;
 use shed_ui_core::{Block, Glyph, Page, Row, Strain, Tone};
 
@@ -22,7 +22,7 @@ const LICENCES: &str = include_str!("../licences.txt");
 const NOTICE: &str = "shed-ui is unofficial. Its design follows T3 Code, which is MIT licensed, copyright (c) 2026 \
                       T3 Tools Inc. It holds none of its code and is not made or endorsed by T3 Tools.";
 
-fn checks(shed: &Shed) -> Result<Vec<DoctorCheck>, shed_client::Error> {
+fn checks(shed: &impl Calls) -> Result<Vec<DoctorCheck>, shed_client::Error> {
     let bad = |e: serde_json::Error| shed_client::Error::Bad(e.to_string());
     let params = serde_json::to_value(DoctorParams::default()).map_err(bad)?;
     serde_json::from_value(shed.call_raw(Method::Doctor, params)?).map_err(bad)

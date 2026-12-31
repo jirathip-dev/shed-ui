@@ -24,7 +24,7 @@ use crate::watch::Watch;
 use crate::{Error, fail, now};
 use held::LAST;
 pub use held::{Held, News, Out, Urged, astray, new_key};
-pub use marks::End;
+pub use marks::{Asked, End, StopBy};
 pub use right::{Right, Sender, Told, is_calm};
 
 /// A message that went into the running turn, until shed says what became of it.
@@ -46,19 +46,6 @@ pub struct Joining {
     pub passed: bool,
     /// Its text brings what the agent had to hear first.
     pub brings: bool,
-}
-
-/// The mark that a stop leaves on a thread at the tap. It goes when shed refuses that stop or the turn it is for is over.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct Asked {
-    /// What tells it from every other one. A later one has a higher number.
-    pub n: u64,
-    pub at: u64,
-    /// shed took it, so the turn ends as soon as the agent knows.
-    pub taken: bool,
-    /// The agent was silent for too long; otherwise the person asked.
-    pub silence: bool,
 }
 
 /// The finished turn of another thread that a thread goes on from.
@@ -163,14 +150,16 @@ pub struct Record {
     /// The stops that are meant for its turn. Nothing starts by itself and nothing joins by itself while there is one.
     #[serde(deserialize_with = "marks::read")]
     pub asked: Vec<Asked>,
-    /// The numbers of the last stops that ended a turn since the service started: of the person, and of any.
+    /// The numbers of the last stops that ended a turn since the service started: explicit, and of any kind.
     #[serde(skip)]
     pub ended: [u64; 2],
+    /// Which turn the last explicit stop was for and who asked for it.
+    pub last_stop: Option<(u64, StopBy)>,
     /// In how many turns its agent is, as of `seq`.
     pub turns: Option<usize>,
     /// When the usage limit resets that ended a turn which is not over yet.
     pub resets: Option<u64>,
-    /// The person stopped it, so until the person goes on it does not move, and nothing goes on after a usage limit.
+    /// It was stopped, so until the person goes on it does not move, and nothing goes on after a usage limit.
     pub parked: bool,
     /// How often its terminal got a new name, because a message may still have been on its way to the old one.
     pub strays: u32,

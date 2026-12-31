@@ -2,14 +2,16 @@ use serde_json::json;
 use shed_ui_core::{Status, ThreadCall};
 use shed_ui_service::now;
 
-use crate::answers::ends;
+use crate::answers::{Answer, ends, given};
 use crate::commands::{
     Ear, GRACE, HOURS, QUIET, Real, SERVER, SOON, at_work, check, child, later, leaves, state, waits, writes,
 };
 use crate::late::is;
 use crate::over::{begins, tell};
+use crate::own::{Agent, after_command, waits_on};
 use crate::queue::send;
-use crate::rig::{Rig, until};
+use crate::rig::{Rig, kept, serve, until};
+use crate::stops::asks;
 
 pub fn gone(rig: &Rig, id: &str, prompt: &str) {
     until("the next", || {
@@ -98,4 +100,132 @@ fn a_command_that_shed_tells_of_only_after_the_next_message_went_is_waited_for()
         let thread = later(&rig, &id, GRACE);
         assert!(waits(&thread) && thread.runs.unwrap().what == "sleep 600", "{note:?}");
     }
+}
+
+fn read_answer(rig: &Rig, id: &str, agent: &Agent, other: &str, meanwhile: impl FnOnce()) {
+    let read = json!({"thread": other, "wait": true});
+    std::thread::scope(|scope| {
+        let waiting = scope.spawn(|| agent.call("thread_read", &read));
+        waits_on(rig, id, 1);
+        meanwhile();
+        assert!(waits(&later(rig, id, 0)));
+        writes(rig, other);
+        ends(rig, other);
+        let (fine, said) = waiting.join().unwrap();
+        assert!(fine && said.ends_with("It is fine"), "{said}");
+    });
+}
+
+#[test]
+fn a_restart_keeps_the_quiet_time_from_the_answer_to_a_long_wait() {
+    let (rig, id, agent, other) = after_command();
+    let before = now();
+    read_answer(&rig, &id, &agent, &other, || {
+        rig.hub
+            .edit(&id, |r| r.left.acts.as_mut().unwrap().at -= QUIET)
+            .unwrap();
+    });
+    let at = rig.hub.world().threads[&id].record.left.acts.unwrap().at;
+    assert!(at >= before);
+    let (again, _url, _session, _runtime) = serve(&rig.shed, &kept(&rig));
+    again.mind_left(at + 59);
+    assert!(waits(again.world().thread(&id).unwrap()));
+    again.mind_left(at + 60);
+    assert!(again.world().thread(&id).unwrap().finished.is_some());
+}
+
+#[test]
+fn putting_a_thread_away_does_not_stop_its_agent_from_sending() {
+    let (rig, id, agent, other) = after_command();
+    rig.call(ThreadCall::Settle {
+        thread: id.clone(),
+        settled: true,
+    });
+    let message = json!({"thread": other, "text": "Check again"});
+    let (fine, said) = agent.call("thread_send", &message);
+    assert!(fine, "{said}");
+    assert_eq!(crate::over::queued(&rig, &other).len(), 1);
+}
+
+fn late_cancel(another: bool) -> (Rig, String) {
+    let (rig, id) = at_work();
+    let first = rig.hub.world().threads[&id].record.began;
+    assert!(asks(&rig, &id, false, Answer::Done, || {
+        ends(&rig, &id);
+        state(&rig, &id, &[]);
+        if another {
+            goes(&rig, &id, "Continue after changing accounts");
+        }
+        is(&rig, &id, Status::Idle);
+    }));
+    {
+        let world = rig.hub.world();
+        let record = &world.threads[&id].record;
+        assert!(record.parked);
+        assert_eq!(record.asked.len(), 0);
+        assert_eq!(record.began != first, another);
+        assert_eq!(record.last_stop.map(|(turn, _)| turn), Some(first));
+    }
+    (rig, id)
+}
+
+#[test]
+fn a_late_cancel_leaves_the_next_turn_free_to_wait_send_and_delegate() {
+    let (rig, id) = late_cancel(true);
+    let agent = Agent::of(&rig, &id);
+    let other = rig.start(&rig.project(false), false).id;
+    begins(&rig, &other, "Fix the login page");
+    read_answer(&rig, &id, &agent, &other, || ());
+    let message = json!({"thread": other, "text": "Check once more"});
+    let work = json!({"prompt": "Read the log", "wait": false});
+    assert!(agent.call("thread_send", &message).0);
+    assert!(agent.call("delegate", &work).0);
+    until("both prompts", || {
+        (given(&rig, "Check once more") == 1 && given(&rig, "Read the log") == 1).then_some(())
+    });
+    assert!(rig.hub.world().threads[&id].record.parked);
+}
+
+#[test]
+fn an_open_stop_of_the_turn_before_is_not_called_a_stop_of_this_one() {
+    let (rig, id) = at_work();
+    assert!(asks(&rig, &id, false, Answer::Done, || {
+        ends(&rig, &id);
+        state(&rig, &id, &[]);
+        begins(&rig, &id, "Continue after changing accounts");
+    }));
+    let agent = Agent::of(&rig, &id);
+    let other = rig.start(&rig.project(false), false).id;
+    rig.finish(&other, "Fix the login page", "Done");
+    let read = json!({"thread": other, "wait": true});
+    let (fine, said) = agent.call("thread_read", &read);
+    assert!(
+        !fine && said.ends_with("A stop in this thread is not settled yet"),
+        "{said}"
+    );
+    ends(&rig, &id);
+    let (fine, said) = agent.call("thread_read", &read);
+    assert!(fine && said.ends_with("Done"), "{said}");
+}
+
+#[test]
+fn a_late_cancel_still_refuses_the_calls_of_the_turn_it_stopped() {
+    let (rig, id) = late_cancel(false);
+    let agent = Agent::of(&rig, &id);
+    let other = rig.start(&rig.project(false), false).id;
+    rig.finish(&other, "Fix the login page", "Done");
+    let calls = [
+        ("thread_read", json!({"thread": other, "wait": true})),
+        ("thread_send", json!({"thread": other, "text": "Check once more"})),
+        ("delegate", json!({"prompt": "Read the log", "wait": false})),
+    ];
+    for (name, given) in calls {
+        assert_eq!(
+            agent.call(name, &given),
+            (false, "The person stopped this turn".into()),
+            "{name}"
+        );
+    }
+    assert_eq!(rig.hub.tasks(&id).len(), 0);
+    assert_eq!(given(&rig, "Check once more"), 0);
 }

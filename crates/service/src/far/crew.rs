@@ -12,6 +12,7 @@ use crate::control::Line;
 use crate::db::{Record, Right};
 use crate::hub::{Hub, World};
 use crate::outside::Level;
+use crate::own::AgentCall;
 use crate::{Error, fail, now};
 
 const KEPT: usize = 50;
@@ -282,11 +283,20 @@ impl Hub {
         done.map_err(lost)?.map(drop)
     }
 
-    /// Note what the agent here read about a thread elsewhere, so that it is not told of it again.
-    pub fn read_there(&self, own: &str, computer: &str, thread: &str, told: &Value) {
+    pub(crate) fn read_there(
+        &self,
+        caller: &AgentCall<'_>,
+        computer: &str,
+        thread: &str,
+        told: &Value,
+    ) -> Result<(), Error> {
         let mut world = self.world();
+        if caller.waits {
+            caller.check(&world)?;
+        }
+        let own = caller.own;
         let Some(id) = world.helper_at(own, computer, thread).map(|h| h.id.clone()) else {
-            return;
+            return Ok(());
         };
         let read = told.get("read").and_then(Value::as_u64);
         let knows = |helper: &mut Helper, errand: &mut Errand, words: &mut Vec<Word>| {
@@ -299,6 +309,7 @@ impl Hub {
             new
         };
         world.change_helper((own, &id), &|e| self.emit(e), knows).ok();
+        Ok(())
     }
 
     /// Note that the turn of a helper is stopped from here, so that nobody here is told of that end.

@@ -4280,6 +4280,7 @@ dependencies = [
  "shed-ui-client",
  "shed-ui-core",
  "shed-ui-forge",
+ "socket2",
  "tempfile",
  "tokio",
 ]

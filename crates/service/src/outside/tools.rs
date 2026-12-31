@@ -12,7 +12,7 @@ use shed_ui_core::{Access, Project, Status, Thread};
 
 use super::{Level, Outsider};
 use crate::calls::spoken;
-use crate::db::{Held, Record, Right, Sender, is_calm};
+use crate::db::{Held, Record, Right, Sender, StopBy, is_calm};
 use crate::far::start_name;
 use crate::hub::{Hub, Seat, World};
 use crate::own::{change_when, changes, flag, pick, state, stopped, text};
@@ -146,7 +146,14 @@ pub const TOOLS: &[Tool] = &[
                 let world = hub.world();
                 (world.has_work(id), world.thread(id).is_ok_and(Thread::active))
             };
-            let left = hub.stop_when(id, &|world, one| {
+            let by = if who.by_hand {
+                StopBy::Person
+            } else if who.computer.is_some() && flag(given, "by_agent") == Some(true) {
+                StopBy::Agent
+            } else {
+                StopBy::Other
+            };
+            let left = hub.stop_when(id, by, &|world, one| {
                 who.current(world, "thread_stop", one)?;
                 turn.filter(|_| one == id).map_or(Ok(()), |turn| world.runs(id, turn))
             });

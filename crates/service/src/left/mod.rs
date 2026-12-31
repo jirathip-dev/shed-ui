@@ -41,6 +41,9 @@ pub struct Left {
     pub until: Option<u64>,
     /// What the agent did last without a turn. Shed tells of no such turn and of no end of it.
     pub acts: Option<Act>,
+    /// Calls still waiting for another thread, only while this service is running.
+    #[serde(skip)]
+    pub waits: BTreeSet<u64>,
     /// The person put the thread away while a command of it had to end. It comes back only when something is wrong.
     pub put_away: bool,
     /// Shed says what this agent leaves running. An older one does not.
@@ -238,7 +241,7 @@ impl Record {
         let slow = self.left.slow();
         let first = foremost(&self.left.jobs, spared, now);
         let works = first.is_some_and(|(_, _, works)| works);
-        let acts = self.left.acts.is_some_and(|act| !act.past(now));
+        let acts = !self.left.waits.is_empty() || self.left.acts.is_some_and(|act| !act.past(now));
         let until = self.left.until.max(self.left.word);
         let open = acts || until.is_some_and(|at| now < at);
         let awaited = self.left.owed && (works || open);
@@ -328,12 +331,40 @@ impl Left {
         matches!(self.turns, Some(0))
     }
 
-    const fn settles(&mut self) {
+    fn settles(&mut self) {
+        self.waits.clear();
         (self.owed, self.until, self.word, self.acts) = (false, None, None, None);
     }
 }
 
 impl World {
+    pub(crate) fn begin_wait(&mut self, id: &str, key: u64, emit: &dyn Fn(Event)) -> Result<(), Error> {
+        let at = now();
+        self.change_left(id, emit, |r| {
+            r.goes_alone(at);
+            r.acts(false, at);
+        })?;
+        self.live(id)?.record.left.waits.insert(key);
+        Ok(())
+    }
+
+    pub(crate) fn end_wait(&mut self, id: &str, key: u64, at: u64) {
+        let Ok(live) = self.live(id) else { return };
+        let left = &mut live.record.left;
+        if !left.waits.remove(&key) {
+            return;
+        }
+        let Some(act) = left.acts.as_mut().filter(|a| !a.tool && a.at < at) else {
+            return;
+        };
+        let elapsed = at - act.at;
+        act.at = at;
+        live.dirty = true;
+        if elapsed >= STEP {
+            self.catch_up().ok();
+        }
+    }
+
     /// The commands of a thread's project for which the person does not wait.
     pub fn spared(&self, id: &str) -> Spared {
         let project = self.thread(id).ok().and_then(|t| t.project.clone());

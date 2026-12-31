@@ -1,7 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use shed_client::Shed;
 use shed_client::proto::{EventKind, SteerOutcome};
 use shed_ui_core::{
     Agent, Body, Defaults, Device, Event, Item, Limit, Named, Project, Screen, Snapshot, Status, Thread,
@@ -14,6 +13,7 @@ use crate::db::{DATABASE, Db, End, Joining, Record, astray, new_key};
 use crate::fold::{self, Change, Fold};
 use crate::health::{BUSY, Health};
 use crate::own::{Ask, Asked};
+use crate::shed::Shed;
 use crate::terminals::App;
 use crate::{Error, moment, now};
 
@@ -206,7 +206,7 @@ impl Hub {
     }
 
     pub fn shed(&self) -> Shed {
-        Shed::at(&self.config.shed).client(SOURCE)
+        Shed::at(&self.config.shed)
     }
 
     pub fn emit(&self, event: Event) {

@@ -20,6 +20,7 @@ use std::sync::Arc;
 
 use serde_json::{Value, json};
 use shed_client::proto::tools::{Ref, Server, Source};
+use shed_ui_core::Status;
 
 pub use asks::{Ask, FILL, OVER, choice};
 pub use browser::Asked;
@@ -29,8 +30,10 @@ pub use send::NOT_AFAR;
 pub use threads::{change_when, changes, pick, state, stopped};
 
 use crate::auth::hash;
-use crate::hub::Hub;
-use crate::{Error, far};
+use crate::calls::Since;
+use crate::db::Record;
+use crate::hub::{Hub, World};
+use crate::{Error, fail, far, now};
 
 /// What agents call the service's own MCP server.
 pub const OWN: &str = "shed-ui";
@@ -226,5 +229,85 @@ impl Hub {
             tools: None,
             keys: None,
         })
+    }
+}
+
+fn in_turn(record: &Record) -> bool {
+    let status = record.thread.status;
+    status.busy() && !(status == Status::Approval && record.left.is_free())
+}
+
+pub(crate) struct AgentCall<'a> {
+    hub: &'a Hub,
+    pub own: &'a str,
+    pub waits: bool,
+    pub since: Since,
+    alone: bool,
+}
+
+impl Hub {
+    pub(crate) fn agent_call<'a>(&'a self, own: &'a str, waits: bool) -> Result<AgentCall<'a>, Error> {
+        let mut world = self.world();
+        let since = world.live(own)?.since();
+        if waits {
+            world.still(own, since)?;
+            listening()?;
+        }
+        let record = &world.live(own)?.record;
+        let alone = waits && !in_turn(record);
+        if alone {
+            if !matches!(record.thread.status, Status::Idle | Status::Approval)
+                || record.thread.archived
+                || !record.left.told
+            {
+                return fail("That turn is over");
+            }
+            world.begin_wait(own, since.n, &|e| self.emit(e))?;
+        }
+        Ok(AgentCall {
+            hub: self,
+            own,
+            since,
+            waits,
+            alone,
+        })
+    }
+}
+
+impl AgentCall<'_> {
+    pub(crate) fn check(&self, world: &World) -> Result<(), Error> {
+        world.still(self.own, self.since)?;
+        let Some(live) = world.threads.get(self.own) else {
+            return fail("This thread is gone");
+        };
+        let record = &live.record;
+        if record.began != self.since.began {
+            return fail("Another turn began since then");
+        }
+        let works = if self.alone {
+            record.left.waits.contains(&self.since.n)
+        } else {
+            in_turn(record)
+        };
+        if !works {
+            return fail("That turn is over");
+        }
+        listening()
+    }
+}
+
+fn listening() -> Result<(), Error> {
+    if mcp::awaited() {
+        Ok(())
+    } else {
+        fail("The agent does not wait for this any more")
+    }
+}
+
+impl Drop for AgentCall<'_> {
+    fn drop(&mut self) {
+        if self.alone {
+            self.hub.world().end_wait(self.own, self.since.n, now());
+        }
     }
 }

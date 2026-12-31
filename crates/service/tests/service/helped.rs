@@ -464,7 +464,7 @@ fn a_helper_that_was_being_prepared_when_its_agent_was_stopped_never_starts() {
         is(rig, id, Status::Idle);
         send(rig, id, "Go on then", false);
     });
-    assert!(!fine && said.contains("The person stopped this turn"), "{said}");
+    assert!(!fine && said.contains("Another turn began since then"), "{said}");
 
     let (rig, id, (fine, said)) = while_a_helper_is_prepared(|rig, id| {
         cannot_stop(rig, &[id], Refused);

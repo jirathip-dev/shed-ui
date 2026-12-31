@@ -9,7 +9,7 @@ use shed_ui_core::{Event, Status, Thread};
 use super::launch::JITTER;
 use super::queue::never_went;
 use crate::cloud::PATIENCE;
-use crate::db::{Asked, Record, new_key};
+use crate::db::{Asked, Record, StopBy, new_key};
 use crate::hub::{Hub, Live, World};
 use crate::{Error, fail, now};
 
@@ -66,7 +66,8 @@ impl Drop for Flight {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Since {
     turn: u64,
-    n: u64,
+    pub(crate) began: u64,
+    pub(crate) n: u64,
 }
 
 impl Live {
@@ -74,6 +75,7 @@ impl Live {
     pub fn since(&self) -> Since {
         Since {
             turn: self.turn,
+            began: self.record.began,
             n: new_key(),
         }
     }
@@ -81,10 +83,10 @@ impl Live {
     /// Whether the same turn still runs, and no stop is meant for it or has ended it since.
     pub fn goes_on_since(&self, then: Since) -> bool {
         let [_, ended] = self.record.ended;
-        self.record.asked.is_empty() && self.turn == then.turn && ended < then.n
+        self.record.asked.is_empty() && self.turn == then.turn && ended < then.n && self.record.held_stop().is_none()
     }
 
-    /// Whether the person stopped the thread since then, as far as shed did not refuse it.
+    /// Whether an explicit stop was asked for since then, as far as shed did not refuse it.
     pub fn overtaken(&self, then: Since) -> bool {
         let [ended, _] = self.record.ended;
         let later = |a: &Asked| !a.silence && a.n > then.n;
@@ -99,7 +101,7 @@ impl Live {
 
     /// What the thread says when messages get lost with an agent that was stopped.
     pub fn why_stopped(&self) -> &'static str {
-        if self.record.stopped_by_person() {
+        if self.record.stopper().is_some() {
             STOPPED
         } else {
             SILENT
@@ -110,44 +112,68 @@ impl Live {
 impl World {
     /// Whether the agent of a thread may still do what it began then.
     pub fn still(&self, own: &str, since: Since) -> Result<(), Error> {
-        let goes_on = self.threads.get(own).is_some_and(|l| l.goes_on_since(since));
-        if goes_on {
-            Ok(())
-        } else {
-            fail("The person stopped this turn")
+        let Some(live) = self.threads.get(own) else {
+            return fail("This thread is gone");
+        };
+        if live.goes_on_since(since) {
+            return Ok(());
         }
+        if live.record.began != since.began {
+            return fail("Another turn began since then");
+        }
+        if live.record.awaits_earlier_stop() {
+            return fail("A stop in this thread is not settled yet");
+        }
+        if let Some(by) = live.record.stopper().or_else(|| live.record.held_stop()) {
+            return fail(by.reason());
+        }
+        if live.overtaken(since) {
+            let by = live.record.last_stop.map_or(StopBy::Other, |(_, by)| by);
+            return fail(by.reason());
+        }
+        if !live.record.asked.is_empty() {
+            return fail("This call cannot go on");
+        }
+        fail("That turn is over")
     }
 
     /// Whether the turn that was named as it began still runs.
     pub fn runs(&self, id: &str, turn: u64) -> Result<(), Error> {
-        let live = self.threads.get(id);
-        if live.is_some_and(|l| l.record.began == turn && l.record.thread.status.busy()) {
+        let Some(live) = self.threads.get(id) else {
+            return fail("That thread is gone");
+        };
+        if live.record.began > turn {
+            return fail("Another turn began since then");
+        }
+        if live.record.began == turn && live.record.thread.status.busy() {
             Ok(())
         } else {
             fail("That turn is over")
         }
     }
 
-    fn mark(&mut self, ids: &[String], silence: bool) -> Result<u64, Error> {
-        let mark = Asked {
-            n: new_key(),
-            at: now(),
-            silence,
-            taken: false,
-        };
+    fn mark(&mut self, ids: &[String], by: Option<StopBy>) -> Result<u64, Error> {
+        let (n, at) = (new_key(), now());
         let flying = ids.iter().filter_map(|id| self.threads.get(id));
         let flying = flying.flat_map(|l| l.flying.iter().copied()).collect();
         self.store_all(ids, |r| {
             r.thin_marks(&flying);
-            r.asked.push(mark);
+            r.asked.push(Asked {
+                n,
+                at,
+                began: Some(r.began),
+                silence: by.is_none(),
+                by: by.unwrap_or(StopBy::Other),
+                taken: false,
+            });
             if ids.first() != Some(&r.thread.id) {
                 r.ties.hushed = r.began;
             }
         })?;
         for id in ids {
-            self.live(id)?.flying.insert(mark.n);
+            self.live(id)?.flying.insert(n);
         }
-        Ok(mark.n)
+        Ok(n)
     }
 
     pub(crate) fn stopped(&mut self, id: &str, emit: &dyn Fn(Event)) -> Result<(), Error> {
@@ -155,12 +181,12 @@ impl World {
         let live = self.live(id)?;
         let (turn, status) = (live.turn, live.record.thread.status);
         live.why = Some(live.why_stopped());
-        let person = live.record.stopped_by_person();
+        let explicit = live.record.stopper().is_some();
         live.end_marks();
         if status.busy() {
             live.record.drop_left();
         }
-        if person {
+        if explicit {
             live.record.rest();
         }
         if status == Status::Starting && !live.lost_early() {
@@ -224,18 +250,18 @@ impl World {
 impl Hub {
     /// Stop the running turn. What waits stays until the user goes on.
     pub fn stop(self: &Arc<Self>, id: &str) -> Result<(), Error> {
-        self.stop_when(id, &|_, _| Ok(())).map(drop)
+        self.stop_when(id, StopBy::Person, &|_, _| Ok(())).map(drop)
     }
 
     /// The same for each of the thread and its helpers that `may` still allows at the moment of the change. Returns how many helpers go on because it does not. One that shed does not stop is named in the error, and keeps nobody else from stopping.
-    pub fn stop_when(self: &Arc<Self>, id: &str, may: &May<'_>) -> Result<usize, Error> {
+    pub fn stop_when(self: &Arc<Self>, id: &str, by: StopBy, may: &May<'_>) -> Result<usize, Error> {
         let (n, helpers, forbidden) = {
             let mut world = self.world();
             may(&world, id)?;
             let busy = world.tasks(id).into_iter().filter(Thread::active);
             let (mine, others): (Vec<_>, Vec<_>) = busy.partition(|t| may(&world, &t.id).is_ok());
             let ids = std::iter::once(id).chain(mine.iter().map(|t| t.id.as_str()));
-            let n = world.mark(&ids.map(str::to_owned).collect::<Vec<_>>(), false)?;
+            let n = world.mark(&ids.map(str::to_owned).collect::<Vec<_>>(), Some(by))?;
             (n, mine, others.len())
         };
         let flight = |id: &str| Flight {
@@ -324,7 +350,7 @@ impl Hub {
         if slept || !hears || live.signs != signs || live.record.end.is_none() {
             return Ok(());
         }
-        let n = world.mark(&[id.to_owned()], true)?;
+        let n = world.mark(&[id.to_owned()], None)?;
         drop(world);
         let _flight = Flight {
             hub: Arc::clone(self),

@@ -3,7 +3,43 @@ use std::collections::BTreeSet;
 use serde::{Deserialize, Deserializer, Serialize};
 use shed_ui_core::{Status, Thread};
 
-use super::{Asked, Record};
+use super::Record;
+
+/// Who asked for a stop that holds the queue.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StopBy {
+    Person,
+    Agent,
+    #[default]
+    Other,
+}
+
+impl StopBy {
+    pub const fn reason(self) -> &'static str {
+        match self {
+            Self::Person => "The person stopped this turn",
+            Self::Agent => "Another agent stopped this turn",
+            Self::Other => "This turn was stopped",
+        }
+    }
+}
+
+/// The mark that a stop leaves on a thread at the tap. It goes when shed refuses that stop or the turn it is for is over.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Asked {
+    /// What tells it from every other one. A later one has a higher number.
+    pub n: u64,
+    pub at: u64,
+    /// The turn at the tap. An older mark takes the turn at settlement.
+    pub began: Option<u64>,
+    /// shed took it, so the turn ends as soon as the agent knows.
+    pub taken: bool,
+    /// The service stopped it for silence, regardless of the source below.
+    pub silence: bool,
+    pub by: StopBy,
+}
 
 pub(super) fn read<'de, D: Deserializer<'de>>(from: D) -> Result<Vec<Asked>, D::Error> {
     #[derive(Deserialize)]
@@ -40,9 +76,26 @@ impl Record {
         }
     }
 
-    /// Whether the person asked for one of the stops it is marked with.
-    pub fn stopped_by_person(&self) -> bool {
-        self.asked.iter().any(|a| !a.silence)
+    /// The last explicit stop still awaiting settlement.
+    pub fn stopper(&self) -> Option<StopBy> {
+        self.asked.iter().rev().find(|a| !a.silence).map(|a| a.by)
+    }
+
+    /// Whether every stop it is marked with was meant for a turn before this one.
+    pub fn awaits_earlier_stop(&self) -> bool {
+        let earlier = |a: &Asked| a.began.is_some_and(|began| began != self.began);
+        !self.asked.is_empty() && self.asked.iter().all(earlier)
+    }
+
+    /// The stop that still holds this turn, including a hold saved by an older service.
+    pub fn held_stop(&self) -> Option<StopBy> {
+        if !self.parked {
+            return None;
+        }
+        match self.last_stop {
+            Some((turn, by)) => (turn == self.began).then_some(by),
+            None => (self.ties.rested > self.began).then_some(StopBy::Other),
+        }
     }
 
     /// Whether a stop is not known yet to have worked.
@@ -54,7 +107,8 @@ impl Record {
     pub fn thin_marks(&mut self, flying: &BTreeSet<u64>) {
         let mut last: Vec<Asked> = Vec::new();
         for mark in std::mem::take(&mut self.asked) {
-            let same = |a: &Asked| (a.silence, a.taken) == (mark.silence, mark.taken) && !flying.contains(&a.n);
+            let same =
+                |a: &Asked| (a.silence, a.by, a.taken) == (mark.silence, mark.by, mark.taken) && !flying.contains(&a.n);
             if !flying.contains(&mark.n) {
                 last.retain(|a| !same(a));
             }
@@ -75,12 +129,16 @@ impl Record {
         !awaits && self.end_marks()
     }
 
-    /// Take the marks away since the turn they are for is over. Unless shed had taken the person's stop, that counts as if it had now. Returns whether it did.
+    /// Take the marks away since the turn they are for is over. Unless shed had taken an explicit stop, that counts as if it had now. Returns whether it did.
     pub fn end_marks(&mut self) -> bool {
         let rests = self.asked.iter().any(|a| !a.taken && !a.silence);
         for mark in std::mem::take(&mut self.asked) {
-            let [person, any] = self.ended;
-            self.ended = [if mark.silence { person } else { person.max(mark.n) }, any.max(mark.n)];
+            let [explicit, any] = &mut self.ended;
+            if !mark.silence && mark.n >= *explicit {
+                *explicit = mark.n;
+                self.last_stop = Some((mark.began.unwrap_or(self.began), mark.by));
+            }
+            *any = (*any).max(mark.n);
         }
         if rests {
             self.rest();
@@ -107,9 +165,9 @@ mod tests {
         let mut record = Record::default();
         let stop = |n, silence, taken| Asked {
             n,
-            at: 0,
             taken,
             silence,
+            ..Asked::default()
         };
         let awaited = BTreeSet::from([2]);
         for n in 1..=9 {
@@ -123,6 +181,27 @@ mod tests {
     }
 
     #[test]
+    fn an_agents_stop_keeps_its_source_before_and_after_the_answer() {
+        let saved =
+            |record: &Record| -> Record { serde_json::from_str(&serde_json::to_string(record).unwrap()).unwrap() };
+        let mut record = Record::default();
+        record.asked.push(Asked {
+            by: StopBy::Agent,
+            began: Some(record.began),
+            n: 7,
+            ..Asked::default()
+        });
+        let mut again = saved(&record);
+        assert_eq!(again.asked, record.asked);
+        assert_eq!(again.stopper(), Some(StopBy::Agent));
+        assert!(again.end_marks());
+        let mut ended = saved(&again);
+        assert_eq!(ended.held_stop(), Some(StopBy::Agent));
+        ended.go_on();
+        assert_eq!(ended.held_stop(), None);
+    }
+
+    #[test]
     fn the_mark_of_an_older_service_is_read_as_one_that_had_no_answer() {
         let read = |asked: &str| -> Record {
             let text = format!(r#"{{"thread": {{"status": "working"}}, "asked": {asked}}}"#);
@@ -130,10 +209,13 @@ mod tests {
         };
         assert_eq!(read("null").asked, []);
         let mut one = read(r#"{"at": 5, "silence": false}"#);
+        assert_eq!(one.stopper(), Some(StopBy::Other));
         assert!(one.asked.len() == 1 && one.stop_open() && !one.unanswered());
         let again: Record = serde_json::from_str(&serde_json::to_string(&one).unwrap()).unwrap();
         assert_eq!(again.asked, one.asked);
         one.thread.status = Status::Idle;
+        one.began = 9;
         assert!(one.unanswered() && one.parked && one.asked.is_empty());
+        assert_eq!(one.held_stop(), Some(StopBy::Other));
     }
 }

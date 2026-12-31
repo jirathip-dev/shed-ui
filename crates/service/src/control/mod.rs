@@ -434,7 +434,7 @@ impl Hub {
         let Step::Say(text, news) = step else { return false };
         let prompt = Held {
             news: Some(news.clone()),
-            ..Held::new(text.clone(), Vec::new())
+            ..Held::of_service(text.clone())
         };
         let still = |world: &mut World| {
             if again(world).as_ref() != Some(step) {

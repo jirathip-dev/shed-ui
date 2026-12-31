@@ -39,7 +39,7 @@ impl Word {
         record.thread.helpers.iter().any(|h| same(&h)) && errand.is_some_and(|e| e.heard == self.entry.n)
     }
 
-    /// The line for the agent it works for.
+    /// The line for the agent it works for. News goes to every agent, so it quotes nothing that somebody wrote who has to ask first.
     pub fn for_agent(&self, record: &Record) -> String {
         let (on, who) = (&self.on, format!("\u{201c}{}\u{201d} on {}", self.title, self.on));
         let thread = self.thread.as_deref().unwrap_or_default();
@@ -53,13 +53,9 @@ impl Word {
             What::Stopped => format!("{who} was stopped there before it was done {at}"),
             What::Gone => format!("{who} is not there any more. It was deleted"),
             What::Never(words) if words.is_empty() => format!("{who} never started there, since nothing arrived"),
-            What::Never(words) => {
-                format!("{who} did not get your message \u{201c}{words}\u{201d}. It never arrived {at}")
-            }
+            What::Never(_) => format!("{who} did not get a message from here. It never arrived {at}"),
             What::Unknown(words) if words.is_empty() => format!("{who}: {}. {}", not_known(on), look()),
-            What::Unknown(words) => {
-                format!("{who}: not known whether your message \u{201c}{words}\u{201d} arrived {at}")
-            }
+            What::Unknown(_) => format!("{who}: not known whether a message from here arrived {at}"),
         }
     }
 

@@ -1,6 +1,7 @@
 pub mod accounts;
 pub mod agents;
 pub mod chrome;
+pub mod cloud;
 pub mod computers;
 pub mod control;
 pub mod edits;
@@ -51,6 +52,7 @@ pub(crate) const ENTRIES: &[Doors] = &[
     accounts::ENTRY,
     agents::ENTRY,
     chrome::ENTRY,
+    cloud::ENTRY,
     computers::ENTRY,
     control::ENTRY,
     github::ENTRY,

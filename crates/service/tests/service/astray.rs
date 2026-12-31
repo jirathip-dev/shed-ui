@@ -86,9 +86,9 @@ impl Road {
             let mut fates = self.fates.lock().unwrap();
             let body = String::from_utf8_lossy(&asked);
             let said = |p: &str| !p.starts_with('/') && body.contains(p);
-            let at = fates
-                .iter()
-                .position(|(p, _)| said(p) || path.starts_with(&format!("POST {p} ")));
+            let at = fates.iter().position(|(p, _)| {
+                said(p) || path.starts_with(&format!("POST {p} ")) || path.starts_with(&format!("POST {p}/"))
+            });
             at.map(|at| fates.remove(at).1)
         };
         if fate == Some(Fate::Lose) {
@@ -103,7 +103,8 @@ impl Road {
         }
         let mut far = TcpStream::connect(to).unwrap();
         if self.old.load(Ordering::SeqCst) {
-            if path.starts_with("POST /outside/helpers ") {
+            let newer = ["POST /outside/helpers ", "POST /outside/bring/asking "];
+            if newer.iter().any(|p| path.starts_with(p)) {
                 near.write_all(b"HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\nconnection: close\r\n\r\n")
                     .unwrap();
                 return;
@@ -399,10 +400,12 @@ fn a_move_that_never_arrived_goes_on_here_and_is_refused_when_it_comes_late() {
     assert!(Path::new(&stays.cwd).is_dir());
 }
 
-#[test]
-fn a_waiting_move_that_was_refused_says_so_and_keeps_what_the_agent_was_to_do() {
+fn refused(old: bool, why: &str) {
     let trip = ready();
-    trip.road.next("/outside/bring", Fate::Refuse);
+    trip.road.old.store(old, Ordering::SeqCst);
+    if !old {
+        trip.road.next("/outside/bring", Fate::Refuse);
+    }
     trip.wait_with("Run the slow tests");
     trip.here.hub.mind_moves();
     let stays = trip.here.hub.world().live(&trip.id).unwrap().record.clone();
@@ -410,7 +413,7 @@ fn a_waiting_move_that_was_refused_says_so_and_keeps_what_the_agent_was_to_do() 
     assert_eq!(stays.queued(), ["Run the slow tests"]);
     until("the note", || {
         let said = texts(&trip.here.detail(&trip.id));
-        said.last()?.contains("The disk is full").then_some(())
+        said.last()?.contains(why).then_some(())
     });
     trip.here.hub.mind_moves();
     trip.here.hub.send_left();
@@ -420,6 +423,12 @@ fn a_waiting_move_that_was_refused_says_so_and_keeps_what_the_agent_was_to_do() 
         thread: trip.id.clone(),
     });
     until("the prompt", || (trip.here.prompts().len() == 3).then_some(()));
+}
+
+#[test]
+fn a_waiting_move_that_was_refused_says_so_and_keeps_what_the_agent_was_to_do() {
+    refused(false, "The disk is full");
+    refused(true, "has an older shed-ui");
 }
 
 #[test]

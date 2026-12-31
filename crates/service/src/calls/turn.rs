@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -9,10 +10,11 @@ use shed_ui_core::shared::FILE;
 use shed_ui_core::{Access, Body, Project, Reply, Status, Thread, fmt};
 
 use super::branch::both;
+use super::door::Way;
 use super::launch::{Begun, By};
 use crate::bridge::THREAD;
 use crate::control::Ledger;
-use crate::db::{Held, Record};
+use crate::db::{Held, Record, Right, Sender, Told};
 use crate::hub::{Hub, Live, SOURCE, Seat, World};
 use crate::repos::{beside, of_project};
 use crate::uploads::Unsent;
@@ -147,7 +149,9 @@ impl Hub {
         if !record.unready {
             return Ok(());
         }
-        self.prepared(&record.thread)?;
+        if record.thread.cloud.is_none() {
+            self.prepared(&record.thread)?;
+        }
         self.world().keep(id, |r| r.unready = false)
     }
 
@@ -203,7 +207,7 @@ impl Hub {
         self: &Arc<Self>,
         start: StartThread,
         seat: Seat,
-        by: Option<String>,
+        by: Option<Sender>,
         change: impl FnOnce(&mut Record),
         may: impl FnOnce(&World) -> Result<(), Error>,
     ) -> Result<Reply, Error> {
@@ -217,7 +221,7 @@ impl Hub {
         self: &Arc<Self>,
         start: StartThread,
         seat: Seat,
-        by: Option<String>,
+        by: Option<Sender>,
         change: impl FnOnce(&mut Record),
         may: impl FnOnce(&World) -> Result<(), Error>,
     ) -> Result<(Thread, u64), Error> {
@@ -247,7 +251,8 @@ impl Hub {
             text: start.text.clone(),
             files: start.files.clone(),
             once: world.live(&id)?.record.took.first().cloned(),
-            by,
+            right: by.as_ref().map_or(Right::Person, |s| s.right),
+            by: by.map(|s| s.name),
             ..Held::default()
         };
         let begun = match world.begin(&id, &first, (By::Person, None), &|e| self.emit(e)) {
@@ -331,21 +336,26 @@ impl Hub {
         self.ready(id)?;
         self.current(id, turn)?;
         self.mark(id);
-        let shed = self.shed();
-        let late = self.is_late(id);
-        if let Some(name) = self.running(id)?.filter(|_| !late) {
+        let (late, running) = (self.is_late(id), self.running(id)?);
+        let there = self.may_use_cloud(id, running.is_some())?;
+        let name = running.filter(|_| !late);
+        let stays = self.takes_up(id, name.as_deref(), false)?;
+        if let Some(name) = name.filter(|_| stays) {
             let carry = self.at_hand(id, &name, begun.item)?;
             self.may_begin(id, turn)?;
             return self.give(id, &name, (prompt, begun), carry);
         }
         let record = self.world().live(id)?.record.clone();
         let (thread, name) = (record.thread.clone(), record.terminal.clone());
-        let (tools, left_out) = self.tools_for(&thread);
+        let (tools, left_out) = if there { (None, None) } else { self.tools_for(&thread) };
         if let Some(text) = left_out {
             self.world().say(id, &|e| self.emit(e), Body::Note { text })?;
         }
-        let env = self.values_for(thread.project.as_deref())?;
-        let env = self.with_account(env, Path::new(&thread.cwd));
+        let env = if there {
+            BTreeMap::default()
+        } else {
+            self.with_account(self.values_for(thread.project.as_deref())?, Path::new(&thread.cwd))
+        };
         let labels = [("source", SOURCE), (THREAD, id)];
         let mut run = RunParams {
             name: Some(name.clone()),
@@ -363,13 +373,19 @@ impl Hub {
             tools,
             ..RunParams::default()
         };
-        self.without_skills(&mut run, record.thread.project.as_deref())?;
+        if there {
+            self.to_cloud(id, &mut run)?;
+        } else {
+            self.without_skills(&mut run, record.thread.project.as_deref())?;
+        }
         let beside = self.first_told(&record);
         self.current(id, turn)?;
         let (session, carry) = self.seated(&record, &run, begun.item)?;
+        self.world()
+            .note(id, |r| (r.may_full, r.told) = (false, Told::default()))?;
         self.keep_mode(id, &name, &session)?;
         if let Err(stopped) = self.may_begin(id, turn) {
-            shed.close(&name).ok();
+            self.let_go(&name);
             return Err(stopped);
         }
         self.give(id, &name, (prompt, begun), both(carry, beside))
@@ -393,41 +409,59 @@ impl Hub {
         let views = self.views_said(id);
         {
             let mut world = self.world();
+            let there = world.cloud_brief(id);
             let brief = session.and_then(|session| world.control_brief(id, &session));
             let (mark, part) = brief.unzip();
             let carry = carry.filter(|_| world.live(id).is_ok_and(|l| l.record.owing()));
-            for carry in [views, part, carry].into_iter().flatten() {
+            for carry in [views, part, carry, there].into_iter().flatten() {
                 whole.text = format!("{carry}\n\n{}", whole.text);
             }
             world.fold(id)?.sent = Some(whole.text.clone());
             let hands = |ledger: &mut Ledger| ledger.hands_over(id, &whole.text, prompt, mark);
-            world.keep_with(id, |r| r.sends(begun.item, &whole.text), hands)?;
+            let sends = |r: &mut Record| {
+                r.sends(begun.item, &whole.text);
+                r.vm.ends &= r.thread.cloud.is_none();
+            };
+            world.keep_with(id, sends, hands)?;
         }
-        let given = self.hand_over(name, &whole, || {
-            self.may_begin(id, begun.turn)?;
-            self.world().may_hear(id, prompt)
-        });
-        if let Err(Unsent::Unsure(_)) = &given {
+        let used = self.world().live(id)?.record.vm.used;
+        let way = Way {
+            id,
+            name,
+            item: begun.item,
+        };
+        let given = self.hand_over(way, begun.turn, (prompt, &whole));
+        if let Err(no) = &given {
+            let unsure = matches!(no, Unsent::Unsure(_));
             self.world().note(id, |r| {
+                r.vm.used &= used || unsure;
                 if let Some(ours) = r.out.as_mut().filter(|o| o.item == begun.item) {
-                    ours.unsure = true;
+                    ours.unsure |= unsure;
                 }
             })?;
         }
         given?;
+        self.world().note(id, |r| r.vm.told |= r.thread.cloud.is_some())?;
         self.arrived(id, begun.item)?;
+        self.takes_up(id, Some(name), true)?;
         self.catch_exit(id);
         Ok(())
     }
 
     pub(super) fn keep_mode(&self, id: &str, name: &str, session: &AcpSession) -> Result<(), Error> {
-        let record = {
-            let mut world = self.world();
-            let live = world.live(id)?;
-            live.hear_mode(session.mode.as_deref());
-            live.record.clone()
-        };
-        let mode = asking(record.thread.access, record.mode.as_ref(), &session.modes);
+        let record = self.world().live(id)?.record.clone();
+        self.goes_by(id, name, session, (record.thread.access, record.mode.as_ref()))
+    }
+
+    pub(super) fn goes_by(
+        &self,
+        id: &str,
+        name: &str,
+        session: &AcpSession,
+        (access, picked): (Access, Option<&String>),
+    ) -> Result<(), Error> {
+        self.world().live(id)?.hear_mode(session.mode.as_deref());
+        let mode = asking(access, picked, &session.modes);
         if let Some(mode) = mode
             && session.mode.as_deref() != Some(mode)
         {

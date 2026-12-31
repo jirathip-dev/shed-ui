@@ -70,8 +70,29 @@ pub fn run(w: &mut World, p: Value) -> Result<Value, RpcError> {
             "claude-acp takes no effort default",
         ));
     }
+    let policy = params.policy;
     let name = w.run(params)?.name;
-    Ok(json!(ready(w, &name)))
+    ready(w, &name);
+    let info = w.terminal(&name)?;
+    info.session.as_mut().unwrap().policy = policy;
+    Ok(json!(info))
+}
+
+/// The agent has what it was told, and shed answers in this way.
+pub fn takes(w: &mut World, p: &Value, how: &str) -> Result<Value, RpcError> {
+    let policy = p
+        .get("policy")
+        .or_else(|| p["to"].get("policy"))
+        .filter(|p| !p.is_null());
+    let session = w.terminal(p["name"].as_str().unwrap())?.session.as_mut();
+    if let Some((session, policy)) = session.zip(policy).filter(|_| how != "restart_needed") {
+        session.policy = serde_json::from_value(policy.clone()).unwrap();
+    }
+    Ok(json!(how))
+}
+
+pub fn takes_all(shed: &Server) {
+    shed.handle(Method::Set, |w, p| takes(w, &p, "live"));
 }
 
 /// The agent of a terminal is ready now, and shed names its session.

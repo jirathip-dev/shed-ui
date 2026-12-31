@@ -90,9 +90,10 @@ fn a_message_that_was_lost_while_the_agent_worked_is_told_after_its_turn_ended()
     pair.turn_ends();
     let news = news(&pair);
     assert!(
-        news.contains("is done") && news.contains(MORE) && !news.contains(AFTER),
+        news.contains("is done") && news.matches("did not get a message").count() == 1,
         "{news}"
     );
+    assert!(!news.contains(MORE) && !news.contains(AFTER), "{news}");
 }
 
 #[test]
@@ -320,7 +321,7 @@ fn reading_a_thread_there_does_not_clear_what_it_cannot_show() {
     pair.turn_ends();
     let news = news(&pair);
     assert!(
-        news.contains("did not get your message") && !news.contains("is done"),
+        news.contains("did not get a message from here") && !news.contains("is done"),
         "{news}"
     );
 }

@@ -3,6 +3,7 @@ use std::sync::{Arc, Condvar, Mutex, PoisonError};
 
 use serde::Serialize;
 use serde::de::DeserializeOwned;
+use shed_ui_core::cloud::CLOUD;
 use shed_ui_core::{Command, Reply, Thread, ThreadCall};
 
 use crate::db::{Held, Record};
@@ -167,10 +168,8 @@ impl Hub {
             }) => {
                 let once = Some(name.to_owned());
                 let prompt = Held {
-                    text,
-                    files,
                     once,
-                    ..Held::default()
+                    ..Held::of_person(text, files)
                 };
                 self.send_call(&thread, prompt, now)
             }
@@ -187,7 +186,9 @@ impl Hub {
             return Ok(plan);
         }
         let plan: Command = match command {
-            Command::Thread(ThreadCall::Start(start)) if start.on.is_some() && start.beside.is_none() => {
+            Command::Thread(ThreadCall::Start(start))
+                if start.on.as_deref().is_some_and(|on| on != CLOUD) && start.beside.is_none() =>
+            {
                 ThreadCall::Start(self.pinned(start)?).into()
             }
             other => return Ok(other),

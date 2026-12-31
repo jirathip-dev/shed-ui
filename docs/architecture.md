@@ -106,6 +106,20 @@ app that started it. The key of a Chromium browser comes from the keychain, so m
 - A thread's agent may exit. The next prompt starts it again on the same agent session.
 - **Ask first** holds whatever mode an agent's own settings start it in. The service puts the agent in its asking mode
   before each prompt, unless the user picked a mode for that thread.
+- A thread can work on a cloud machine that shed makes for it (`crates/service/src/cloud`). It never falls back to this
+  computer. The machine ends when the thread settles, is archived or deleted, or the person says so, but not while its agent still
+  works there, and shed brings its
+  commits back before it deletes it. The thread then says where they are. What shed does not say counts as unknown, never
+  as fine, and such a thread needs the person. A machine whose agent never got a message is ended by itself, also after
+  the service stopped in the middle of its start. While shed cannot delete a machine the thread needs the person as well,
+  and the service follows the machine until it is gone. A project is asked for its permission before every new machine.
+  The branch of such a thread is never renamed. A copy or a side chat of it works on this computer and says so.
+  Such a thread says once for each machine that a command left running there is not seen, since shed lists none.
+- When "Ask first" cannot be set on a cloud machine yet, its agent keeps full access, since ending it would end the machine.
+  Nothing starts or joins a turn there then: no message of the person, of another thread or of a schedule, and no news of
+  helpers. The thread says why, and the messages wait (`crates/service/src/calls/open.rs`). The service tries again every few
+  seconds, and once it is set they go out in their order. Only the person can let one go before that, with "Send now" on it,
+  and that counts for this message alone. A turn that runs goes on, and Stop works.
 - Data is in `~/.shed-ui`: `shed-ui.sqlite`, `token`, `worktrees` and the desktop's own `desktop.json`, `stash.json` and
   `drafts`, with a file for each message that is still being written. Only the first copy of the app on a folder keeps
   texts there.

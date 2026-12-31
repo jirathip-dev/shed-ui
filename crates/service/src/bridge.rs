@@ -191,7 +191,7 @@ impl Hub {
     fn reconcile(self: &Arc<Self>, since: Option<u64>) -> Result<(), Error> {
         let running = self.running_now()?;
         let mut world = self.world();
-        let (mut dead, mut open) = (Vec::new(), Vec::new());
+        let (mut dead, mut open, mut more) = (Vec::new(), Vec::new(), Vec::new());
         for (id, live) in &mut world.threads {
             let same = |t: &&TerminalInfo| t.labels.get(THREAD) == Some(id);
             live.shells = running
@@ -203,13 +203,24 @@ impl Hub {
             let own = running.iter().filter(same).find(|t| t.name == live.record.terminal);
             if let Some(session) = own.and_then(|t| t.session.as_ref()) {
                 live.learn(session);
+                if live.record.has_more(session) {
+                    more.push(id.clone());
+                }
                 open.push((id.clone(), session.questions.clone()));
             }
             if own.is_none() && live.record.thread.status.busy() {
                 dead.push((id.clone(), live.turn));
             }
         }
+        for id in &more {
+            world.note(id, |r| r.may_full = true)?;
+            world.says_barred(id, &|e| self.emit(e)).ok();
+        }
         drop(world);
+        for id in more {
+            let hub = Arc::clone(self);
+            std::thread::spawn(move || hub.takes_late(&id));
+        }
         for (id, questions) in open {
             self.line_up_questions(&id, &questions)?;
         }

@@ -208,7 +208,7 @@ impl Hub {
             misses: 0,
             chatter,
         };
-        let prompt = woke.then(|| Held::new(message(link, &news.lines), Vec::new()));
+        let prompt = woke.then(|| Held::of_service(message(link, &news.lines)));
         let note = |world: &mut World| {
             let live = world.live(id)?;
             let (held_back, record) = (live.held_back(), &live.record);

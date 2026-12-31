@@ -389,7 +389,8 @@ impl Hub {
         }
         let mut world = self.world();
         let known = open.iter().filter_map(|(id, ..)| world.threads.get(id));
-        let all: Vec<&Left> = known.map(|l| &l.record.left).collect();
+        let here = known.filter(|l| l.record.thread.cloud.is_none());
+        let all: Vec<&Left> = here.map(|l| &l.record.left).collect();
         let mut awaited = all.iter().filter(|l| l.owed).flat_map(|l| &l.jobs);
         let look = awaited.any(|j| looks(j, now));
         let older = all.iter().flat_map(|l| &l.jobs).filter(|j| j.older);
@@ -401,10 +402,11 @@ impl Hub {
         for (id, ..) in open {
             let spared = world.spared(&id);
             let weigh = |r: &mut Record| {
-                if let Some(alive) = &alive {
+                let here = r.thread.cloud.is_none();
+                if let Some(alive) = alive.as_ref().filter(|_| here) {
                     r.lives(alive, &spared, now);
                 }
-                if let Some(listening) = &listening {
+                if let Some(listening) = listening.as_ref().filter(|_| here) {
                     r.left.jobs.iter_mut().for_each(|j| j.look(listening, now));
                 }
                 r.weigh(&spared, now);

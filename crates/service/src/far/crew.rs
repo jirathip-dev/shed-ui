@@ -9,7 +9,7 @@ use super::word::Word;
 use super::{Computer, PLACE};
 use crate::calls::Since;
 use crate::control::Line;
-use crate::db::Record;
+use crate::db::{Record, Right};
 use crate::hub::{Hub, World};
 use crate::outside::Level;
 use crate::{Error, fail, now};
@@ -155,7 +155,7 @@ impl Hub {
             ..Helper::default()
         };
         let mut world = self.world();
-        world.may_begin(&own.id, own.access, true, since)?;
+        world.may_begin(&own.id, own.next_access(), true, since)?;
         helper.tie(true, world.away.get(&computer.id).copied().flatten());
         let sent = Errand {
             open: vec![Sent {
@@ -248,7 +248,14 @@ impl Hub {
         };
         let named = self.note_message(by, &there.id, thread, sent)?;
         let ask = json!({"thread": thread, "text": words, "once": name});
-        let done = there.begin(most, "thread_send", &ask);
+        let done = match by {
+            None => there.begin(most, "thread_send", &ask),
+            Some((me, _)) => {
+                let right = self.world().live(me)?.record.sends_as();
+                let right = if most == Level::Full { right } else { Right::Asks };
+                there.begin_as(right, "thread_send", &ask)
+            }
+        };
         if let (Some((own, was)), Ok(answer)) = (&named, &done) {
             let told = answer.as_ref().ok();
             let last = told.and_then(|t| t.pointer("/structuredContent/last")?.as_u64());

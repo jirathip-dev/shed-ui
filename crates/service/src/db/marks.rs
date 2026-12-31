@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 
-use serde::{Deserialize, Deserializer};
-use shed_ui_core::Status;
+use serde::{Deserialize, Deserializer, Serialize};
+use shed_ui_core::{Status, Thread};
 
 use super::{Asked, Record};
 
@@ -20,7 +20,26 @@ pub(super) fn read<'de, D: Deserializer<'de>>(from: D) -> Result<Vec<Asked>, D::
     })
 }
 
+/// How a turn ended.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct End {
+    pub failed: bool,
+    pub limited: bool,
+}
+
 impl Record {
+    /// Settle a thread whose task had nothing to say, once it is done.
+    pub fn hush(&mut self, before: &Thread, silent: bool) {
+        let thread = &mut self.thread;
+        if !before.active() || thread.active() || !std::mem::take(&mut self.quiet) {
+            return;
+        }
+        let kept = thread.pinned || thread.watched || before.snoozed.is_some() || !self.held.is_empty();
+        if silent && thread.status == Status::Idle && (thread.control || !kept) {
+            (thread.settled, thread.unread) = (!thread.control, false);
+        }
+    }
+
     /// Whether the person asked for one of the stops it is marked with.
     pub fn stopped_by_person(&self) -> bool {
         self.asked.iter().any(|a| !a.silence)

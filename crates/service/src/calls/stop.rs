@@ -8,6 +8,7 @@ use shed_ui_core::{Event, Status, Thread};
 
 use super::launch::JITTER;
 use super::queue::never_went;
+use crate::cloud::PATIENCE;
 use crate::db::{Asked, Record, new_key};
 use crate::hub::{Hub, Live, World};
 use crate::{Error, fail, now};
@@ -164,7 +165,7 @@ impl World {
         }
         if status == Status::Starting && !live.lost_early() {
             live.turn += 1;
-            return self.give_up(id, EARLY, false, emit);
+            return self.give_up(id, Some(EARLY), false, emit);
         }
         self.bury(id, turn, &EventKind::Killed, &mut |e| emit(e))?;
         if self.live(id)?.why.take().is_some() {
@@ -208,6 +209,7 @@ impl World {
                 live.record.asked.retain(|a| a.n != n);
                 live.record.ties.hushed = 0;
             }
+            Told::Unsure(_) if live.record.thread.awaits().is_some() => live.record.drop_left(),
             Told::Unsure(_) => {}
         }
         if !live.record.thread.status.busy() && live.flying.is_empty() {
@@ -374,6 +376,10 @@ impl Hub {
             Ok(None) => return Told::Gone,
             Err(e) => return Told::Refused(e),
         };
+        let shed = self.shed();
+        if kill && self.world().off_cloud(id).is_err() {
+            return shed.timeout(Some(PATIENCE)).kill(&name).map(drop).into();
+        }
         self.end_agent(&name, kill)
     }
 

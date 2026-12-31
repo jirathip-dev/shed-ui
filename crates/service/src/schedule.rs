@@ -8,7 +8,7 @@ use shed_ui_core::call::StartThread;
 use shed_ui_core::{Access, Reply};
 
 use crate::calls::BUSY;
-use crate::db::{Held, Record};
+use crate::db::{Held, Record, Right, Sender};
 use crate::hooks::Hook;
 use crate::hub::{Hub, Seat, World};
 use crate::{Error, fail};
@@ -60,6 +60,9 @@ pub struct Schedule {
     /// Its prompt joins a running turn instead of waiting.
     #[serde(default)]
     pub joins: bool,
+    /// What whoever saved it may do. One that nobody wrote that down for goes to no thread with full access until it is saved again.
+    #[serde(default)]
+    pub right: Right,
     pub when: When,
     #[serde(default)]
     pub hook: Option<Hook>,
@@ -72,6 +75,10 @@ pub struct Schedule {
 }
 
 const OFF: &str = "The task was switched off";
+const TOO_FULL: &str = "Its thread has full access now, and nobody who may do that saved this task. Save the task again to \
+                        let it go on there";
+/// The field that says that an agent makes the task that has to ask first.
+pub const ASKS: &str = "asks";
 const FIRST_WAIT: u64 = 10;
 const LONGEST_WAIT: u64 = 300;
 
@@ -184,8 +191,18 @@ fn unix(at: &Zoned) -> u64 {
 }
 
 impl Schedule {
-    fn sender(&self) -> String {
-        format!("task {}", self.id)
+    fn sender(&self) -> Sender {
+        Sender {
+            name: format!("task {}", self.id),
+            right: self.right,
+        }
+    }
+
+    fn may_go(&self, world: &World, thread: &str) -> Result<(), Error> {
+        if self.right == Right::Asks && world.most_access(thread)? == Access::Full {
+            return fail(TOO_FULL);
+        }
+        self.wanted(world)
     }
 
     /// Set when it runs next, seen from `now` in seconds since 1970.
@@ -354,13 +371,14 @@ impl Hub {
         if thread.archived {
             return fail("Its thread is archived. Bring it back, and settle it to have it out of the way");
         }
+        task.may_go(&self.world(), id)?;
         let busy = thread.status.busy() || held_back;
         if task.aim == Aim::Fresh && !busy {
             let still = |world: &World| {
                 if world.is_control(id) {
                     return fail("The control thread keeps its session");
                 }
-                task.wanted(world)
+                task.may_go(world, id)
             };
             let cleared = self.clear_when(id, &still);
             if !self.world().is_control(id) {
@@ -370,10 +388,10 @@ impl Hub {
         let prompt = Held {
             text: task.prompt.clone(),
             once: task.waiting.clone(),
-            by: Some(task.sender()),
             ..Held::default()
         };
-        self.send_when(id, prompt, task.joins, &|world| task.wanted(world))?;
+        let prompt = prompt.sent_from(task.sender());
+        self.send_when(id, prompt, task.joins, &|world| task.may_go(world, id))?;
         if !busy {
             self.edit(id, |r| r.quiet = true).ok();
         }

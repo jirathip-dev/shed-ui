@@ -6,7 +6,6 @@ use shed_client::{Calls as _, Streamed};
 use shed_ui_core::Access;
 
 use super::turn::asking;
-use crate::db::Held;
 use crate::hub::{Hub, SOURCE};
 use crate::{Error, fail};
 
@@ -65,11 +64,7 @@ impl Hub {
             ..EventsParams::default()
         };
         let events = live.events(&only)?.tick(TICK);
-        let question = Held {
-            text: question.to_owned(),
-            ..Held::default()
-        };
-        self.hand_over(name, &question, || Ok(()))?;
+        self.ask_once(name, question)?;
         let until = Instant::now() + LIMIT;
         for item in events {
             if let Streamed::Item(event) = item {

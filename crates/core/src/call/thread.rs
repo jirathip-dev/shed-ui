@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 
+use crate::kept::Change;
 use crate::model::{Access, Defaults};
 
 /// What to do with threads.
@@ -119,6 +120,14 @@ pub enum ThreadCall {
     },
     DontWait {
         thread: String,
+    },
+    Change {
+        thread: String,
+        change: Change,
+    },
+    TakeBack {
+        thread: String,
+        kind: String,
     },
 }
 

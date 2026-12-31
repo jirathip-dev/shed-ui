@@ -162,13 +162,14 @@ fn a_message_that_never_arrived_is_not_sent_again_and_the_agent_hears_that() {
     again.look_there(&pair.far, 0);
     assert_eq!((helper().stand, given(&pair.there, MORE)), (Stand::Done, 0));
     pair.here.turn(&pair.id, NEWS, "Fine");
-    let lost = "did not get your message \u{201c}Now fix it\u{201d}";
+    let lost = "did not get a message from here";
     let news = until("the news", || {
         again.tell_of_helpers(now());
         let all = pair.here.prompts().into_iter().filter(|p| p.contains(NEWS));
         Some(all.collect::<String>()).filter(|all| all.contains(lost))
     });
     assert_eq!(news.matches("is done").count(), 1, "{news}");
+    assert!(!news.contains(MORE), "news quotes nothing: {news}");
 }
 
 #[test]

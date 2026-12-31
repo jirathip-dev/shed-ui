@@ -10,9 +10,10 @@ use shed_ui_forge::text as at;
 use super::Computer;
 use super::crew::once;
 use crate::calls::Since;
+use crate::db::Right;
 use crate::hub::Hub;
 use crate::outside::Level;
-use crate::own::{flag, text};
+use crate::own::{NOT_AFAR, flag, text};
 use crate::{Error, fail};
 
 /// The tools for threads that also work on another computer.
@@ -66,10 +67,21 @@ impl<'a> Far<'a> {
         })
     }
 
+    fn right(&self) -> Right {
+        let mut world = self.hub.world();
+        let now = world.live(&self.own.id).map_or(Right::Asks, |l| l.record.sends_as());
+        if self.own.next_access() == Access::Full {
+            now
+        } else {
+            Right::Asks
+        }
+    }
+
     fn most(&self) -> Level {
-        match self.own.access {
-            Access::Ask => Level::Ask,
-            Access::Full => Level::Full,
+        if self.right() == Right::Full {
+            Level::Full
+        } else {
+            Level::Ask
         }
     }
 
@@ -100,11 +112,15 @@ impl<'a> Far<'a> {
                 let by = Some((self.own.id.as_str(), self.since));
                 let there = (&self.computer, self.most());
                 self.hub.send_there(by, there, thread, text(given, "text"))?;
-                if waits(false) {
-                    self.wait(thread)
+                let said = if waits(false) {
+                    self.wait(thread)?
                 } else {
-                    Ok("Sent".into())
-                }
+                    "Sent".into()
+                };
+                Ok(match flag(given, "urgent") {
+                    Some(true) => format!("{said}\n\n{NOT_AFAR}"),
+                    _ => said,
+                })
             }
             "delegate" => {
                 let thread = self.delegate(given)?;
@@ -117,7 +133,8 @@ impl<'a> Far<'a> {
             _ => {
                 let ask = self.ask(given)?;
                 self.still()?;
-                let thread = self.kept(&self.call("thread_start", &ask)?)?;
+                let begun = self.computer.begin_as(self.right(), "thread_start", &ask)??;
+                let thread = self.kept(&begun)?;
                 Ok(self.started(given, &thread))
             }
         }
@@ -149,7 +166,7 @@ impl<'a> Far<'a> {
         if let Some(ask) = ask.as_object_mut() {
             ask.insert("once".into(), once(&id).into());
         }
-        match self.computer.begin(self.most(), "thread_start", &ask) {
+        match self.computer.begin_as(self.right(), "thread_start", &ask) {
             Ok(Ok(told)) => {
                 let thread = at(&told, "/structuredContent/thread");
                 let turn = told.pointer("/structuredContent/turn").and_then(Value::as_u64);

@@ -1,8 +1,9 @@
 use shed_ui_core::call::{Picked, StartThread};
 use shed_ui_core::store::Sections;
 use shed_ui_core::{
-    Access, Action, Approval, Before, Choice, Deed, Defaults, Doing, Hand, Helper, Limit, Linked, Moved, Pick, Pull,
-    Pulls, Query, Questions, Runs, Stand, Status, Team, Thread, ThreadCall, Tie, Why, WorkedIn, Worker,
+    Access, Action, Approval, Before, Change, Choice, Cloud, Deed, Defaults, Doing, Hand, Helper, Kept, Limit, Linked,
+    Moved, Pick, Pull, Pulls, Query, Questions, Runs, Stage, Stand, Status, Team, Thread, ThreadCall, Tie, Why,
+    WorkedIn, Worker,
 };
 
 #[uniffi::remote(Enum)]
@@ -116,6 +117,14 @@ pub enum ThreadCall {
     DontWait {
         thread: String,
     },
+    Change {
+        thread: String,
+        change: Change,
+    },
+    TakeBack {
+        thread: String,
+        kind: String,
+    },
 }
 
 #[uniffi::remote(Record)]
@@ -202,6 +211,7 @@ pub struct Thread {
     pub glass: Option<String>,
     pub doing: Option<Doing>,
     pub runs: Option<Runs>,
+    pub kept: Vec<Kept>,
     pub stood: Option<u64>,
     pub finished: Option<u64>,
     pub merged: Option<u64>,
@@ -209,6 +219,29 @@ pub struct Thread {
     pub helpers: Vec<Helper>,
     pub at_work: Vec<Hand>,
     pub repos: Vec<WorkedIn>,
+    pub cloud: Option<Cloud>,
+}
+
+#[uniffi::remote(Enum)]
+pub enum Change {
+    Effort { effort: String },
+    Access { access: Access },
+    Control { from: String },
+    Session,
+    Agent { agent: String, model: Option<String> },
+    Restart,
+    Project { project: Option<String> },
+    Archive,
+    Other,
+}
+
+#[uniffi::remote(Record)]
+pub struct Kept {
+    pub change: Change,
+    pub name: String,
+    pub at: u64,
+    pub keeps_mode: bool,
+    pub refused: bool,
 }
 
 #[uniffi::remote(Record)]
@@ -323,6 +356,23 @@ pub enum Stand {
     Reviewing,
     Done,
     Stopped,
+}
+
+#[uniffi::remote(Enum)]
+pub enum Stage {
+    Planned,
+    Starting,
+    Runs,
+    Ending,
+    Ended,
+}
+
+#[uniffi::remote(Record)]
+pub struct Cloud {
+    pub name: String,
+    pub stage: Stage,
+    pub since: u64,
+    pub left: Option<String>,
 }
 
 #[uniffi::remote(Record)]

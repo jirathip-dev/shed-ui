@@ -140,6 +140,7 @@ It was to stay here after all
 Its agent was not told yet what became of its agents. Wait until it was
 Its branch is in use elsewhere
 Its moment has passed. Edit it to run again
+Its sender has to ask first and the agent may act without asking, so the message waits for the person
 Its thread is archived. Bring it back, and settle it to have it out of the way
 Its thread is still working
 Its thread moved to …. Make this task there
@@ -253,6 +254,7 @@ That view is not in this thread
 That workspace file is not plain JSON. Remove its comments, or add the folders one by one
 That worktree is gone
 The GitHub command line is not signed in with that account
+The access of the agent is being changed, so the message waits a moment
 The agent did not answer with a guide. Try again, or pick another agent
 The agent did not answer with a title. Try again, or pick another model
 The agent did not confirm when it asks for approval, so it got no prompt. Try again
@@ -381,6 +383,7 @@ There is something at … already, and it was left alone
 There is something else at …
 There is something else in its place
 There was nothing to take over: no question in them got an answer
+This agent cannot be kept to reading, so it got no question
 This agent cannot be kept to reading. Pick Claude or Codex
 This agent keeps no logs that can be counted
 This app asks in a way shed-ui does not know

@@ -26,6 +26,9 @@ use crate::{Error, now, tidings};
 const PLACE: &str = "outsiders";
 /// The header with which a computer asks for less than it may do.
 pub const MOST: &str = "x-shed-ui-most";
+/// Stands before the name of a tool when a computer sends the words of an agent that has to ask first. An older service knows no such tool, so it never takes them for the words of somebody who may do more.
+pub const ASKING: &str = "asking:";
+pub const NO_TOOL: &str = "There is no such tool";
 /// How long an app may use what it was given, and how long a linked computer may stay away.
 pub const LIFE: u64 = 30 * 24 * 60 * 60;
 
@@ -193,10 +196,15 @@ fn offered(who: &Outsider) -> impl Iterator<Item = &'static tools::Tool> + use<>
 }
 
 fn run(hub: &Arc<Hub>, who: &Outsider, params: &Value) -> Value {
-    let name = text(params, "name");
+    let (named, mut who) = (text(params, "name"), who.clone());
+    let name = named.strip_prefix(ASKING).unwrap_or(named);
+    if name != named {
+        who.level = who.level.min(Level::Ask);
+    }
+    let who = &who;
     let given = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
     let done = match offered(who).find(|t| t.name == name) {
-        None => Err("There is no such tool, or this app may not use it".to_owned()),
+        None => Err(format!("{NO_TOOL}, or this app may not use it")),
         Some(tool) => match lacking(tool.needs, &given) {
             Some(lacking) => Err(format!("Give {lacking}")),
             None => (tool.run)(hub, who, &given).map_err(|e| e.0),

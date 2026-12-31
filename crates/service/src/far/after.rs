@@ -12,7 +12,7 @@ use shed_ui_core::{Body, Event, Moved};
 use super::arrive::given;
 use super::send::Arrived;
 use super::{Computer, QUICK, client};
-use crate::db::Record;
+use crate::db::{Held, Record, Right};
 use crate::hub::Hub;
 use crate::outside::{MOST, Outsider};
 use crate::{Error, fail, now};
@@ -34,6 +34,16 @@ pub struct Way {
     /// What its agent goes on with over there, or here when it does not arrive.
     #[serde(default)]
     pub next: Option<String>,
+    /// What its agent might do when it wrote that.
+    #[serde(default)]
+    pub right: Right,
+}
+
+impl Way {
+    /// What its agent was to go on with, as it waits here when the thread stays.
+    pub fn words(self) -> Option<Held> {
+        Held::after_move(self.next, self.right)
+    }
 }
 
 pub(super) enum Said {
@@ -195,7 +205,7 @@ impl Hub {
         }
         let emit = |e| self.emit(e);
         world.edit(id, &emit, |r| {
-            let next = r.way.take().and_then(|w| w.next);
+            let next = r.way.take().and_then(Way::words);
             r.stay_with(next.filter(|_| there.is_none() && note.is_some()));
             r.thread.settled |= there.is_some();
             r.thread.unread &= there.is_none();

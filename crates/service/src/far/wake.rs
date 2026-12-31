@@ -180,7 +180,7 @@ impl World {
         let record = &self.live(id)?.record;
         let far = news.far.iter().map(|w| w.for_agent(record));
         let lines: Vec<String> = news.near.iter().map(|n| n.line.clone()).chain(far).collect();
-        let prompt = Held::new(message(&lines), Vec::new()).sent_by_helpers();
+        let prompt = Held::of_helpers(message(&lines));
         let own = std::iter::once(id.to_owned());
         let ids: Vec<String> = own.chain(news.near.iter().map(|n| n.id.clone())).collect();
         self.store_all(&ids, |r| {

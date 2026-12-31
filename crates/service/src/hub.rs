@@ -46,6 +46,16 @@ pub struct Live {
     pub turn: u64,
     /// Lets one turn at a time prepare and start the agent.
     pub launching: Arc<Mutex<()>>,
+    /// Lets one at a time make the changes that waited for the end of its turn.
+    pub making: Arc<Mutex<()>>,
+    /// Lets one at a time tell the running agent its effort and its access.
+    pub setting: Arc<Mutex<()>>,
+    /// Since when a change that waited fails without a refusal.
+    pub tried: Option<u64>,
+    /// The messages that the person sends although its agent has more access than they chose, by their first keys.
+    pub anyway: BTreeSet<u64>,
+    /// The last entry that was to begin a turn and found an agent which may act without asking, although its thread does not say so. None once a message went.
+    pub puzzled: Option<u64>,
     /// Held while its agent is told to stop, so that no later turn is stopped instead.
     pub stopping: Arc<Mutex<()>>,
     /// Entries that still have to be saved.
@@ -290,6 +300,10 @@ impl Hub {
         let next = world.take(id, seq, kind, replay, &mut |e| self.emit(e))?;
         let over = ran && !busy(&world);
         drop(world);
+        if matches!(kind, EventKind::Turn { .. }) && self.world().thread(id).is_ok_and(|t| !t.kept.is_empty()) {
+            let (hub, id) = (Arc::clone(self), id.to_owned());
+            std::thread::spawn(move || hub.takes_late(&id));
+        }
         let ended = matches!(
             kind,
             EventKind::Reply { .. } | EventKind::Exited { .. } | EventKind::Killed
@@ -315,6 +329,11 @@ impl Hub {
     pub(crate) fn go_further(self: &Arc<Self>, id: &str, next: bool) {
         let (hub, id) = (Arc::clone(self), id.to_owned());
         std::thread::spawn(move || {
+            hub.make_kept(&id);
+            hub.world().says_barred(&id, &|e| hub.emit(e)).ok();
+            if hub.world().stays(&id) {
+                return;
+            }
             let went = hub.tells_between(&id, now())
                 || hub.tells_helpers(&id, now())
                 || (next && hub.send_due(&id).unwrap_or(false));
@@ -569,19 +588,5 @@ impl Live {
     pub fn hush(&mut self, before: &Thread) {
         let silent = self.record.quiet && self.fold.as_ref().is_some_and(Fold::silent);
         self.record.hush(before, silent);
-    }
-}
-
-impl Record {
-    /// Settle a thread whose task had nothing to say, once it is done.
-    pub fn hush(&mut self, before: &Thread, silent: bool) {
-        let thread = &mut self.thread;
-        if !before.active() || thread.active() || !std::mem::take(&mut self.quiet) {
-            return;
-        }
-        let kept = thread.pinned || thread.watched || before.snoozed.is_some() || !self.held.is_empty();
-        if silent && thread.status == Status::Idle && (thread.control || !kept) {
-            (thread.settled, thread.unread) = (!thread.control, false);
-        }
     }
 }

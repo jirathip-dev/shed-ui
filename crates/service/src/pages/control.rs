@@ -1,5 +1,7 @@
+use std::sync::Arc;
+
 use shed_ui_core::control::{ABOUT, CHOOSE, NAME, in_charge};
-use shed_ui_core::{Action, Block, Glyph, Outcome, Page, Row, Thread, Tone, fmt};
+use shed_ui_core::{Action, Block, Change, Glyph, Outcome, Page, Row, Thread, Tone, fmt};
 
 use super::{Args, Doors, done, empty, line, pick, section, switch, text, unknown};
 use crate::control::{AGAIN, Charge, Kind, Ledger, NOTE, UNREADABLE, Wishes};
@@ -136,11 +138,18 @@ impl Hub {
         }
     }
 
-    fn control_act(&self, verb: &str, args: &Args) -> Result<Outcome, Error> {
+    fn control_act(self: &Arc<Self>, verb: &str, args: &Args) -> Result<Outcome, Error> {
         match verb {
             "set" => {
-                self.set_control(args.need("thread")?, args.get("from"))?;
-                Ok(done("It is the control thread now"))
+                let from = args.get("from").to_owned();
+                let id = args.need("thread")?;
+                self.change(id, Change::Control { from })?;
+                let now = self.world().is_control(id);
+                Ok(done(if now {
+                    "It is the control thread now"
+                } else {
+                    "It is the control thread after this turn"
+                }))
             }
             "off" => {
                 self.end_control(args.need("thread")?)?;

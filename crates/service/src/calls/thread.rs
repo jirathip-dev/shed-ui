@@ -1,11 +1,13 @@
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError};
 
 use shed_client::Calls as _;
 use shed_client::proto::{Applied, Method, SetParams, Setting};
-use shed_ui_core::{Access, Defaults, Event, Reply, Status, Thread, ThreadCall};
+use shed_ui_core::{Access, Change, Defaults, Event, Reply, Status, Thread, ThreadCall};
 
-use super::turn::policy;
-use crate::db::{Held, Record};
+use super::access::LATE;
+use super::later::replaces;
+use super::never_went;
+use crate::db::{Held, Record, Told, is_calm};
 use crate::hub::{Hub, World};
 use crate::marks::Trace;
 use crate::own::OVER;
@@ -14,6 +16,9 @@ use crate::{Error, fail};
 use shed_ui_forge::git;
 
 const STAYS: &str = "The control thread stays in the list. Take that part from it first";
+const GUEST: &str =
+    "A message is in this turn whose sender has to ask first. Wait for the turn to end, then change the mode";
+const WAIT: &str = "Wait for the turn to end, then change this";
 
 impl World {
     pub fn rename(&mut self, thread: &str, title: &str, emit: &dyn Fn(Event)) -> Result<Thread, Error> {
@@ -38,6 +43,13 @@ impl World {
 
 impl Hub {
     pub(super) fn thread_call(self: &Arc<Self>, call: ThreadCall) -> Result<Reply, Error> {
+        match replaces(&call) {
+            Some((id, kind)) => self.instead(&id, kind, || self.do_call(call)),
+            None => self.do_call(call),
+        }
+    }
+
+    fn do_call(self: &Arc<Self>, call: ThreadCall) -> Result<Reply, Error> {
         match call {
             ThreadCall::Start(start) => self.start_call(start, None),
             ThreadCall::Open { thread } => self.open_thread(&thread),
@@ -48,7 +60,7 @@ impl Hub {
                 text,
                 files,
                 now,
-            } => self.send_call(&thread, Held::new(text, files), now),
+            } => self.send_call(&thread, Held::of_person(text, files), now),
             ThreadCall::Hurry { thread, index, key } => self.hurry(&thread, (index, key)),
             ThreadCall::Resume { thread } => self.resume(&thread),
             ThreadCall::Unqueue { thread, index, key } => self.unqueue(&thread, (index, key)),
@@ -90,10 +102,12 @@ impl Hub {
             } => self.delete_call(&thread, remove_worktree),
             ThreadCall::SetDefaults { defaults } => self.set_defaults(defaults),
             ThreadCall::DontWait { thread } => self.dont_wait(&thread),
+            ThreadCall::Change { thread, change } => self.change(&thread, change),
+            ThreadCall::TakeBack { thread, kind } => self.take_back(&thread, &kind),
         }
     }
 
-    fn archive_call(&self, id: &str, archived: bool) -> Result<Reply, Error> {
+    pub(super) fn archive_call(&self, id: &str, archived: bool) -> Result<Reply, Error> {
         if archived && self.world().thread(id)?.active() {
             return fail("Stop the agent first, then archive the thread");
         }
@@ -109,6 +123,7 @@ impl Hub {
 
     fn delete_call(&self, id: &str, remove_worktree: bool) -> Result<Reply, Error> {
         let ids: Vec<String> = std::iter::once(id.to_owned()).chain(self.asides(id)).collect();
+        ids.iter().try_for_each(|id| self.leave_cloud(id))?;
         let mut trees: Vec<Record> = Vec::new();
         for id in &ids {
             trees.push(self.world().live(id)?.record.clone());
@@ -155,7 +170,7 @@ impl Hub {
         self.edit(thread, |r| r.thread.model = Some(model))
     }
 
-    fn set_effort(&self, thread: &str, effort: String) -> Result<Reply, Error> {
+    pub(super) fn set_effort(&self, thread: &str, effort: String) -> Result<Reply, Error> {
         let to = Setting {
             effort: Some(effort.clone()),
             policy: None,
@@ -165,34 +180,61 @@ impl Hub {
     }
 
     fn set_mode(&self, thread: &str, mode: String) -> Result<Reply, Error> {
+        let setting = Arc::clone(&self.world().live(thread)?.setting);
+        let _one = setting.lock().unwrap_or_else(PoisonError::into_inner);
         let Some(name) = self.running(thread)? else {
             return fail("Send a message first, then change the mode");
         };
-        self.shed().mode(&name, &mode)?;
+        let was = self.world().live(thread)?.record.clone();
+        if !is_calm(&mode) && was.told.awaits_any() {
+            return fail(LATE);
+        }
+        if !is_calm(&mode) && was.guest && was.thread.active() {
+            return fail(GUEST);
+        }
+        let before = Told {
+            access: None,
+            mode: was.told.mode.clone().filter(|m| *m != mode),
+            ..Told::default()
+        };
+        self.hears_of(&name, &before)?;
+        self.world().keep(thread, |r| {
+            r.told.mode = Some(mode.clone());
+            if !is_calm(&mode) {
+                r.mode = Some(mode.clone());
+            }
+        })?;
+        match self.shed().mode(&name, &mode) {
+            Err(e) if never_went(&e) => {
+                self.world().keep(thread, |r| {
+                    r.never_told(&was);
+                    r.mode.clone_from(&was.mode);
+                })?;
+                return Err(e.into());
+            }
+            said => said?,
+        }
+        let session = self.shed().get(&name)?.session.unwrap_or_default();
+        self.confirmed(&name, session, |s| s.mode.as_ref() == Some(&mode))?;
         self.world().live(thread)?.hear_mode(Some(&mode));
-        self.edit(thread, |r| r.mode = Some(mode))
+        self.edit(thread, |r| {
+            r.never_told(&was);
+            (r.told.mode, r.told.found, r.mode) = (None, None, Some(mode));
+        })
     }
 
-    fn set_access(&self, thread: &str, access: Access) -> Result<Reply, Error> {
-        self.apply(
-            thread,
-            Setting {
-                effort: None,
-                policy: Some(policy(access)),
-            },
-        )?;
-        self.edit(thread, |r| (r.thread.access, r.mode) = (access, None))?;
-        if let Some(name) = self.running(thread)? {
-            let session = self.shed().get(&name)?.session.unwrap_or_default();
-            self.keep_mode(thread, &name, &session)?;
+    fn set_access(self: &Arc<Self>, id: &str, access: Access) -> Result<Reply, Error> {
+        let later = access == Access::Ask && self.world().off_cloud(id).is_err();
+        if !later && self.world().thread(id)?.status.busy() && self.running(id)?.is_some() {
+            return fail(WAIT);
         }
-        self.edit(thread, |_| ())
+        self.change(id, Change::Access { access })
     }
 
     fn apply(&self, id: &str, to: Setting) -> Result<(), Error> {
         let Some(name) = self.running(id)? else { return Ok(()) };
         if self.world().thread(id)?.status.busy() {
-            return fail("Wait for the turn to end, then change this");
+            return fail(WAIT);
         }
         let waits = self.world().thread(id)?.active();
         let params = serde_json::to_value(SetParams {
@@ -252,6 +294,7 @@ impl Hub {
     }
 
     pub fn delete_thread(&self, id: &str, remove_worktree: bool) -> Result<Reply, Error> {
+        self.leave_cloud(id)?;
         let record = self.world().live(id)?.record.clone();
         let marks = self.traces(id);
         if remove_worktree && record.thread.worktree {

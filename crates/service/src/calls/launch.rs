@@ -2,6 +2,8 @@ use std::sync::{Arc, PoisonError};
 
 use shed_ui_core::{Body, Event, Item, Status, Thread};
 
+use super::door::stays_here;
+use super::open::{free, turned_back};
 use super::stop::Since;
 use crate::control::Ledger;
 use crate::db::{Held, Out, Record, astray, new_key};
@@ -53,8 +55,13 @@ impl Live {
         self.held_back_by(0)
     }
 
-    fn held_back_by(&self, own: usize) -> bool {
+    pub(super) fn held_back_by(&self, own: usize) -> bool {
         self.entering > own || !self.record.asked.is_empty()
+    }
+
+    pub(super) fn begins(&self, turn: u64) -> bool {
+        let handed = self.record.out.as_ref().is_some_and(|o| o.handed);
+        self.turn == turn && self.record.thread.status == Status::Starting && !handed
     }
 
     /// Whether its agent did not get the prompt of its turn yet.
@@ -73,7 +80,8 @@ impl Live {
             return;
         };
         let record = &mut self.record;
-        let Some(out) = record.got(|o| same(o.text.as_ref())) else {
+        let late = record.comes_late(prompt);
+        let Some(out) = late.or_else(|| record.got(|o| o.says(prompt))) else {
             return;
         };
         record.passes();
@@ -131,18 +139,17 @@ impl World {
         };
         let from_hand = self.comes_from_hand(id, prompt);
         let mut record = self.live(id)?.record.clone();
+        let prompt = &record.takes_in(prompt, by == By::Person && from.is_some());
         record.start.iter_mut().for_each(Start::goes_on);
         if let Some(at) = from {
             record.held.remove(at);
         }
-        record.take(prompt);
         record.out = Some(Out {
             prompt: prompt.clone(),
             item: item.id,
             from,
             ..Out::default()
         });
-        record.doubt.take_if(|o| o.prompt.is(prompt));
         record.doubt.iter_mut().for_each(|o| o.past = o.stays());
         record.untold |= record.thread.session.is_none();
         awaken(&mut record, by);
@@ -186,6 +193,9 @@ impl World {
             return Ok(None);
         };
         let back = record.joining.remove(at);
+        if back.from.is_none() {
+            record.takes_back_urged(&back.prompt);
+        }
         match back.from {
             Some(at) => record.held.insert(at.min(record.held.len()), back.prompt),
             None => record.took.retain(|name| back.prompt.once.as_ref() != Some(name)),
@@ -223,26 +233,38 @@ impl World {
         self.note(id, |r| *r = record)
     }
 
-    pub(super) fn give_up(&mut self, id: &str, why: &str, back: bool, emit: &dyn Fn(Event)) -> Result<(), Error> {
+    pub(super) fn give_up(
+        &mut self,
+        id: &str,
+        why: Option<&str>,
+        back: bool,
+        emit: &dyn Fn(Event),
+    ) -> Result<(), Error> {
         self.fold(id)?;
         let mut record = self.live(id)?.record.clone();
         let out = record.out.take().filter(|o| back || o.prompt.wakes());
-        record.doubt = out.clone().filter(|o| o.unsure).or(record.doubt.take());
+        record.doubts(out.clone().filter(|o| o.unsure));
         let stays = out.as_ref().filter(|o| o.stays()).map(|o| (o.text.clone(), o.item));
         let out = out.filter(|o| !o.stays() && o.prompt.news.is_none());
         let gone = out.map(|out| {
             let at = out.from.unwrap_or(0).min(record.held.len());
-            record.held.insert(at, out.prompt);
+            let failed = why.is_some();
+            record
+                .held
+                .insert(at, if failed { out.prompt } else { free(out.prompt) });
             out.item
         });
         if !record.thread.control {
             record.drop_reports();
         }
-        record.due = false;
-        record.hold_all();
+        record.due = why.is_none();
+        if why.is_some() {
+            record.hold_all();
+        }
         let awaits = !self.live(id)?.flying.is_empty();
-        record.ends(Status::Failed, awaits);
-        (record.thread.error, record.thread.updated) = (Some(why.to_owned()), now());
+        let ended = if why.is_some() { Status::Failed } else { Status::Idle };
+        record.ends(ended, awaits);
+        (record.thread.error, record.thread.updated) = (why.map(str::to_owned), now());
         let fold = self.fold(id)?;
         fold.drop_turn();
         if let Some((text, item)) = stays {
@@ -283,6 +305,20 @@ impl World {
         Ok(())
     }
 
+    fn goes_when_it_can(&mut self, id: &str, at: usize, emit: &dyn Fn(Event)) -> Result<(), Error> {
+        let awaits = !self.live(id)?.flying.is_empty();
+        self.keep(id, |r| {
+            let prompt = r.held.remove(at);
+            let prompt = r.sent_by_hand(&prompt);
+            r.held.insert(0, prompt);
+            r.go_on_with(awaits);
+            r.due = true;
+        })?;
+        emit(self.live(id)?.waits(id));
+        self.says_open(id, true, emit).ok();
+        Ok(())
+    }
+
     fn hold(&mut self, id: &str, prompt: Held, by: By, emit: &dyn Fn(Event)) -> Result<(), Error> {
         self.keep(id, |r| {
             r.take(&prompt);
@@ -295,6 +331,7 @@ impl World {
             r.due |= !r.thread.status.busy();
         })?;
         emit(self.live(id)?.waits(id));
+        self.says_open(id, true, emit).ok();
         Ok(())
     }
 }
@@ -302,12 +339,12 @@ impl World {
 impl Hub {
     /// Send a prompt, or hold it until the running turn ends.
     pub fn send(self: &Arc<Self>, id: &str, text: &str, files: Vec<String>) -> Result<(), Error> {
-        self.accept(id, Held::new(text.to_owned(), files))
+        self.accept(id, Held::of_person(text.to_owned(), files))
     }
 
     /// The same for a message that no person sends now: it waits while the thread is held back.
     pub fn send_itself(self: &Arc<Self>, id: &str, text: &str) -> Result<(), Error> {
-        self.accept_itself(id, Held::new(text.to_owned(), Vec::new()), |_| Ok(()))
+        self.accept_itself(id, Held::of_service(text.to_owned()), |_| Ok(()))
     }
 
     pub(crate) fn accept(self: &Arc<Self>, id: &str, prompt: Held) -> Result<(), Error> {
@@ -333,14 +370,14 @@ impl Hub {
         if prompt.text.trim().is_empty() && prompt.files.is_empty() {
             return fail("Write a message first");
         }
-        let mut world = self.world();
+        let (mut world, late) = self.after_kept(id);
         may(&mut world)?;
         let emit = |e| self.emit(e);
         let live = world.live(id)?;
         if way.is_some_and(|since| live.overtaken(since)) {
             return world.waits_first(id, prompt, None, &emit);
         }
-        let held_back = by == By::Itself && live.held_back_by(usize::from(way.is_some()));
+        let held_back = late || by == By::Itself && live.keeps_back(&prompt, way.is_some());
         if live.record.thread.status.busy() || held_back {
             return world.hold(id, prompt, by, &emit);
         }
@@ -377,9 +414,9 @@ impl Hub {
         }
     }
 
-    /// Start a turn with a prompt that waits, the first one when none is named. Returns whether it did: not while one runs.
+    /// Start a turn with a prompt that waits, the first one when none is named. Returns whether it did: not while one runs. While a change has to be made it is the first to go after that.
     pub fn send_waiting(self: &Arc<Self>, id: &str, which: Option<&Held>) -> Result<bool, Error> {
-        let mut world = self.world();
+        let (mut world, late) = self.after_kept(id);
         if world.thread(id)?.status.busy() {
             return Ok(false);
         }
@@ -387,6 +424,9 @@ impl Hub {
         let at = which.map_or(Some(0), |prompt| record.place(prompt));
         let found = at.and_then(|at| Some((at, record.held.get(at)?.clone())));
         let (at, prompt) = found.ok_or_else(|| Error(GONE.into()))?;
+        if late && !world.goes_anyway(id, &prompt) {
+            return world.goes_when_it_can(id, at, &|e| self.emit(e)).map(|()| true);
+        }
         let begun = world.begin(id, &prompt, (By::Person, Some(at)), &|e| self.emit(e))?;
         drop(world);
         self.set_off(id, begun, prompt, |_| Ok(()));
@@ -404,15 +444,19 @@ impl Hub {
     }
 
     fn send_next(self: &Arc<Self>, id: &str, may: fn(&Thread) -> bool) -> Result<bool, Error> {
-        let mut world = self.world();
-        if world.live(id)?.held_back() || !may(world.thread(id)?) || world.thread(id)?.status.busy() {
+        let (mut world, late) = self.after_kept(id);
+        let stays = world.live(id)?.held_back() || !may(world.thread(id)?);
+        let anyway = world.next_anyway(id).filter(|_| late);
+        if (late && anyway.is_none()) || stays || world.thread(id)?.status.busy() {
             return Ok(false);
         }
-        if world.put_together(id)? {
+        if !late && world.put_together(id)? {
             self.emit(world.live(id)?.waits(id));
         }
         let record = &world.live(id)?.record;
-        let next = record.goes_on().and_then(|at| Some((at, record.held.get(at)?.clone())));
+        let next = anyway
+            .or_else(|| record.goes_on())
+            .and_then(|at| Some((at, record.held.get(at)?.clone())));
         let Some((at, prompt)) = next else {
             return Ok(false);
         };
@@ -461,7 +505,11 @@ impl Hub {
             if let Err(e) = done
                 && !hub.waits_again(&id, begun.item, &e).unwrap_or(false)
             {
-                hub.failed(&id, begun.turn, &e);
+                if stays_here(&e) {
+                    hub.waits_open(&id, begun.turn);
+                } else {
+                    hub.failed(&id, begun.turn, &e);
+                }
             }
         });
     }
@@ -470,7 +518,7 @@ impl Hub {
         let mut world = self.world();
         world.fold(id)?;
         let mut record = world.live(id)?.record.clone();
-        let Some(back) = record.turned_back(Some(item)) else {
+        let Some(back) = turned_back(&mut record, item, why) else {
             return Ok(false);
         };
         let lost = back.prompt.reports() && !record.thread.control && record.drop_reports();
@@ -536,14 +584,10 @@ impl Hub {
     /// A turn failed before the agent had its prompt. Nothing changes when another turn began or this one runs.
     pub fn failed(&self, id: &str, turn: u64, why: &Error) {
         let mut world = self.world();
-        let ours = world.live(id).is_ok_and(|l| {
-            let handed = l.record.out.as_ref().is_some_and(|o| o.handed);
-            l.turn == turn && l.record.thread.status == Status::Starting && !handed
-        });
-        if !ours {
+        if !world.live(id).is_ok_and(|l| l.begins(turn)) {
             return;
         }
-        world.give_up(id, &why.0, true, &|e| self.emit(e)).ok();
+        world.give_up(id, Some(&why.0), true, &|e| self.emit(e)).ok();
         drop(world);
         let text = format!("A thread failed: {}", why.0);
         self.health.journal.write(Level::Bad, &text);

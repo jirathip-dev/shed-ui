@@ -3,6 +3,7 @@ mod awake;
 mod bridge;
 mod calls;
 mod chrome;
+mod cloud;
 mod config;
 mod control;
 mod crew;

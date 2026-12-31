@@ -1,17 +1,19 @@
 use serde_json::{Value, json};
-use shed_ui_core::{Reply, Status, ThreadCall};
+use shed_client::proto::{ErrorCode, Method};
+use shed_ui_core::{Access, Cloud, Reply, Stage, Status, ThreadCall};
 use shed_ui_service::now;
 
 use crate::answers::{ends, given, goes_after};
 use crate::computers::link;
 use crate::control::control;
 use crate::late::{handed, is};
+use crate::laters::{ask, away, change, made};
 use crate::leaving::{both, done};
 use crate::outside::{call, enter};
 use crate::over::{begins, exits, queued, says, tell};
 use crate::own::Agent;
 use crate::queue::{send, working};
-use crate::rig::{Rig, kept, plain, rig, serve, texts, until};
+use crate::rig::{Rig, kept, plain, rig, serve, takes_all, texts, until};
 
 const NEWS: &str = "News of the agents that work for you";
 const SOON: u64 = 10;
@@ -501,4 +503,34 @@ fn a_thread_that_moves_takes_along_what_it_was_not_told() {
     let said = texts(&there.detail(&new));
     let news = said.iter().filter(|t| t.contains("was not told"));
     assert_eq!(news.filter(|t| t.contains("Find the slow test")).count(), 1, "{said:?}");
+}
+
+#[test]
+fn news_of_helpers_waits_for_less_access_on_a_cloud_machine_and_goes_once_it_is_set() {
+    let crew = crew();
+    crew.done("Draw the lamp");
+    crew.rests();
+    let up = Cloud {
+        stage: Stage::Runs,
+        ..Cloud::default()
+    };
+    let hub = &crew.rig.hub;
+    hub.edit(&crew.id, |r| {
+        (r.thread.cloud, r.thread.access) = (Some(up), Access::Full);
+    })
+    .unwrap();
+    away(&crew.rig, Method::Set, ErrorCode::InvalidParams);
+    change(&crew.rig, &crew.id, ask());
+    for _ in 0..3 {
+        hub.tell_of_helpers(now() + MINUTE);
+        hub.mind_kept();
+    }
+    assert_eq!((crew.news().len(), queued(&crew.rig, &crew.id).len()), (0, 1));
+    takes_all(&crew.rig.shed);
+    let news = until("the news", || {
+        hub.mind_kept();
+        crew.news().first().cloned()
+    });
+    assert!(news.contains("Draw the lamp"), "{news}");
+    assert_eq!(made(&crew.rig, &crew.id).access, Access::Ask);
 }

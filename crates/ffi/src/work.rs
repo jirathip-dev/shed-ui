@@ -2,8 +2,8 @@ use shed_ui_core::control;
 use shed_ui_core::repos::TINTS;
 use shed_ui_core::store::{Board, Lists};
 use shed_ui_core::{
-    Action, Agent, Defaults, Git, Hand, Linked, ListKind, ListOrder, NextStep, Project, Pull, Pulls, RepoTag, Script,
-    Stand, Status, Thread, fmt as text, place,
+    Action, Agent, Defaults, Git, Hand, Kept, Linked, ListKind, ListOrder, NextStep, Project, Pull, Pulls, RepoTag,
+    Script, Stand, Status, Thread, fmt as text, place,
 };
 
 use crate::Connection;
@@ -221,6 +221,24 @@ pub fn thread_stage(thread: &Thread) -> Status {
 #[must_use]
 pub fn thread_runs(thread: &Thread, now: u64) -> Option<String> {
     thread.runs.as_ref().map(|runs| runs.line(now))
+}
+
+/// A change of a thread that waits for the end of its turn: the kind to take it back by, and what the thread says of it.
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct Later {
+    pub kind: String,
+    pub line: String,
+}
+
+/// The changes of a thread that wait for the end of its turn.
+#[uniffi::export]
+#[must_use]
+pub fn thread_later(thread: &Thread) -> Vec<Later> {
+    let later = |kept: &Kept| Later {
+        kind: kept.change.kind().to_owned(),
+        line: kept.line(),
+    };
+    thread.kept.iter().map(later).collect()
 }
 
 /// The agents a thread had, in order, the current one last.

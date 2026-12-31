@@ -70,11 +70,12 @@ impl Hub {
 
     fn go_on_itself(self: &Arc<Self>, id: &str, now: u64) -> Result<(), Error> {
         let mut tried = 0;
-        self.accept_itself(id, Held::new(GO_ON.to_owned(), Vec::new()), |world| {
+        self.accept_itself(id, Held::of_service(GO_ON.to_owned()), |world| {
+            let waits = world.stays(id);
             let live = world.live(id)?;
             let resume = live.record.thread.limit.as_ref().and_then(|l| l.resume);
             tried = live.record.resumed;
-            if live.held_back() || !free(&live.record) || resume.is_none_or(|at| at > now) {
+            if waits || live.held_back() || !free(&live.record) || resume.is_none_or(|at| at > now) {
                 return fail("It does not go on by itself now");
             }
             Ok(())

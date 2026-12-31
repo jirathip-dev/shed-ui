@@ -2,8 +2,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use shed_ui_core::call::StartThread;
+use shed_ui_core::cloud::CLOUD;
 use shed_ui_core::{Body, Reply, Thread, fmt};
 
+use crate::cloud::Vm;
 use crate::db::Carry;
 use crate::hub::{Hub, Seat};
 use crate::{Error, fail};
@@ -13,6 +15,9 @@ impl Hub {
     pub(super) fn start_call(self: &Arc<Self>, mut start: StartThread, once: Option<String>) -> Result<Reply, Error> {
         if let Some(parent) = start.beside.clone() {
             return self.aside(&parent, start, once);
+        }
+        if start.on.as_deref() == Some(CLOUD) {
+            return self.start_in_cloud(start, once);
         }
         if let Some(gone) = self.start_far(&start, once.as_deref())? {
             return Ok(gone);
@@ -81,7 +86,12 @@ impl Hub {
         if at == Path::new(&thread.cwd) {
             return self.edit(id, |r| r.thread.project = project.map(str::to_owned));
         }
-        let text = format!("Moved to {name}. The files stay where they were.");
+        let here = if thread.cloud.is_some() {
+            " It works on this computer now."
+        } else {
+            ""
+        };
+        let text = format!("Moved to {name}. The files stay where they were.{here}");
         self.reseat(id, project, &at, text)
     }
 
@@ -95,7 +105,7 @@ impl Hub {
         world.hide(old)?;
         world.say(id, &emit, Body::Note { text })?;
         let thread = world.edit(id, &emit, |r| {
-            r.repo = None;
+            (r.repo, r.vm, r.thread.cloud) = (None, Vm::default(), None);
             r.owes(Some(Carry::Talk), None);
             (r.unready, r.unmade) = (false, false);
             r.pulls.clear();

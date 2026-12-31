@@ -433,8 +433,8 @@ impl World {
         let Some(live) = self.threads.get_mut(id) else {
             return false;
         };
-        let before = live.record.thread.clone();
-        let modes = live.modes.clone();
+        let kind = live.record.meant(kind);
+        let (before, modes) = (live.record.thread.clone(), live.modes.clone());
         let mut items: Vec<Item> = Vec::new();
         let mut next = false;
         if let Some(prompt) = heard(kind) {

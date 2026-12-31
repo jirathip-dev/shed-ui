@@ -3,10 +3,11 @@ use std::sync::Arc;
 use shed_ui_core::{Action, Block, Glyph, Moved, Outcome, Page, Row, Tone};
 
 use super::{Args, Doors, done, empty, go, link_form, section, sure, unknown};
-use crate::far::{Computer, Trip, Went};
+use crate::db::Right;
+use crate::far::{Computer, Trip, Way, Went};
 use crate::hub::Hub;
 use crate::outside::Level;
-use crate::own::MOVE;
+use crate::own::{FULL, MOVE};
 use crate::{Error, fail};
 
 pub(super) const ENTRY: Doors = Doors {
@@ -105,17 +106,19 @@ impl Hub {
                     thread: id.to_owned(),
                     computer: args.need("computer")?.to_owned(),
                     adding: args.on("adding"),
-                    next: None,
+                    ..Trip::default()
                 };
                 self.go_there(&trip)
             }
             "later" => {
                 let computer = self.computer(args.need("computer")?)?;
+                let full = args.on(FULL) && self.world().live(id)?.record.sends_as() == Right::Full;
                 let trip = Trip {
                     thread: id.to_owned(),
                     computer: computer.id,
                     adding: false,
                     next: args.some("next"),
+                    right: if full { Right::Full } else { Right::Asks },
                 };
                 self.settle_offer(id, MOVE)?;
                 self.edit(id, |r| (r.going, r.parked) = (Some(trip), false))?;
@@ -129,7 +132,7 @@ impl Hub {
                 let mut world = self.world();
                 world.edit(id, &|e| self.emit(e), |r| {
                     (r.thread.moved, r.thread.settled) = (None, false);
-                    let next = r.way.take().and_then(|w| w.next);
+                    let next = r.way.take().and_then(Way::words);
                     r.stay_with(next);
                 })?;
                 self.emit(world.live(id)?.waits(id));

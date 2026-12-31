@@ -9,9 +9,10 @@ use shed_ui_core::shelf::group_name;
 use shed_ui_core::{Access, Agent, Body, Reply, Stand, Thread};
 
 use super::mcp::awaited;
+use super::send::send;
 use super::{Tool, flag, text};
 use crate::calls::Since;
-use crate::db::{Held, Record, new_key};
+use crate::db::{Held, Record, Sender, new_key};
 use crate::hub::{Hub, Seat, World};
 use crate::{Error, fail};
 
@@ -21,6 +22,7 @@ const AT_ONCE: usize = 8;
 const APART: &str = "Another computer started this thread over a link without full access, so it only changes threads of \
                      that link";
 
+pub const CHANGED: &str = "The person changed what this thread may do. Try again";
 const TOLD: &str = "You are told here when it is done, fails or needs the person";
 
 type May<'a> = &'a dyn Fn(&World, &[String]) -> Result<(), Error>;
@@ -72,10 +74,15 @@ pub const TOOLS: &[Tool] = &[
     Tool {
         name: "thread_send",
         about: "Send a message to another thread. While that agent works it waits, and then arrives together with \
-                what else waits there from agents. The answer says how many of yours wait.",
+                what else waits there from agents. The answer says how many of yours wait. With urgent it goes into the \
+                running turn: for a wrong direction, a reason to stop, or a go that ends soon, never for news or thanks. \
+                Only the control thread may do that, and an agent and the ones it started, 3 times in a turn, and \
+                only on this computer. It \
+                ends no command that runs.",
         takes: || {
             json!({"thread": {"type": "string", "description": "Its id"}, "text": {"type": "string"},
-                "wait": {"type": "boolean", "description": "Wait for the answer"}})
+                "wait": {"type": "boolean", "description": "Wait for the answer"},
+                "urgent": {"type": "boolean", "description": "Let it go into the running turn"}})
         },
         needs: &["thread", "text"],
         run: send,
@@ -241,31 +248,6 @@ fn read(hub: &Arc<Hub>, own: &str, given: &Value) -> Result<String, Error> {
     hub.told_of(own, id, awaited())
 }
 
-fn sent(waiting: usize) -> String {
-    match waiting {
-        0 => "Sent".into(),
-        1 => "Sent. It waits there until that agent can read it".into(),
-        n => format!("Sent. {n} messages of yours wait there now"),
-    }
-}
-
-fn send(hub: &Arc<Hub>, own: &str, given: &Value) -> Result<String, Error> {
-    let (id, prompt) = (
-        text(given, "thread"),
-        Held::new(text(given, "text").to_owned(), Vec::new()).sent_by(Held::agent_of(own)),
-    );
-    let since = hub.world().live(own)?.since();
-    hub.accept_itself(id, prompt, |world| {
-        world.still(own, since)?;
-        world.reach(own, id)?;
-        world.has_room(id)
-    })?;
-    if flag(given, "wait") == Some(true) {
-        return hub.told_when_done(own, id);
-    }
-    Ok(sent(hub.world().waiting_of(id, &Held::agent_of(own))))
-}
-
 fn meant(own: &str, given: &Value) -> Vec<String> {
     let many = given.get("threads").and_then(Value::as_array).into_iter().flatten();
     let one = Some(text(given, "thread")).filter(|t| !t.is_empty());
@@ -345,7 +327,7 @@ impl World {
         if own.id == other.id {
             return fail("That is this thread");
         }
-        if other.access > own.access {
+        if self.most_access(id)? > own.next_access() {
             return fail("That thread may act without asking and this one may not, so only the person can direct it");
         }
         Ok(other)
@@ -361,8 +343,8 @@ impl World {
     /// Whether the agent of a thread may start another one now, as a helper when it is a `task`.
     pub fn may_begin(&self, own: &str, access: Access, task: bool, since: Since) -> Result<(), Error> {
         self.still(own, since)?;
-        if self.thread(own)?.access < access {
-            return fail("The person changed what this thread may do. Try again");
+        if self.thread(own)?.next_access() < access {
+            return fail(CHANGED);
         }
         if task { self.room_under(own) } else { Ok(()) }
     }
@@ -422,7 +404,7 @@ impl Hub {
                 agent: agent.id.clone(),
                 effort: me.effort.clone().filter(|_| same && model.is_none()),
                 model: model.or_else(|| me.model.clone().filter(|_| same)),
-                access: me.access,
+                access: me.next_access(),
                 worktree: flag(given, "worktree") == Some(true),
                 base: me.branch.clone().filter(|_| here),
                 group: me.group.clone().filter(|_| !task),
@@ -431,18 +413,22 @@ impl Hub {
             (start, record.mode.clone().filter(|_| same), record.by.clone(), since)
         };
         let access = start.access;
+        let sender = Sender {
+            name: Held::agent_of(own),
+            right: access.into(),
+        };
         let may = |world: &World| world.may_begin(own, access, task, since);
         let change = |record: &mut Record| {
             if !title.is_empty() {
                 title.clone_into(&mut record.thread.title);
             }
-            (record.mode, record.by) = (mode, by);
+            (record.mode, record.by, record.starter) = (mode, by, Some(own.to_owned()));
             record.review = flag(given, "review") == Some(true);
             record.thread.task = task;
             record.thread.parent = task.then(|| own.to_owned());
             record.ties.handed = new_key();
         };
-        match self.launch_when(start, seat, Some(Held::agent_of(own)), change, may)? {
+        match self.launch_when(start, seat, Some(sender), change, may)? {
             Reply::Thread { thread } => Ok(*thread),
             _ => fail("The thread did not start"),
         }
@@ -456,7 +442,7 @@ impl Hub {
         Ok(record.thread.status.busy() || !(stand.over() || stand == Stand::NeedsYou))
     }
 
-    fn told_when_done(&self, own: &str, id: &str) -> Result<String, Error> {
+    pub(super) fn told_when_done(&self, own: &str, id: &str) -> Result<String, Error> {
         let mut events = self.listen();
         let until = Instant::now() + PATIENCE;
         let since = self.world().live(own)?.since();

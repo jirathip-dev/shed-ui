@@ -207,7 +207,7 @@ impl Hub {
     }
 
     fn name_branch(&self, thread: &Thread) {
-        let (Some(old), true) = (&thread.branch, thread.worktree) else {
+        let (Some(old), true) = (&thread.branch, thread.worktree && thread.cloud.is_none()) else {
             return;
         };
         let end = thread.id.get(..8).unwrap_or(&thread.id);

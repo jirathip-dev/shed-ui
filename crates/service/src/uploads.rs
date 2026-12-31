@@ -1,13 +1,11 @@
 use std::path::{Path, PathBuf};
 
 use shed_client::Calls as _;
-use shed_client::proto::{ErrorCode, Input, Reported, SendParams, UploadParams, frame};
+use shed_client::proto::{ErrorCode, UploadParams};
 
 use shed_ui_core::fmt::upload_name;
 
-use crate::calls::never_went;
 use crate::db::Held;
-use crate::fold::steer_name;
 use crate::hub::Hub;
 use crate::{Error, fail};
 
@@ -123,61 +121,6 @@ impl Hub {
             attachments.extend(handle);
         }
         Ok(attachments)
-    }
-
-    pub fn hand_over(
-        &self,
-        terminal: &str,
-        prompt: &Held,
-        may: impl FnOnce() -> Result<(), Error>,
-    ) -> Result<(), Unsent> {
-        let lost = |e: shed_client::Error| {
-            if never_went(&e) {
-                Unsent::Else(e.into())
-            } else {
-                Unsent::Unsure(e.into())
-            }
-        };
-        let shed = self.shed();
-        let attachments = self.attach(terminal, prompt)?;
-        may()?;
-        if attachments.is_empty() {
-            return shed.prompt(terminal, &prompt.text).map_err(lost);
-        }
-        let working = Reported {
-            state: "working".into(),
-            ..Reported::default()
-        };
-        shed.state(terminal, &working)?;
-        let whole = SendParams {
-            attachments,
-            ..carried(terminal, prompt)
-        };
-        shed.send(&whole).map_err(lost)
-    }
-
-    /// Send a prompt into the running turn, under the name of its entry.
-    pub fn steer(
-        &self,
-        terminal: &str,
-        prompt: &Held,
-        files: Vec<String>,
-        item: u64,
-    ) -> Result<(), shed_client::Error> {
-        self.shed().send(&SendParams {
-            attachments: files,
-            steer: true,
-            id: Some(steer_name(item)),
-            ..carried(terminal, prompt)
-        })
-    }
-}
-
-fn carried(terminal: &str, prompt: &Held) -> SendParams {
-    SendParams {
-        name: terminal.to_owned(),
-        text: frame(&Input::Prompt(prompt.text.clone())),
-        ..SendParams::default()
     }
 }
 

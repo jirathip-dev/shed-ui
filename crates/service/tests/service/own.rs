@@ -1,4 +1,4 @@
-use crate::rig::{Rig, kept, rig, serve, until};
+use crate::rig::{Rig, kept, rig, serve, takes_all, until};
 use serde_json::{Value, json};
 use shed_client::proto::Method;
 use shed_ui_core::{Access, Body, BrowserCall, Did, InputKind, Reply, Status, ThreadCall, Work, WriteCall};
@@ -268,7 +268,7 @@ fn an_agent_directs_no_thread_that_may_do_more_and_schedules_with_its_own_rights
     let project = rig.project(false);
     let free = rig.start(&project, false).id;
     rig.finish(&free, "Fix the login page", "Done");
-    rig.shed.answer(Method::Set, json!("live"));
+    takes_all(&rig.shed);
     rig.call(ThreadCall::SetAccess {
         thread: free.clone(),
         access: Access::Full,

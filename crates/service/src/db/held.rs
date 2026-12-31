@@ -2,7 +2,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::{Deserialize, Serialize};
 
-use super::Record;
+use super::{Record, Right};
 
 /// What a prompt of the service to the control thread is for.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -35,6 +35,11 @@ pub struct Held {
     /// The agent, the task or the app that sent it by itself. What waits of one sender goes in order.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub by: Option<String>,
+    /// What it may do at an agent that acts without asking.
+    pub right: Right,
+    /// It waits for the person only because its sender has to ask first and the agent may not.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub barred: bool,
     /// The senders of the messages that were put together in it, one for each.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub all: Vec<String>,
@@ -54,13 +59,17 @@ struct Saved {
     #[serde(default)]
     by_hand: bool,
     #[serde(default)]
-    alone: bool,
+    alone: Option<bool>,
     #[serde(default)]
     rests: bool,
     #[serde(default)]
     news: Option<News>,
     #[serde(default)]
     by: Option<String>,
+    #[serde(default)]
+    right: Right,
+    #[serde(default)]
+    barred: bool,
     #[serde(default)]
     all: Vec<String>,
     #[serde(default)]
@@ -74,9 +83,11 @@ impl From<Saved> for Held {
             text: saved.text,
             files: saved.files,
             once: saved.once,
-            by_hand: saved.by_hand || saved.alone,
+            by_hand: saved.by_hand || saved.alone == Some(true),
             rests: saved.rests,
             news: saved.news,
+            right: saved.right,
+            barred: saved.barred,
             by: saved.by,
             all: saved.all,
             first: saved.first,
@@ -95,6 +106,8 @@ impl Default for Held {
             rests: false,
             news: None,
             by: None,
+            right: Right::Asks,
+            barred: false,
             all: Vec::new(),
             first: None,
         }
@@ -106,6 +119,17 @@ const HELPERS: &str = "helpers";
 const AGENT: &str = "agent ";
 const AGENTS: &str = "agents";
 const SECOND: u64 = 1_000_000;
+
+const PRESSING: usize = 3;
+
+/// Who sent urgent messages into a turn, one for each.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Urged {
+    /// The turn, as `began` names it.
+    pub turn: u64,
+    pub by: Vec<String>,
+}
 
 /// A prompt on its way to the agent, with its entry in the timeline.
 #[expect(clippy::struct_excessive_bools, reason = "each flag is set on its own")]
@@ -138,6 +162,11 @@ impl Out {
     pub const fn stays(&self) -> bool {
         self.unsure && self.from.is_none()
     }
+
+    /// Whether the agent gets these words with it.
+    pub fn says(&self, words: &str) -> bool {
+        self.text.as_ref().is_some_and(|t| t.trim() == words.trim())
+    }
 }
 
 pub(super) static LAST: AtomicU64 = AtomicU64::new(0);
@@ -158,6 +187,32 @@ pub const fn astray(sent: bool) -> &'static str {
 }
 
 impl Record {
+    /// Whether this sender may send no more urgent messages into the running turn.
+    pub fn pressed(&self, prompt: &Held) -> bool {
+        let by = self.urged.by.iter().filter(|_| self.urged.turn == self.began);
+        by.filter(|by| prompt.agent() == by.strip_prefix(AGENT)).count() >= PRESSING
+    }
+
+    /// Note that an urgent message goes into the running turn.
+    pub fn urge(&mut self, prompt: &Held) {
+        if self.urged.turn != self.began {
+            self.urged = Urged {
+                turn: self.began,
+                by: Vec::new(),
+            };
+        }
+        self.urged
+            .by
+            .extend(prompt.by.clone().filter(|_| prompt.agent().is_some()));
+    }
+
+    /// The same for one that the turn did not take after all.
+    pub fn takes_back_urged(&mut self, prompt: &Held) {
+        if let Some(at) = self.urged.by.iter().rposition(|by| prompt.by.as_ref() == Some(by)) {
+            self.urged.by.remove(at);
+        }
+    }
+
     /// Let go of the reports that wait, as if nobody had sent them: they were for the control thread. Returns whether there were any.
     pub fn drop_reports(&mut self) -> bool {
         let (gone, held): (Vec<Held>, Vec<Held>) = std::mem::take(&mut self.held).into_iter().partition(Held::reports);
@@ -177,6 +232,22 @@ impl Held {
         }
     }
 
+    /// What the person sends themselves.
+    pub fn of_person(text: String, files: Vec<String>) -> Self {
+        Self {
+            right: Right::Person,
+            ..Self::new(text, files)
+        }
+    }
+
+    /// What the service itself says. News of helpers and of the control thread is among it.
+    pub fn of_service(text: String) -> Self {
+        Self {
+            right: Right::Full,
+            ..Self::new(text, Vec::new())
+        }
+    }
+
     /// The name of the agent of a thread on this computer, as a sender.
     pub fn agent_of(thread: &str) -> String {
         format!("{AGENT}{thread}")
@@ -190,9 +261,17 @@ impl Held {
         }
     }
 
-    /// The same, as news of the agents that work for the thread.
-    pub fn sent_by_helpers(self) -> Self {
-        self.sent_by(HELPERS.to_owned())
+    /// News of the agents that work for the thread.
+    pub fn of_helpers(text: String) -> Self {
+        Self::of_service(text).sent_by(HELPERS.to_owned())
+    }
+
+    /// What an agent goes on with after its thread moved, with the right that it had.
+    pub fn after_move(text: Option<String>, right: Right) -> Option<Self> {
+        text.map(|text| Self {
+            right,
+            ..Self::new(text, Vec::new())
+        })
     }
 
     /// Whether it is news of the agents that work for the thread.
@@ -218,7 +297,12 @@ impl Held {
 
     /// The thread on this computer whose agent sent it.
     pub fn agent(&self) -> Option<&str> {
-        self.by.as_deref()?.strip_prefix(AGENT)
+        Self::agent_in(self.by.as_deref()?)
+    }
+
+    /// The same for the name of any sender.
+    pub fn agent_in(sender: &str) -> Option<&str> {
+        sender.strip_prefix(AGENT)
     }
 
     /// When it came, in seconds since 1970.
@@ -245,7 +329,7 @@ impl Held {
     pub fn report(id: &str, text: String) -> Self {
         Self {
             once: Some(format!("{REPORT}{id}")),
-            ..Self::new(text, Vec::new())
+            ..Self::of_service(text)
         }
     }
 

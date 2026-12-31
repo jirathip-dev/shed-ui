@@ -101,6 +101,7 @@ impl Hub {
         self.mind_control(now());
         self.mind_deeds(now());
         self.mind_left(now());
+        self.mind_kept();
         self.mind_open(now(), up);
         self.run_due(now());
         self.drop_old_secrets();
@@ -120,6 +121,7 @@ impl Hub {
                 finisher.mind_settled();
                 finisher.mind_moves();
                 finisher.mind_helpers();
+                finisher.mind_clouds();
             }
         });
         std::thread::spawn(move || {

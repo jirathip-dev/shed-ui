@@ -300,11 +300,13 @@ impl Hub {
             parcel::tidy(Folder::new(repo), &load.key);
         }
         let group = load.group.as_deref().and_then(group_name);
+        let right = load.right.min_of(who.right());
+        let next = Held::after_move(load.next, right);
         let made = made.and_then(|notes| {
             if group.is_some() {
                 self.group_up(std::slice::from_ref(&thread.id), group.as_deref())?;
             }
-            Ok(self.landed(&thread, notes, (name, load.next))?)
+            Ok(self.landed(&thread, notes, (name, next))?)
         });
         if let Err(why) = made {
             let left = repo.is_some_and(|repo| self.leaves(&thread, Folder::new(&repo)));
@@ -328,15 +330,11 @@ impl Hub {
         &self,
         thread: &Thread,
         notes: Vec<String>,
-        (name, next): (Option<String>, Option<String>),
+        (name, next): (Option<String>, Option<Held>),
     ) -> Result<(), Error> {
         for text in notes {
             self.world().say(&thread.id, &|e| self.emit(e), Body::Note { text })?;
         }
-        let next = next.map(|text| Held {
-            text,
-            ..Held::default()
-        });
         let change = |r: &mut Record| {
             r.thread.branch.clone_from(&thread.branch);
             r.landing = None;

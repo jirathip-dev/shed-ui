@@ -77,12 +77,17 @@ fn a_message_that_is_still_on_its_way_cannot_reach_the_agent_that_comes_next() {
         scope.spawn(|| send(&rig, &id, B, true));
         until("the message", || (sent(&rig, B) == 1).then_some(()));
         exits(&rig, &id, 1);
-        let new = until("the next agent", || {
-            rig.starts(&id).get(1).map(|start| start["name"].clone())
+        until("its end", || {
+            let world = rig.hub.world();
+            (world.thread(&id).unwrap().status != Status::Working).then_some(())
         });
-        assert_ne!(new, json!(old));
+        assert_eq!(rig.starts(&id).len(), 1);
         rig.shed.release(Method::Send, None);
     });
+    let new = until("the next agent", || {
+        rig.starts(&id).get(1).map(|start| start["name"].clone())
+    });
+    assert_ne!(new, json!(old));
     until("the second", || (sent(&rig, "second") == 1).then_some(()));
     let names = rig.shed.seen().into_iter().filter(|(m, _)| *m == Method::Send);
     let to: Vec<bool> = names.map(|(_, p)| p["name"] == json!(old)).collect();

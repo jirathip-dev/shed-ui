@@ -3,6 +3,7 @@ mod held;
 mod holds;
 mod kept;
 mod marks;
+mod right;
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -15,13 +16,16 @@ use shed_ui_core::shelf::group_name;
 use shed_ui_core::{Approval, Body, Item, Limit, Project, Stand, Status, Thread, WorkedIn};
 
 use crate::calls::owner;
+use crate::cloud::Vm;
 use crate::early::{ROOM, Start};
 use crate::far::{Entry, Errand, Ties, Trip, Way, Word};
 use crate::left::Left;
 use crate::watch::Watch;
 use crate::{Error, fail, now};
 use held::LAST;
-pub use held::{Held, News, Out, astray, new_key};
+pub use held::{Held, News, Out, Urged, astray, new_key};
+pub use marks::End;
+pub use right::{Right, Sender, Told, is_calm};
 
 /// A message that went into the running turn, until shed says what became of it.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -55,13 +59,6 @@ pub struct Asked {
     pub taken: bool,
     /// The agent was silent for too long; otherwise the person asked.
     pub silence: bool,
-}
-
-/// How a turn ended.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct End {
-    pub failed: bool,
-    pub limited: bool,
 }
 
 /// The finished turn of another thread that a thread goes on from.
@@ -106,6 +103,11 @@ pub struct Record {
     pub held: Vec<Held>,
     /// The agent mode the user picked, which wins over the one [`shed_ui_core::Access`] asks for.
     pub mode: Option<String>,
+    /// Its agent may have full access although the thread does not, since nobody knows whether it took that.
+    pub may_full: bool,
+    pub told: Told,
+    /// A prompt is in its turn whose sender has to ask first.
+    pub guest: bool,
     /// The repository a worktree belongs to.
     pub repo: Option<String>,
     /// What a new session has to hear first: all that stands here, or a text from elsewhere.
@@ -131,6 +133,8 @@ pub struct Record {
     pub pulls: BTreeMap<String, String>,
     /// The id of the linked computer that started it.
     pub by: Option<String>,
+    /// The thread whose agent started it.
+    pub starter: Option<String>,
     /// The move that comes when its agent is done.
     pub going: Option<Trip>,
     /// The move of which nobody knows yet how it ended.
@@ -178,6 +182,8 @@ pub struct Record {
     pub trees: BTreeMap<String, Tree>,
     /// Names the turn it is in, or was in last, unlike any other of any thread. 0: none that is known.
     pub began: u64,
+    /// The urgent messages of agents that went into it.
+    pub urged: Urged,
     /// What only the service knows of its helpers on other computers, by their ids.
     pub errands: BTreeMap<String, Errand>,
     /// What its agent still has to be told of them.
@@ -188,6 +194,8 @@ pub struct Record {
     pub shown: Option<Stand>,
     pub ties: Ties,
     pub left: Left,
+    /// The cloud machine that its agent works on.
+    pub vm: Vm,
     /// It reads and judges work, until it changes files itself.
     pub review: bool,
     /// Its agent has changed files.
@@ -260,7 +268,7 @@ impl Record {
             from: Some(0),
             ..out.clone()
         };
-        self.doubt = Some(first).filter(|o| o.text.is_some());
+        self.doubts(Some(first).filter(|o| o.text.is_some()));
         if out.prompt.news.is_some() {
             if self.thread.status == Status::Starting {
                 self.ends(Status::Idle, false);
@@ -304,6 +312,8 @@ impl Record {
     /// Bring what follows from the rest up to date, when the thread was `was` before.
     pub fn line_up(&mut self, was: &Thread, now: u64) {
         self.line_up_left();
+        self.settles_access();
+        self.bars_all();
         if self.thread.stage() != was.stage() {
             self.thread.stood = Some(now);
         }
@@ -320,14 +330,6 @@ impl Record {
         self.thread.asks = own().or(self.thread.asks.take()).filter(|_| asks);
         self.thread.sign_on();
         self.thread.stay_in_control();
-    }
-
-    pub fn queued(&self) -> Vec<String> {
-        self.held.iter().map(|h| h.text.clone()).collect()
-    }
-
-    pub fn keys(&self) -> Vec<u64> {
-        self.held.iter().map(|h| h.key).collect()
     }
 
     /// Where a prompt waits now.

@@ -3,7 +3,7 @@
 The rule for a message that a person sends while the agent works. Check every change of `crates/service/src/calls/queue.rs`, `calls/launch.rs`, `hub.rs` and `world.rs` against the table.
 
 - **A** is the running turn.
-- **B** is a message that a person sends into it, or a scheduled task that is set to join a running turn.
+- **B** is a message that a person sends into it, a scheduled task that is set to join a running turn, or an urgent message of an agent.
 - **C** is the next waiting prompt: a message, the prompt of a scheduled task, "Continue where you left off".
 
 ## The rule
@@ -82,10 +82,34 @@ An agent can leave a command running and end its turn. For everything that start
 - **An agent that goes on by itself** is told of by shed only through its words and its tools, with no beginning and no end of a turn. So it works from the first of them until 60 seconds pass without another one. A tool that runs counts for 4 hours at most. A thread that was done already is at work again, and is told done once more after it. When it asks the person meanwhile, it goes on with the answer. When Claude makes its conversation shorter by itself, that does not count.
 - **A command does not count** when it or something below it listens on a port for 30 seconds, when the person said "Do not wait for this", or when it has run for 4 hours. It is still shown. After 1 hour of waiting the person is told once that it still runs. When another command beside it gets that old too, nothing more is told.
 - **Put away meanwhile:** the command goes on. The thread stays settled, also when the agent goes on by itself, and comes back when that fails, needs the person or reaches the usage limit. Outside a turn shed tells of no failure and no limit, so there only a question or the end of the agent brings it back.
-- **Stop** in this state ends the agent with everything it left running, and is told like the stop of a turn. It reaches the helpers that wait in this way too.
+- **Stop** in this state ends the agent with everything it left running, and is told like the stop of a turn. On a cloud machine that ends the machine too, once its commits are back, since shed can stop such an agent in no other way. It reaches the helpers that wait in this way too.
 - **What would end the command is refused** as during a turn: moving or archiving the thread, restarting its agent, and work on its branch or folder. The effort and the access are changed when the agent takes that without a restart.
 - **After a restart of the service** shed is asked once for every thread that was in this state. When the agent is gone, nobody waits for its commands.
 - **An older shed** says nothing of it, and the thread is done with its turn.
+
+## A change made during a turn
+
+The person can change the effort, the access, the control thread, the session, the agent, the project of a thread, restart its agent or archive it while its agent works. **What the agent can take inside the turn is changed at once; shed says whether it can. The rest is kept on the thread (`kept`), one of each kind, and made when the turn is over by the rule above, before anything else starts.** `make_kept` does it, and every door of the table below asks it first.
+
+- It is no message and starts no turn. After Stop, a failure or a lost agent it is made too, since the turn is over.
+- The order: project, agent, new session, restart, effort, access, control thread, archive. A thread that is archived this way sends nothing that waits.
+- While a command still has to end, a change waits for that as well. A message of the person goes before it then. The effort and the access go along when the agent takes them without a restart, since that would end the command.
+- **Chosen while the agent is still being prepared for a turn,** the effort and the access count for that turn, as long as it has not got its prompt. What comes later is tried once more when the turn begins.
+- **While a change has to be made nothing starts:** a message waits in the queue, and a planned move waits too.
+- What is refused is said in the thread and let go. While shed is not reached it waits on, and any other failure is tried again for a minute. **Less access is never let go:** an agent that cannot take it is ended, and the next one begins with it, unless a command of it still runs or it works on a cloud machine, which would end with it. Then the message goes, and the thread goes on saying that the agent has full access. At the end of the turn it is tried once more, and when that fails too, the thread says that it was not done and goes on. A mode that the person picks later stays, and so does "Ask first". "Ask first" is shown when the agent really asks.
+- Whatever begins from the thread during the turn, such as a copy or a helper, gets the smaller access already.
+- **Before the access or the mode of an agent is changed,** the choice is saved (`told`), and it stays until shed reports exactly that. As long as nobody knows what the agent may do, its thread counts as the worse on both sides: as full access for what it gets, as "ask first" for what it sends. The thread gets full access only when the agent took it. Until then one of the two choices stays kept, so a stop of the service or a choice that is taken back never leaves an agent with more than its thread says.
+- **A message of an agent or a link that has to ask first reaches no agent that acts without asking.** Such a sender writes to no thread that has full access, gets it after its turn, or may still have it. What a message may do is saved with it (`right`): `person`, `full` or `asks`; one without it has to ask first.
+  - Every message goes through one door (`calls/door.rs`), under the same lock as each change of access or mode. The door looks at the turn and at what was chosen since, and lowers the right of a sender here that has to ask first by now. For a message that has to ask first it then asks shed what the agent has. It goes only when the agent asks (or may do nothing) and is in the mode `default`, `plan` or `read-only`. Any other mode, also one with a new name, and no answer mean that it waits.
+  - Such a message waits for the person, and goes by itself again when the agent asks first. The thread says so once, and that "Send now" lets it go. A person who sends a message is not asked about it again.
+  - A turn with such a message in it is marked (`guest`). Full access, or a mode that does not ask, counts only after that turn.
+  - A task that such an agent made does not run in a thread with full access, and says so.
+  - The words of such an agent go to another computer under a name that only a service with this door knows. An older one does not take them, and the agent is told to have it updated.
+  - What was said before stays in the conversation when a thread gets full access, and so do the answers of helpers that come later. The thread says that when full access is chosen.
+- A message waits only shortly for somebody who changes the agent just now. Then it keeps its place in the queue and is tried again.
+- What the service itself tells an agent is no message of another one: that a helper is done, by its title, and the news for the control thread. News quotes no message.
+- An effort belongs to the agent that was chosen when it was kept. What the person changes at once takes the place of a kept change of its kind.
+- It is taken off after it was made. When the service stops right in between, it is made once more, which changes nothing.
 
 ## Who may start a turn
 
@@ -105,6 +129,8 @@ What a person sends starts at once when no turn runs. **Everything that starts b
 **What one sender sends keeps its order.** A sender is an agent, a scheduled task, an app outside or another computer. While something of the same sender waits in the queue, its next message goes behind that, and it neither starts a turn nor joins one before it. When no turn runs, the queue then goes on with the first prompt that is free. That is so after the usage limit ended a turn, where a message starts a new turn as before, only the older one first. When what waits is held for the person, the later one waits as well, and the thread says so. It goes by itself as soon as the person sends or removes the one before it. Messages of different senders go past each other, and what the person sends has no such order. A message that waited before this rule was there has no sender written down, and an older version forgets it, so those can still be passed. A message that is in the queue counts as sent: when the older one then cannot start, the log says so, and a thread that would stay at its usage limit says that a message waits. `send_due` does that for everyone who asks it.
 
 **What agents of this computer sent goes together.** When the next prompt that may go is a message of an agent, every other message of an agent that may go now goes with it: the oldest first, each with its sender and time, in one prompt. A single one gets its sender and time as well. `put_together` makes one of them in one save, right before `begin` takes it, so a restart in between finds either all of them or the one. What a person, a task, an app or another computer sent stays as it is, and so does news. A message before which something of its sender is held stays behind, and so does a command such as `/compact`. When a person sends a waiting message by hand while nothing runs, or goes on after a stop, that one goes alone and as it is, and the rest goes together after its turn. One that the person sends by hand and that cannot join the turn goes next, together with the others. When the agent did not get the prompt, it waits again as one, and what any of its senders sends later goes after it. An older version forgets who its senders were, so there a later one can pass it.
+
+**An urgent message of an agent is a B.** `send_urgent` lets it into the running turn by the same door as a scheduled task: not while a stop is asked, not before something of the same sender that waits, and only when the agent takes messages into a turn. Otherwise it is an ordinary message, but when shed cannot be asked first, or refuses it, the sender gets that error and nothing waits. Only the control thread may send one, and an agent and the threads it started, both ways; for everyone else it is an ordinary message, and the answer says so. A linked computer and an app outside have none. For a thread on another computer it is an ordinary message too. The answer says what became of it: it joined, waits, came back because the agent went away, or shed did not say. One sender gets at most 3 into one turn, counted in the save that lets it in. It takes no hold away and ends no command. It names its sender and time in the timeline.
 
 A new thread has nothing to hold back: a side chat, the work an agent hands to another one, a task with a new thread each time. An answer to an agent's tool call is no prompt.
 
@@ -160,6 +186,7 @@ They run only in state 5, while the service is connected to shed and the compute
 - **The service restarts:** the state is saved, with the number of turns that still have to end, and the thread is still "Working", so it asks shed what happened meanwhile.
 - **The timeline of a thread cannot be read for a moment:** what shed says is not taken then. The thread stands as before, and the service hears it again from shed. A stop that ends the turn stays asked then.
 - **"Send now" on C:** while A runs, C joins it as a B. When A has ended and B is open, C goes first in the queue. The turn is not stopped in either case. An agent that takes no messages into a turn is stopped, and C goes next (#142).
+- **The thread is on a cloud machine that has ended or is being ended:** C is refused as in state 2, waits again and the error is shown. It goes when the person has chosen where the thread goes on: on this computer or on a new machine. The new agent then gets the conversation told again (#167).
 - **An agent that does not state that it tells what became of a message** takes none into its turn. It waits as C.
 
 ## Why the service stops the agent

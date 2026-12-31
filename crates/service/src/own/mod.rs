@@ -10,6 +10,7 @@ mod linked;
 mod mcp;
 mod pulls;
 mod secret;
+mod send;
 mod sketches;
 mod tasks;
 mod threads;
@@ -22,8 +23,9 @@ use shed_client::proto::tools::{Ref, Server, Source};
 
 pub use asks::{Ask, FILL, OVER, choice};
 pub use browser::Asked;
-pub use computers::{CARD, MOVE};
+pub use computers::{CARD, FULL, MOVE};
 pub use mcp::{answer, lacking, serve, talk};
+pub use send::NOT_AFAR;
 pub use threads::{change_when, changes, pick, state, stopped};
 
 use crate::auth::hash;

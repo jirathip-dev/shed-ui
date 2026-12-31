@@ -1,6 +1,7 @@
 use shed_client::proto::AcpSession;
 use shed_ui_core::{Event, Named};
 
+use crate::db::is_calm;
 use crate::hub::Live;
 
 impl Live {
@@ -61,6 +62,10 @@ impl Live {
     /// Take over the mode that shed names. Without a name the last one stays for show.
     pub fn hear_mode(&mut self, mode: Option<&str>) {
         let named = mode.filter(|m| !m.is_empty()).map(str::to_owned);
+        self.record
+            .told
+            .found
+            .take_if(|_| named.as_deref().is_some_and(is_calm));
         self.mode = named.or(self.mode.take());
     }
 }

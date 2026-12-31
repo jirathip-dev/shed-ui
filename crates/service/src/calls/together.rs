@@ -3,7 +3,7 @@ use jiff::tz::TimeZone;
 use shed_ui_core::fmt;
 
 use crate::Error;
-use crate::db::{Held, Record};
+use crate::db::{Held, Record, Right};
 use crate::hub::World;
 
 const LONGEST: usize = 100_000;
@@ -43,7 +43,18 @@ fn clock(at: u64) -> String {
 }
 
 impl World {
+    pub(super) fn named(&self, held: &Held) -> Held {
+        Held {
+            text: self.headed(held),
+            all: held.by.clone().into_iter().collect(),
+            ..held.clone()
+        }
+    }
+
     fn headed(&self, held: &Held) -> String {
+        if !held.all.is_empty() {
+            return held.text.clone();
+        }
         let id = held.agent().unwrap_or_default();
         let who = match self.thread(id) {
             Ok(thread) if thread.control => "The control thread".to_owned(),
@@ -66,6 +77,11 @@ impl World {
             told.insert(0, INTRO.to_owned());
         }
         let whole = Held {
+            right: if parts.iter().any(Held::asks) {
+                Right::Asks
+            } else {
+                Right::Full
+            },
             all: parts.iter().filter_map(|p| p.by.clone()).collect(),
             ..Held::new(told.join("\n\n"), parts.iter().flat_map(|p| p.files.clone()).collect()).sent_by_agents()
         };

@@ -2,12 +2,14 @@ use serde::{Deserialize, Serialize};
 
 use crate::applet::Applet;
 use crate::card::Card;
+use crate::cloud::Cloud;
 use crate::crew::Hand;
 use crate::deed::Doing;
 use crate::fleet::{Fleet, Moved};
 use crate::graph::Graph;
 use crate::helpers::Helper;
 use crate::job::Job;
+use crate::kept::Kept;
 use crate::linked::Linked;
 use crate::mention;
 use crate::repos::WorkedIn;
@@ -190,6 +192,9 @@ pub struct Thread {
     /// What its agent left running when its turn ended.
     #[serde(skip_serializing_if = "unset")]
     pub runs: Option<Runs>,
+    /// The changes that are made when its turn is over, in that order.
+    #[serde(skip_serializing_if = "unset")]
+    pub kept: Vec<Kept>,
     /// When it came to stand as it does; none: not since the service knows of this.
     #[serde(skip_serializing_if = "unset")]
     pub stood: Option<u64>,
@@ -211,6 +216,9 @@ pub struct Thread {
     /// Where it changed files or opened a pull request, the latest first; [`Thread::repositories`] reads them.
     #[serde(skip_serializing_if = "unset")]
     pub repos: Vec<WorkedIn>,
+    /// The cloud machine its agent works on; none: this computer.
+    #[serde(skip_serializing_if = "unset")]
+    pub cloud: Option<Cloud>,
 }
 
 /// A usage limit a thread ran into.
@@ -586,9 +594,7 @@ mod tests {
         assert_eq!((names, long), (vec!["No", "Always", "Yes"], false));
         assert_eq!(approval.heading(), "The agent asks for your approval");
         let long = choice("Yes, and allow every other command too", "allow_always");
-        approval.options.push(long);
-        assert!(approval.answers().1);
-        approval.tool = "Run ls".into();
-        assert_eq!(approval.heading(), "Run ls");
+        (approval.tool, approval.options) = ("Run ls".into(), vec![long]);
+        assert_eq!((approval.heading(), approval.answers().1), ("Run ls", true));
     }
 }

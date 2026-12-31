@@ -12,7 +12,7 @@ use shed_ui_core::{Access, Project, Status, Thread};
 
 use super::{Level, Outsider};
 use crate::calls::spoken;
-use crate::db::{Held, Record};
+use crate::db::{Held, Record, Right, Sender, is_calm};
 use crate::far::start_name;
 use crate::hub::{Hub, Seat, World};
 use crate::own::{change_when, changes, flag, pick, state, stopped, text};
@@ -21,7 +21,6 @@ use crate::{Error, fail};
 const LOOK: Duration = Duration::from_secs(5);
 const LONGEST: u64 = 240;
 const USUAL: u64 = 50;
-const CALM: &[&str] = &["default", "plan", "read-only"];
 
 /// What a tool answers: for reading, and for programs.
 pub struct Said {
@@ -310,7 +309,7 @@ fn send(hub: &Arc<Hub>, who: &Outsider, given: &Value) -> Result<Said, Error> {
     }
     let prompt = Held {
         once,
-        ..Held::new(words, Vec::new()).sent_by(who.sender())
+        ..Held::new(words, Vec::new()).sent_from(who.sender())
     };
     let mut last = 0;
     hub.accept_itself(id, prompt, |world| {
@@ -338,7 +337,7 @@ fn detailed(start: &mut StartThread, who: &Outsider, given: &Value) -> Result<()
     };
     start.effort = some("effort").or_else(|| start.effort.take());
     start.mode = some("mode");
-    if who.level < Level::Full && start.mode.as_ref().is_some_and(|m| !CALM.contains(&m.as_str())) {
+    if who.level < Level::Full && start.mode.as_ref().is_some_and(|m| !is_calm(m)) {
         return fail("Without full access a thread cannot start in that mode");
     }
     if who.computer.is_some() {
@@ -416,9 +415,21 @@ fn start_as(hub: &Arc<Hub>, who: &Outsider, given: &Value, name: Option<&str>) -
 }
 
 impl Outsider {
-    fn sender(&self) -> String {
+    /// What its messages may do now.
+    pub fn right(&self) -> Right {
+        if self.level < Level::Full {
+            Right::Asks
+        } else {
+            Right::Full
+        }
+    }
+
+    fn sender(&self) -> Sender {
         let own = || format!("app {}", self.id);
-        self.computer.as_ref().map_or_else(own, |c| format!("computer {c}"))
+        Sender {
+            name: self.computer.as_ref().map_or_else(own, |c| format!("computer {c}")),
+            right: self.right(),
+        }
     }
 
     /// A thread that this app may direct, or why not. What it then does to it goes under the same lock.
@@ -430,7 +441,7 @@ impl Outsider {
                 return fail("With this link that computer only changes threads it started itself");
             }
         }
-        if thread.access == Access::Full && self.level < Level::Full {
+        if world.most_access(id)? == Access::Full && self.level < Level::Full {
             return fail("That thread acts without asking, and this app may only use threads that ask first");
         }
         Ok(thread)

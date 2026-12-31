@@ -5,6 +5,7 @@ use serde_json::{Value, json};
 use shed_ui_core::{Action, Input};
 
 use super::{Tool, text};
+use crate::db::Right;
 use crate::far::Computer;
 use crate::hub::Hub;
 use crate::outside::Level;
@@ -16,6 +17,8 @@ pub const CARD: &str = "link a computer";
 
 /// Names the card that asks where a thread goes on.
 pub const MOVE: &str = "move to a computer";
+/// Says in that card that the agent that made it had full access.
+pub const FULL: &str = "full";
 
 pub const TOOLS: &[Tool] = &[
     Tool {
@@ -78,9 +81,11 @@ fn leave(hub: &Arc<Hub>, own: &str, given: &Value) -> Result<String, Error> {
         return fail("No computer is linked that may start work. computer_link asks the person to link one");
     }
     hub.settle_offer(own, MOVE)?;
+    let full = hub.world().live(own)?.record.sends_as() == Right::Full;
     let form = Action::new("Move…", "move.later")
         .arg("thread", own)
         .arg("next", text(given, "next"))
+        .arg(FULL, if full { "true" } else { "" })
         .input(Input::choice("computer", "Computer", goals));
     let why = "The conversation and the code go along, once this reply is finished. A message from you before then keeps \
                it here.";

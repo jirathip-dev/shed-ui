@@ -37,15 +37,51 @@ impl Record {
         self.knows(brings);
     }
 
+    /// Nobody knows whether this message arrived, if there is one. An older one in doubt gives way to it, but may still come.
+    pub fn doubts(&mut self, out: Option<Out>) {
+        let Some(out) = out else { return };
+        self.told.late.extend(Some(&out).filter(|o| o.text.is_some()).cloned());
+        self.doubt = Some(out);
+    }
+
+    fn settle_late(&mut self, prompt: &str) -> Option<Out> {
+        let at = self.told.late.iter().position(|o| o.says(prompt))?;
+        self.guest |= self.told.awaits(prompt);
+        self.told.late.drain(..=at).next_back()
+    }
+
+    /// The oldest message in doubt with these words, when the agent begins with them. What was sent before it is settled then. When another one has the same words and other files, nobody can tell which it is, so both go on waiting for the person.
+    pub fn comes_late(&mut self, prompt: &str) -> Option<Out> {
+        let mut out = self.settle_late(prompt)?;
+        let same = self.told.late.iter().filter(|o| o.says(prompt));
+        let same: Vec<Held> = same.map(|o| o.prompt.clone()).collect();
+        if same.iter().any(|s| s.files != out.prompt.files) {
+            (out.unsure, out.from) = (true, None);
+            let copies = self.held.iter_mut();
+            let copies = copies.filter(|h| h.is(&out.prompt) || same.iter().any(|s| h.is(s)));
+            copies.for_each(|h| h.by_hand = true);
+        }
+        let old = self.doubt.take_if(|o| o.prompt.is(&out.prompt));
+        self.knows(old.is_some_and(|o| o.brings));
+        Some(out)
+    }
+
     /// The agent speaks of the message in doubt, so it has that.
     pub fn got(&mut self, is: impl Fn(&Out) -> bool) -> Option<Out> {
         let old = self.doubt.take_if(|o| is(o))?;
         self.knows(old.brings);
+        if self.out.is_none() && !self.joining.iter().any(|j| j.next) {
+            self.settle_late(old.text.as_deref().unwrap_or_default());
+        }
+        self.guest |= old.prompt.asks();
         Some(old)
     }
 
-    /// An older message begins its turn, so the one that is on its way comes after it.
+    /// An older message begins its turn, so the one that is on its way comes after it, and so does one that was to begin the next.
     pub fn passes(&mut self) {
+        for later in self.joining.iter_mut().filter(|j| j.next) {
+            (later.next, later.passed) = (false, true);
+        }
         let passed = self.out.take().map(|out| Joining {
             item: out.item,
             prompt: out.prompt,
@@ -62,10 +98,22 @@ impl Record {
     /// A turn began with the message that was on its way, or with the one that came too late for the turn before.
     pub fn begins(&mut self) {
         let late = self.joining.iter().position(|j| j.next);
-        let late = late.map(|at| self.joining.remove(at).brings);
-        let ours = late.or(self.out.take().map(|o| o.brings));
-        self.knows(ours == Some(true));
+        let late = late.map(|at| self.joining.remove(at));
+        let late = late.map(|j| (j.prompt, j.brings, j.text));
+        let sent = self.out.take();
+        let sent = sent.map(|o| {
+            let text = o.text.unwrap_or_else(|| o.prompt.text.clone());
+            (o.prompt, o.brings, text)
+        });
+        let ours = late.or(sent);
+        self.knows(ours.as_ref().is_some_and(|(_, brings, _)| *brings));
         self.doubt.take_if(|o| o.past && ours.is_some());
+        if let Some((prompt, _, text)) = &ours {
+            let mut joined = self.joining.iter().filter(|j| j.handed);
+            let unclear = self.told.late.iter().any(|o| o.says(text));
+            self.guest = prompt.asks() || self.told.awaits(text) || joined.any(|j| j.prompt.asks());
+            self.told.late.retain(|_| unclear);
+        }
         for passed in self.joining.iter_mut().filter(|j| j.passed) {
             (passed.next, passed.passed) = (true, false);
         }
@@ -84,7 +132,7 @@ impl Record {
             brings: back.brings,
             ..Out::default()
         };
-        self.doubt = Some(out.clone()).filter(|o| o.text.is_some());
+        self.doubts(Some(out.clone()).filter(|o| o.text.is_some()));
         if out.prompt.news.is_none() {
             self.held.insert(0, out.prompt.clone());
             self.hold_all();
@@ -136,14 +184,22 @@ impl Record {
     }
 
     /// Note that a message goes into the running turn. With one of the person, the person goes on.
-    pub fn lets_in(&mut self, prompt: &Held, by_person: bool, awaits: bool) {
-        self.take(prompt);
+    pub fn lets_in(&mut self, prompt: &Held, by_person: bool, awaits: bool) -> Held {
+        let prompt = if by_person {
+            self.lets_go(prompt)
+        } else {
+            prompt.clone()
+        };
+        self.take(&prompt);
         if by_person {
             self.go_on_with(awaits);
+        } else {
+            self.urge(&prompt);
         }
+        prompt
     }
 
-    /// Give the prompts of an older service what tells them apart. Returns whether there were any.
+    /// Give the prompts of an older service what tells them apart, and note the one in doubt. Returns whether there were any.
     pub fn name_prompts(&mut self) -> bool {
         let words = |h: &Held| (h.text.clone(), h.files.clone(), h.once.clone());
         let sent = self.out.iter().chain(&self.doubt).map(|o| &o.prompt);
@@ -163,6 +219,10 @@ impl Record {
         let out = self.out.iter_mut().map(|o| &mut o.prompt);
         let open = out.chain(self.joining.iter_mut().map(|j| &mut j.prompt));
         open.filter(|p| p.key == 0).for_each(|p| p.key = super::new_key());
+        if self.told.late.is_empty() {
+            let doubt = self.doubt.take();
+            self.doubts(doubt);
+        }
         new
     }
 
@@ -201,12 +261,8 @@ impl Record {
     }
 
     /// Have the words wait here that its agent was to go on with elsewhere, until the person sends them.
-    pub fn stay_with(&mut self, next: Option<String>) {
-        self.held.extend(next.map(|text| Held {
-            text,
-            by_hand: true,
-            ..Held::default()
-        }));
+    pub fn stay_with(&mut self, next: Option<Held>) {
+        self.held.extend(next.map(|words| Held { by_hand: true, ..words }));
     }
 
     /// Which held prompt may go by itself.
@@ -214,15 +270,24 @@ impl Record {
         self.first_free().filter(|_| self.due)
     }
 
-    /// Whether a message lies here that goes out only when the person sends it, and none goes by itself first.
+    /// Whether a message lies here that goes out only when the person sends it, and none goes by itself first. So does one that waits because less access was refused.
     pub fn waits_for_person(&self) -> bool {
         let stays = !self.held.is_empty() && self.thread.limit.is_none();
-        self.goes_on().is_none() && (stays || self.held.iter().any(|h| h.by_hand))
+        let open = self.thread.kept.iter().any(|k| k.refused);
+        (stays && open) || self.goes_on().is_none() && (stays || self.held.iter().any(|h| h.by_hand))
     }
 
-    /// Whether any held prompt does not wait for the person, even when something of its sender has to go before it.
+    pub fn queued(&self) -> Vec<String> {
+        self.held.iter().map(|h| h.text.clone()).collect()
+    }
+
+    pub fn keys(&self) -> Vec<u64> {
+        self.held.iter().map(|h| h.key).collect()
+    }
+
+    /// Whether any held prompt goes when its turn comes, even when something of its sender or full access is in its way now.
     pub fn is_free(&self) -> bool {
-        self.held.iter().any(|h| !h.by_hand && !h.rests)
+        self.held.iter().any(|h| (!h.by_hand || h.barred) && !h.rests)
     }
 
     /// The first held prompt that does not wait for the person, and before which nothing of its sender waits.

@@ -36,8 +36,9 @@ pub use wake::Ties;
 pub use watch::Desk;
 pub use word::Word;
 
+use crate::db::Right;
 use crate::hub::Hub;
-use crate::outside::{Ask, Back, Door, Level, Me};
+use crate::outside::{ASKING, Ask, Back, Door, Level, Me, NO_TOOL};
 use crate::{Error, fail};
 
 const PLACE: &str = "computers";
@@ -204,6 +205,21 @@ impl Computer {
         let told = |e: Error| Error(format!("{}: {}", self.name, e.0));
         let door = self.door(SLOW, most)?;
         Ok(door.reach(tool, given).map_err(told)?.map_err(told))
+    }
+
+    fn begin_as(&self, right: Right, tool: &str, given: &Value) -> Result<Result<Value, Error>, Error> {
+        if right == Right::Full && self.level == Level::Full {
+            return self.begin(Level::Full, tool, given);
+        }
+        let done = self.begin(Level::Ask, &format!("{ASKING}{tool}"), given)?;
+        let old = |e: Error| {
+            if e.0.contains(NO_TOOL) {
+                Error(format!("{} has an older shed-ui. Update it first", self.name))
+            } else {
+                e
+            }
+        };
+        Ok(done.map_err(old))
     }
 
     fn door(&self, limit: Duration, most: Level) -> Result<Door, Error> {

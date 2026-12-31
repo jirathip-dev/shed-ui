@@ -8,7 +8,7 @@ use shed_ui_forge::{git, parcel};
 
 use super::after::{Said, moving, new_way, unknown};
 use super::{Computer, SLOW, Way, client, repository};
-use crate::db::Record;
+use crate::db::{Held, Record, Right};
 use crate::hub::{Hub, World};
 use crate::outside::{Level, MOST};
 use crate::repos::{Kind, inner};
@@ -57,6 +57,9 @@ pub struct Load {
     pub files: Vec<(String, usize)>,
     /// What its agent goes on with over there.
     pub next: Option<String>,
+    /// What its agent might do when it wrote that. None from an older shed-ui, so it had to ask first.
+    #[serde(default)]
+    pub right: Right,
 }
 
 /// Where a thread arrived.
@@ -92,6 +95,15 @@ pub struct Trip {
     /// Clone the project there when it is missing.
     pub adding: bool,
     pub next: Option<String>,
+    /// What its agent might do when it wrote that.
+    #[serde(default)]
+    pub right: Right,
+}
+
+impl Load {
+    fn asks(&self) -> bool {
+        self.next.is_some() && self.right == Right::Asks
+    }
 }
 
 fn stays(why: &str) -> String {
@@ -129,7 +141,7 @@ fn goes_itself(world: &World, id: &str) -> Result<(), Error> {
     if live.record.parked {
         return fail("You stopped its agent. Move it from its menu when you want that");
     }
-    if !live.record.words.is_empty() || world.owes_news(id) {
+    if !live.record.words.is_empty() || world.owes_news(id) || world.next_kept(id).is_some() {
         return fail(LATER);
     }
     Ok(())
@@ -150,7 +162,9 @@ impl Hub {
         } else if self.tasks(id).iter().any(Thread::active) {
             "Agents still work for this thread. Wait for them, or stop them"
         } else {
-            return self.world().held_by_helpers(id).map(|()| record);
+            let world = self.world();
+            world.off_cloud(id)?;
+            return world.held_by_helpers(id).map(|()| record);
         };
         fail(why)
     }
@@ -278,6 +292,7 @@ impl Hub {
                 Some(untold) => format!("{next}\n\n{untold}"),
                 None => next.clone(),
             }),
+            right: way.right,
         };
         let files: Vec<u8> = files.into_iter().flat_map(|(_, b)| b).collect();
         for whole in [false, true] {
@@ -290,7 +305,7 @@ impl Hub {
             body.push(b'\n');
             body.extend(bundle?);
             body.extend(&files);
-            if let Some(arrived) = to.receive(body)? {
+            if let Some(arrived) = to.receive(body, load.asks())? {
                 return Ok(to.has(&arrived.thread));
             }
         }
@@ -324,8 +339,18 @@ impl Hub {
             computer: computer.id.clone(),
             asked: 0,
             next: trip.next.clone(),
+            right: trip.right,
         };
         let record = self.claim(trip, &way, &computer, waited)?;
+        let link = if computer.level < Level::Full {
+            Right::Asks
+        } else {
+            Right::Full
+        };
+        let way = Way {
+            right: way.right.min_of(record.sends_as()).min_of(link),
+            ..way
+        };
         let id = &trip.thread;
         let lost = match self.carry(&record, trip, &way, (&computer, code)) {
             Ok(moved) => return Ok(self.reached(id, &way, &computer, moved)),
@@ -370,6 +395,9 @@ impl Hub {
             return fail("A message came in meanwhile, so the thread stays here");
         }
         world.held_by_helpers(&trip.thread)?;
+        if world.next_kept(&trip.thread).is_some() {
+            return fail("A change of this thread still has to be made. Try again");
+        }
         if waited && record.going.as_ref() != Some(trip) {
             return fail("It was to stay here after all");
         }
@@ -410,7 +438,7 @@ impl Hub {
             let emit = |e| self.emit(e);
             let stay = |r: &mut Record| {
                 r.going = None;
-                r.stay_with(trip.next.clone());
+                r.stay_with(Held::after_move(trip.next.clone(), trip.right));
             };
             if world.edit(&trip.thread, &emit, stay).is_ok()
                 && let Ok(live) = world.live(&trip.thread)
@@ -423,8 +451,9 @@ impl Hub {
 }
 
 impl Computer {
-    fn receive(&self, body: Vec<u8>) -> Result<Option<Arrived>, Lost> {
-        let sent = client(SLOW)?.post(format!("{}/outside/bring", self.url));
+    fn receive(&self, body: Vec<u8>, asks: bool) -> Result<Option<Arrived>, Lost> {
+        let door = if asks { "bring/asking" } else { "bring" };
+        let sent = client(SLOW)?.post(format!("{}/outside/{door}", self.url));
         let sent = sent.bearer_auth(&self.token).header(MOST, self.level.id()).body(body);
         let name = &self.name;
         let answer = sent.send().map_err(|e| {

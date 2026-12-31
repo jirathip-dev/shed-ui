@@ -131,6 +131,7 @@ impl Hub {
         if record.unmade || !cwd.exists() {
             return Ok(());
         }
+        self.world().off_cloud(&record.thread.id)?;
         let mut told = self.only_in(record)?;
         if !matches!(wish, Wish::Person(known) if known == told.digest()) {
             told.refuse(&Only::default())?;

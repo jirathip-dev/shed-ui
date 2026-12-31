@@ -6,7 +6,7 @@ use shed_client::Calls as _;
 use shed_client::proto::{AcpSession, RunParams, TerminalInfo};
 use shed_ui_core::call::StartThread;
 use shed_ui_core::crew::TOOK_OVER;
-use shed_ui_core::{Access, Body, Event, Item, Reply, Thread, fmt};
+use shed_ui_core::{Access, Body, Change, Event, Item, Reply, Thread, fmt};
 
 use crate::db::{Carry, Record, Tip};
 use crate::far::Ties;
@@ -19,6 +19,7 @@ const CARRY_LIMIT: usize = 60_000;
 /// Why something that needs an idle thread waits.
 pub const BUSY: &str = "Stop the agent first";
 const READY_SECS: f64 = 120.0;
+const FAR_SECS: f64 = 600.0;
 const MODES: Duration = Duration::from_secs(20);
 const LOOK: Duration = Duration::from_millis(50);
 
@@ -71,6 +72,7 @@ fn ended(mut items: Vec<Item>, item: Option<u64>) -> Vec<Item> {
 }
 
 fn forked(old: Thread, later: usize) -> Result<Thread, Error> {
+    let access = old.next_access();
     let mut agents = old.agents;
     agents.truncate(agents.len().saturating_sub(later));
     let mut thread = Thread {
@@ -80,7 +82,7 @@ fn forked(old: Thread, later: usize) -> Result<Thread, Error> {
         agent: old.agent,
         model: old.model,
         effort: old.effort,
-        access: old.access,
+        access,
         cwd: old.cwd,
         branch: old.branch,
         linked: old.linked,
@@ -123,7 +125,7 @@ impl Hub {
         let now = tip(&at.thread, &world.fold(&at.thread).ok()?.items);
         let of = &world.live(&at.thread).ok()?.record;
         let (session, name) = (of.thread.session.clone()?, of.terminal.clone());
-        if of.thread.status.busy() || now.as_ref() != Some(at) {
+        if of.thread.cloud.is_some() || of.thread.status.busy() || now.as_ref() != Some(at) {
             return None;
         }
         drop(world);
@@ -168,8 +170,9 @@ impl Hub {
                 return Ok((session, self.carried(record, &info, item)?));
             }
         }
-        let info = shed.run(run)?;
-        let session = self.settled(name, moded)?;
+        let info = self.run_there(&record.thread.id, run)?;
+        let patience = if run.cloud.is_some() { FAR_SECS } else { READY_SECS };
+        let session = self.settled_within(name, moded, patience)?;
         Ok((session, self.carried(record, &info, item)?))
     }
 
@@ -190,16 +193,18 @@ impl Hub {
         let moded = moded(&record);
         let session = match info.session.clone() {
             Some(session) => self.known(name, session, moded)?,
-            None => self
-                .settled(name, moded)
-                .inspect_err(|_| drop(self.shed().close(name)))?,
+            None => self.settled(name, moded).inspect_err(|_| self.let_go(name))?,
         };
         self.keep_mode(id, name, &session)?;
         Ok(both(self.carried(&record, &info, item)?, self.first_told(&record)))
     }
 
     pub(super) fn settled(&self, name: &str, moded: bool) -> Result<AcpSession, Error> {
-        let session = self.shed().ready(name, READY_SECS)?;
+        self.settled_within(name, moded, READY_SECS)
+    }
+
+    fn settled_within(&self, name: &str, moded: bool, secs: f64) -> Result<AcpSession, Error> {
+        let session = self.shed().ready(name, secs)?;
         self.known(name, session, moded)
     }
 
@@ -208,7 +213,7 @@ impl Hub {
             return Ok(session);
         }
         self.confirmed(name, session, knows_modes)
-            .inspect_err(|_| drop(self.shed().close(name)))
+            .inspect_err(|_| self.let_go(name))
     }
 
     pub(super) fn confirmed(
@@ -237,7 +242,7 @@ impl Hub {
             return fail("There is no finished reply to go on from");
         }
         let old = world.thread(id)?.clone();
-        let group = old.group.clone();
+        let (group, there) = (old.group.clone(), old.cloud.is_some());
         let thread = forked(old, later)?;
         let record = Record {
             terminal: format!("ui-{}", thread.id),
@@ -261,6 +266,9 @@ impl Hub {
             thread: Box::new(thread.clone()),
         });
         drop(world);
+        if there {
+            self.says_here(&thread.id)?;
+        }
         if group.is_some() {
             self.group_up(std::slice::from_ref(&thread.id), group.as_deref()).ok();
         }
@@ -283,22 +291,34 @@ impl Hub {
             tip(parent, items),
         );
         drop(world);
+        let access = of.next_access();
         let start = StartThread {
             project: of.project,
             agent: of.agent,
             model: of.model,
             effort: of.effort,
-            access: of.access,
+            access,
             worktree: false,
             beside: None,
             group: None,
             also: Vec::new(),
             ..start
         };
-        self.launch_with(start, Seat::Beside(parent.to_owned()), |record| {
+        let reply = self.launch_with(start, Seat::Beside(parent.to_owned()), |record| {
             (record.thread.parent, record.carry, record.tip) = (Some(parent.to_owned()), carry, tip);
             record.took.extend(once);
-        })
+        })?;
+        if let Reply::Thread { thread } = &reply
+            && of.cloud.is_some()
+        {
+            self.says_here(&thread.id)?;
+        }
+        Ok(reply)
+    }
+
+    fn says_here(&self, id: &str) -> Result<(), Error> {
+        let text = "This one works on this computer, not on the cloud machine of the thread it comes from".to_owned();
+        self.world().say(id, &|e| self.emit(e), Body::Note { text }).map(drop)
     }
 
     pub fn clear(&self, id: &str) -> Result<Reply, Error> {
@@ -340,6 +360,7 @@ impl Hub {
         let clear = |r: &mut Record| {
             r.owes(None, None);
             r.thread.session = None;
+            r.thread.kept.retain(|k| k.change != Change::Session);
             (r.thread.used, r.thread.window) = (0, 0);
         };
         let thread = world.edit(id, &emit, clear)?;
@@ -385,6 +406,7 @@ impl Hub {
         if self.world().thread(id)?.active() {
             return fail(BUSY);
         }
+        self.world().off_cloud(id)?;
         let running = self.running(id)?;
         may(&self.world())?;
         if let Some(name) = running {

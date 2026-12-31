@@ -5,8 +5,10 @@ use serde_json::{Value, json};
 use shed_ui_core::{Access, Arg, fmt};
 
 use super::{Tool, text};
+use crate::db::Right;
 use crate::hub::Hub;
 use crate::pages::Args;
+use crate::schedule::ASKS;
 use crate::{Error, fail, now};
 
 pub const TOOLS: &[Tool] = &[
@@ -66,7 +68,16 @@ pub const TOOLS: &[Tool] = &[
 ];
 
 fn save(hub: &Arc<Hub>, own: &str, given: &Value) -> Result<String, Error> {
-    let me = hub.world().thread(own)?.clone();
+    let (me, asks) = {
+        let mut world = hub.world();
+        let record = &world.live(own)?.record;
+        (record.thread.clone(), record.sends_as() == Right::Asks)
+    };
+    let access = if me.next_access() == Access::Full {
+        "full"
+    } else {
+        "ask"
+    };
     let project = me.project.unwrap_or_default();
     let known = [
         "id", "name", "prompt", "when", "time", "minutes", "at", "worktree", "to", "joins",
@@ -91,11 +102,16 @@ fn save(hub: &Arc<Hub>, own: &str, given: &Value) -> Result<String, Error> {
             });
         }
     }
-    let access = if me.access == Access::Full { "full" } else { "ask" };
     for (key, value) in [("project", project.as_str()), ("agent", &me.agent), ("access", access)] {
         args.push(Arg {
             key: key.into(),
             value: value.into(),
+        });
+    }
+    if asks {
+        args.push(Arg {
+            key: ASKS.into(),
+            value: "true".into(),
         });
     }
     hub.save_task(&Args(args))?;

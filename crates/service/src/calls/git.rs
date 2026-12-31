@@ -164,7 +164,7 @@ impl Hub {
         if self.world().thread(id)?.active() {
             return fail("Stop the agent first");
         }
-        Ok(())
+        self.world().off_cloud(id)
     }
 
     fn forget(&self, id: &str, item: u64) -> Result<(), Error> {

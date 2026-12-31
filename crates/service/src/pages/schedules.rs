@@ -4,8 +4,9 @@ use shed_ui_core::{Access, Action, Block, Glyph, Input, Outcome, Page, Row, Thre
 
 use super::projects::{access, access_of};
 use super::{Args, Doors, done, empty, go, halves, hooks, line, pick, section, sure, switch, text, unknown};
+use crate::db::Right;
 use crate::hub::Hub;
-use crate::schedule::{Aim, Ran, Schedule, When};
+use crate::schedule::{ASKS, Aim, Ran, Schedule, When};
 use crate::{Error, fail, now};
 
 pub(super) const ENTRY: Doors = Doors {
@@ -305,6 +306,7 @@ impl Hub {
             aim,
             thread,
             joins: args.on("joins"),
+            right: if args.on(ASKS) { Right::Asks } else { Right::Full },
             id: old.clone().map_or_else(crate::auth::new_id, Ok)?,
             name: args.need("name")?.to_owned(),
             project: args.some("project"),

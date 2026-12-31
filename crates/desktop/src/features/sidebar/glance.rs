@@ -86,8 +86,8 @@ impl Sidebar {
     }
 
     pub(super) fn point_here(&mut self, cx: &mut Context<Self>) {
-        let here = self.here.read(cx);
-        let Some(id) = here.thread_id().map(str::to_owned).filter(|_| here.alone.is_none()) else {
+        let alone = self.here.read(cx).alone.is_some();
+        let Some(id) = self.current(cx).filter(|_| !alone) else {
             return;
         };
         if self.pointed.as_ref() == Some(&id) {
@@ -109,6 +109,7 @@ impl Sidebar {
         let t = Theme::of(cx);
         let host = &self.here.read(cx).snap.host;
         let host = thread.moved.as_ref().map_or(host, |moved| &moved.name);
+        let host = thread.elsewhere.as_ref().map_or(host, |there| &there.name);
         let mut names = repos.iter().map(|r| r.name.as_str());
         let first = names.next().unwrap_or_default();
         let others: Vec<&str> = names.collect();

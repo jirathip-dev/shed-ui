@@ -5,6 +5,56 @@ nonisolated final class WorkspaceTests: XCTestCase {
 
     @MainActor
     func testPairAskApproveAndReview() throws {
+        if ProcessInfo.processInfo.environment["SHED_UI_FULL"] != nil { throw XCTSkip("needs the demo without `full`") }
+        try pair()
+        earlier()
+        converse()
+        changes()
+        filesAndTerminal()
+        if app.navigationBars.buttons["BackButton"].exists { app.navigationBars.buttons["BackButton"].tap() }
+        pages()
+        settings()
+    }
+
+    /// Needs the demo with `full`, which has a second computer with threads of its own.
+    @MainActor
+    func testOneListOfAllComputers() throws {
+        guard ProcessInfo.processInfo.environment["SHED_UI_FULL"] != nil else { throw XCTSkip("no demo with a second computer") }
+        try pair()
+        let computers = app.buttons["Computers"].firstMatch
+        XCTAssertTrue(computers.waitForExistence(timeout: 15))
+        XCTAssertTrue((computers.value as? String ?? "").contains("Studio: online"))
+        let there = app.buttons.matching(contains("Clear out the picture folder")).firstMatch
+        let own = app.buttons.matching(contains("Import old recipes")).firstMatch
+        XCTAssertTrue(there.waitForExistence(timeout: 15) && own.exists)
+        XCTAssertTrue(there.label.contains("Studio"), there.label)
+        XCTAssertTrue(there.label.contains("May I delete the 12 pictures"), there.label)
+        shoot("20-all-computers")
+        computers.tap()
+        tap(app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Studio'")).firstMatch)
+        let only = app.buttons["Only Studio"].firstMatch
+        XCTAssertTrue(only.waitForExistence(timeout: 5) && there.exists)
+        XCTAssertFalse(own.exists)
+        shoot("21-only-studio")
+        let finished = app.buttons.matching(contains("Count the albums")).firstMatch
+        XCTAssertTrue(finished.waitForExistence(timeout: 5))
+        finished.press(forDuration: 1)
+        let open = app.buttons["Open"].firstMatch
+        XCTAssertTrue(open.waitForExistence(timeout: 5))
+        for own in ["Settle", "Pin", "Fork", "Archive"] { XCTAssertFalse(app.buttons[own].exists, own) }
+        shoot("21b-studio-menu")
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.1, dy: 0.9)).tap()
+        XCTAssertTrue(open.waitForNonExistence(timeout: 5))
+        only.tap()
+        XCTAssertTrue(own.waitForExistence(timeout: 5))
+        tap(there)
+        XCTAssertTrue(app.staticTexts.matching(contains("Its agent asks")).firstMatch.waitForExistence(timeout: 15))
+        XCTAssertTrue(app.navigationBars["Clear out the picture folder"].exists)
+        shoot("22-asks-there")
+    }
+
+    @MainActor
+    private func pair() throws {
         let given = ProcessInfo.processInfo.environment
         guard let address = given["SHED_UI_ADDRESS"], let code = given["SHED_UI_CODE"] else {
             throw XCTSkip("no demo service")
@@ -17,13 +67,6 @@ nonisolated final class WorkspaceTests: XCTestCase {
         type(code, into: app.textFields["Pairing code"])
         shoot("1-pair")
         app.buttons["Connect"].tap()
-        earlier()
-        converse()
-        changes()
-        filesAndTerminal()
-        if app.navigationBars.buttons["BackButton"].exists { app.navigationBars.buttons["BackButton"].tap() }
-        pages()
-        settings()
     }
 
     @MainActor

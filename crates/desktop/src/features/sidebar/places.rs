@@ -120,7 +120,8 @@ impl Sidebar {
         let draft = matches!(here.view(), View::Draft(_));
         let place = here.page_place();
         let main = place.is_some_and(|place| MAIN.iter().any(|stop| stop.covers(place)));
-        let settings = place.is_some_and(inside);
+        let far = self.listed().any(|t| self.far_shown(t, cx));
+        let settings = !far && place.is_some_and(inside);
         let open = self.menu(MORE, cx);
         let new = item("new-thread", Some(Icon::Plus), "New thread", draft, cx)
             .child(Self::aside(keyed(self.here.read(cx), "new"), cx))

@@ -334,7 +334,11 @@ impl Here {
         match &self.view {
             View::Draft(project) => project.clone(),
             View::Thread(id) => known(id).and_then(|t| t.project.clone()),
-            View::Page(_) => self.filter.clone().or_else(last),
+            View::Page(_) => self
+                .filter
+                .clone()
+                .filter(|id| self.project(id).is_some())
+                .or_else(last),
         }
     }
 

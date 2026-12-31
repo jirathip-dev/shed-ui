@@ -173,3 +173,26 @@ pub fn fill(hub: &Arc<Hub>, there: &Arc<Hub>, port: u16, dir: &Path) -> Outcome<
         stands.iter().all(|s| t.helpers.iter().any(|h| h.stand == *s))
     })
 }
+
+/// Threads that somebody started on that computer itself.
+pub fn own(there: &Arc<Hub>) -> Outcome<()> {
+    let project = there.snapshot().projects.into_iter().find(|p| p.name == PROJECT);
+    let project = project.map(|p| p.id);
+    let ask = Act::Ask("May I delete the 12 pictures that are there twice?");
+    let asks = started(there, project.clone(), "Clear out the picture folder", CLAUDE, ask)?;
+    wait(there, &asks, |t| t.status == Status::Approval)?;
+    let work = Act::Work(&[Work("edit", "", None)]);
+    let works = started(there, project.clone(), "Sort the old photos", CLAUDE, work)?;
+    wait(there, &works, |t| t.status == Status::Working)?;
+    for n in 0.. {
+        if acts(|a| a.is_empty()) {
+            break;
+        }
+        if n == 400 {
+            return Err("nobody took up the work on the old photos".into());
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let done = started(there, project, "Count the albums", CLAUDE, Act::End("12 albums"))?;
+    wait(there, &done, |t| t.status == Status::Idle && t.finished.is_some())
+}

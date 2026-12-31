@@ -18,6 +18,8 @@ struct SearchView: View {
         model.query.isEmpty ? stops(settings: false) : findStops(query: model.query)
     }
 
+    private var nothing: Bool { found.isEmpty && hits.isEmpty && places.isEmpty }
+
     var body: some View {
         @Bindable var model = model
         NavigationStack {
@@ -25,9 +27,13 @@ struct SearchView: View {
                 if !found.isEmpty {
                     Section("Threads") {
                         ForEach(found, id: \.id) { thread in
-                            row(.thread(thread.id)) { ThreadRow(thread: thread, repos: model.repos(of: thread)) }
+                            row(.of(thread)) { ThreadRow(thread: thread, repos: model.repos(of: thread)) }
                         }
                     }
+                }
+                if !model.query.isEmpty, let text = model.moreThreads {
+                    if nothing { ContentUnavailableView.search(text: model.query).listRowBackground(Color.clear) }
+                    MoreThreads(text: text)
                 }
                 if !hits.isEmpty {
                     Section("In messages") {
@@ -53,7 +59,7 @@ struct SearchView: View {
             .listStyle(.insetGrouped)
             .modifier(Graphite())
             .overlay {
-                if found.isEmpty, hits.isEmpty, places.isEmpty { ContentUnavailableView.search(text: model.query) }
+                if nothing, model.moreThreads == nil { ContentUnavailableView.search(text: model.query) }
             }
             .task(id: model.query) { await model.seek() }
             .searchable(

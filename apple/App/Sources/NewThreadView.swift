@@ -249,7 +249,8 @@ struct NewThreadView: View {
             return
         }
         let last = projects.first { $0.id == lastProject }?.id
-        fresh.project = place ?? model.project ?? (lastProject == "" ? nil : last ?? newest)
+        let filtered = projects.first { $0.id == model.project }?.id
+        fresh.project = place ?? filtered ?? (lastProject == "" ? nil : last ?? newest)
         settle()
         if places.contains(where: { $0.id == lastPlace }) { fresh.goal = lastPlace }
     }

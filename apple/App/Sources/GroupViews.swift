@@ -14,7 +14,7 @@ struct ProjectHeading: View {
             Text(part.name).lineLimit(1)
             if project?.pinned == true { Image(systemName: "pin.fill").imageScale(.small).foregroundStyle(Tone.faint) }
             Spacer()
-            if open {
+            if open, project != nil || part.project == nil {
                 Button("New thread in \(part.name)", systemImage: "square.and.pencil") { start(part.project) }.labelStyle(.iconOnly)
             } else {
                 Text("\(part.count)").foregroundStyle(Tone.faint)

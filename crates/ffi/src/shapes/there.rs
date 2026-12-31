@@ -60,5 +60,6 @@ pub struct Station {
 pub struct Computers {
     pub all: Vec<Station>,
     pub short: String,
+    pub light: Light,
     pub spoken: String,
 }

@@ -28,6 +28,12 @@ impl Connection {
         self.session.store().snapshot.projects_of(&reach)
     }
 
+    /// The projects to choose from on these computers.
+    #[must_use]
+    pub fn project_choices(&self, reach: &Reach) -> Vec<Named> {
+        self.session.store().snapshot.project_choices(reach)
+    }
+
     /// The computers that have a project and may start a thread in it, this one first.
     pub fn places(&self, project: &str) -> Vec<Named> {
         self.session.store().snapshot.places(project)

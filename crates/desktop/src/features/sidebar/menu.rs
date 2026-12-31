@@ -25,13 +25,16 @@ const SNOOZES: [(&str, &str, u64); 3] = [
 impl Sidebar {
     pub(super) fn press(&mut self, id: &str, event: &ClickEvent, cx: &mut Context<Self>) {
         let keys = event.modifiers();
-        if keys.platform {
+        if self.far(id) {
+            self.picked.clear();
+            self.show(self.view_for(id), cx);
+        } else if keys.platform {
             if !self.picked.remove(id) {
                 self.picked.insert(id.to_owned());
             }
         } else if keys.shift {
             let here = self.here.read(cx);
-            let all: Vec<&Thread> = self.in_sight().collect();
+            let all: Vec<&Thread> = self.in_sight().filter(|t| t.elsewhere.is_none()).collect();
             let place = |id: Option<&str>| all.iter().position(|x| Some(x.id.as_str()) == id);
             if let (Some(a), Some(b)) = (place(here.thread_id()), place(Some(id))) {
                 let range = all.get(a.min(b)..=a.max(b)).unwrap_or_default();

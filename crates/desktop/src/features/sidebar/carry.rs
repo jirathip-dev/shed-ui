@@ -228,7 +228,8 @@ impl Sidebar {
     pub(super) fn empty_place(list: Stateful<Div>, cx: &Context<Self>) -> Stateful<Div> {
         list.can_drop(|what, _, _| fits(what, true, true)).on_drop(cx.listener(
             |this, carried: &Carried, window, cx| {
-                let below = this.reel.end().is_none_or(|end| window.mouse_position().y > end);
+                let bottom = this.lines.last().and_then(|line| this.reel.end(&line.key));
+                let below = bottom.is_none_or(|end| window.mouse_position().y > end);
                 if below && carried.group.is_none() {
                     this.picked.clear();
                     this.wake(&carried.threads, window, cx);

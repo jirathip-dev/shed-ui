@@ -146,9 +146,10 @@ impl Pages {
                     this.take(*page, window, cx);
                 }
             },
-            move |this, why, _, _| {
+            move |this, why, window, cx| {
                 if this.turn == turn {
                     (this.trouble, this.loading) = (Some(why), false);
+                    this.later(window, cx);
                 }
             },
         );
@@ -156,7 +157,6 @@ impl Pages {
 
     fn take(&mut self, page: Page, window: &Window, cx: &mut Context<Self>) {
         (self.trouble, self.loading) = (None, false);
-        let (turn, refresh) = (self.turn, page.refresh);
         self.patches.calm = self.here.read(cx).prefs.changes.calm;
         if self.page.as_deref() != Some(&page) {
             self.patches.turn(self.page.as_deref(), &page);
@@ -164,6 +164,11 @@ impl Pages {
             self.respot();
             self.entitle(cx);
         }
+        self.later(window, cx);
+    }
+
+    fn later(&self, window: &Window, cx: &Context<Self>) {
+        let (turn, refresh) = (self.turn, self.page.as_ref().map_or(0, |page| page.refresh));
         if refresh == 0 {
             return;
         }

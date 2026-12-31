@@ -10,6 +10,10 @@ use crate::base::spots::Spots;
 
 pub(super) const ORDER: &str = "order";
 
+pub(super) fn mark(on: bool, cx: &gpui::App) -> Option<gpui::Svg> {
+    on.then(|| icon(Icon::Check, 13., Theme::of(cx).muted))
+}
+
 impl Sidebar {
     pub(super) const fn order(&self) -> ListOrder {
         match (self.own.order, self.own.by_project) {
@@ -27,9 +31,11 @@ impl Sidebar {
     }
 
     pub(super) fn relist(&mut self, cx: &mut Context<Self>) {
-        let here = self.here.read(cx).thread_id().map(str::to_owned);
+        let here = self.current(cx);
         self.lines = lines(&self.parts, &self.own.folds, here.as_deref());
-        self.reel.set(self.lines.iter().map(|line| line.key.clone()).collect());
+        let keys = self.lines.iter().map(|line| line.key.clone());
+        let footer = self.more_threads.as_ref().map(|text| format!("more/{text}"));
+        self.reel.set(keys.chain(footer).collect());
         cx.notify();
     }
 
@@ -91,7 +97,14 @@ impl Sidebar {
 
     fn line(&self, at: usize, cx: &Context<Self>) -> AnyElement {
         let Some(line) = self.lines.get(at) else {
-            return div().into_any_element();
+            return div()
+                .px(px(17.))
+                .py(px(8.))
+                .text_size(px(11.5))
+                .text_color(Theme::of(cx).muted)
+                .whitespace_normal()
+                .children(self.more_threads.clone())
+                .into_any_element();
         };
         let body = match line.what {
             What::Title(title) => Self::title(title, cx).into_any_element(),
@@ -171,14 +184,18 @@ impl Sidebar {
 
     pub(super) fn only(&self, cx: &Context<Self>) -> Option<Div> {
         let here = self.here.read(cx);
-        let project = here.filter.as_deref().and_then(|id| here.project(id))?;
+        let project = self.choices.iter().find(|p| Some(&p.id) == here.filter.as_ref())?;
         let all = icon_button("filter-end", Icon::Close, "Show all projects", cx)
             .size(px(22.))
             .on_click(cx.listener(|this, _, _, cx| {
                 this.here.update(cx, |here, _| here.filter = None);
                 this.resection(cx);
             }));
-        let name = div().flex_1().min_w_0().child(format!("Only {}", project.name));
+        Some(Self::only_row(&project.name, all, cx))
+    }
+
+    pub(super) fn only_row(name: &str, all: Stateful<Div>, cx: &gpui::App) -> Div {
+        let name = div().flex_1().min_w_0().child(format!("Only {name}"));
         let row = div()
             .flex()
             .flex_none()
@@ -186,16 +203,14 @@ impl Sidebar {
             .gap(px(5.))
             .px(px(16.))
             .pt(px(6.));
-        Some(row.text_color(Theme::of(cx).muted).child(name).child(all))
+        row.text_color(Theme::of(cx).muted).child(name).child(all)
     }
 
     pub(super) fn order_menu(&self, cx: &Context<Self>) -> Div {
-        let t = Theme::of(cx);
-        let mark = |on: bool| on.then(|| icon(Icon::Check, 13., t.muted));
         let orders = ListOrder::ALL.map(|order| {
             let on = self.order() == order;
             item(order.name(), None, order.name(), false, cx)
-                .children(mark(on))
+                .children(mark(on, cx))
                 .on_click(cx.listener(move |this, _, _, cx| this.set_order(order, cx)))
         });
         let choose = |id: Option<String>| {
@@ -206,11 +221,11 @@ impl Sidebar {
             })
         };
         let here = self.here.read(cx);
-        let all = item("filter-all", None, "All projects", false, cx).children(mark(here.filter.is_none()));
-        let rows = here.snap.choices().map(|p| {
+        let all = item("filter-all", None, "All projects", false, cx).children(mark(here.filter.is_none(), cx));
+        let rows = self.choices.iter().map(|p| {
             let on = here.filter.as_ref() == Some(&p.id);
             item(format!("filter-{}", p.id), None, p.name.clone(), false, cx)
-                .children(mark(on))
+                .children(mark(on, cx))
                 .on_click(choose(Some(p.id.clone())))
         });
         menu(220., cx)

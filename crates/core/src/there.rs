@@ -99,6 +99,8 @@ pub struct Computers {
     pub all: Vec<Station>,
     /// Such as `3 of 4 online`, for when the names do not fit.
     pub short: String,
+    /// The worst of their lights.
+    pub light: Light,
     /// The same for somebody who does not see the dots.
     pub spoken: String,
 }
@@ -213,6 +215,36 @@ fn counted(snapshot: &Snapshot, id: &str) -> (u32, u32) {
     (many(works), view.calls.need_you().count)
 }
 
+impl Light {
+    fn worst(all: impl Iterator<Item = Self>) -> Self {
+        all.max_by_key(|light| match light {
+            Self::Good => 0,
+            Self::Off => 1,
+            Self::Trouble => 2,
+        })
+        .unwrap_or_default()
+    }
+}
+
+impl Station {
+    /// What goes on there, in a few words. `since` is how the app writes [`Self::since`].
+    #[must_use]
+    pub fn about(&self, since: Option<&str>) -> String {
+        if let Some(since) = since {
+            return format!("{} {since}", self.words);
+        }
+        let works = (self.works > 0).then(|| format!("{} at work", self.works));
+        let needs = match self.needs {
+            0 => None,
+            1 => Some("1 needs you".to_owned()),
+            n => Some(format!("{n} need you")),
+        };
+        let quiet = self.light != Light::Good || (works.is_none() && needs.is_none());
+        let parts = [quiet.then(|| self.words.clone()), needs, works];
+        parts.into_iter().flatten().collect::<Vec<_>>().join(" · ")
+    }
+}
+
 impl Computers {
     /// How this computer and the linked ones stand.
     #[must_use]
@@ -255,6 +287,7 @@ impl Computers {
         let said: Vec<String> = all.iter().map(|s| format!("{}: {}", s.name, s.words)).collect();
         Self {
             short: format!("{online} of {} online", all.len()),
+            light: Light::worst(all.iter().map(|s| s.light)),
             spoken: said.join(". "),
             all,
         }
@@ -262,10 +295,57 @@ impl Computers {
 }
 
 impl Snapshot {
+    /// What the thread list leaves out on the computers it shows.
+    #[must_use]
+    pub fn more_threads(&self, reach: &Reach) -> Option<String> {
+        let lists = |t: &&There| matches!(t.contact, Contact::Online | Contact::Asleep);
+        let missing = self.there.iter().filter(lists);
+        let missing = missing.filter(|t| t.more > 0 && reach.takes(&t.id));
+        let mut count = 0_u64;
+        let mut names = Vec::new();
+        for there in missing {
+            count += u64::from(there.more);
+            names.push(there.name.as_str());
+        }
+        let place = match names.as_slice() {
+            [] => return None,
+            [one] => (*one).to_owned(),
+            [one, two] => format!("{one} and {two}"),
+            many => format!("{} computers", many.len()),
+        };
+        Some(if count == 1 {
+            format!("1 more thread on {place} is not shown")
+        } else {
+            format!("{count} more threads on {place} are not shown")
+        })
+    }
+
     /// The projects of these computers. One that is on several is there once.
     #[must_use]
     pub fn projects_of(&self, reach: &Reach) -> Vec<Project> {
         View::new(self, reach).projects
+    }
+
+    /// The projects to choose from on these computers. Of several with one name, each on another computer says which.
+    #[must_use]
+    pub fn project_choices(&self, reach: &Reach) -> Vec<Named> {
+        let mut all = self.projects_of(reach);
+        all.retain(|p| !p.archived);
+        let place = |id: &str| {
+            let own = self.projects.iter().any(|p| p.id == id);
+            let has = |t: &&There| reach.takes(&t.id) && t.projects.iter().any(|p| p.id == id);
+            self.there.iter().find(has).filter(|_| !own)
+        };
+        let choice = |p: &Project| Named {
+            id: p.id.clone(),
+            name: match place(&p.id) {
+                Some(there) if all.iter().any(|o| o.name == p.name && o.id != p.id) => {
+                    format!("{} on {}", p.name, there.name)
+                }
+                _ => p.name.clone(),
+            },
+        };
+        all.iter().map(choice).collect()
     }
 
     /// The computers that have a project and may start a thread in it, this one first. The ids are the ones a new thread is told.

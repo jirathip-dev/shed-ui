@@ -233,12 +233,13 @@ fn script(shed: &Server, full: bool) {
     shed.answer(Method::Resize, json!({}));
     shed.handle(Method::Run, |w, p| {
         let params: RunParams = serde_json::from_value(p).unwrap_or_default();
-        let agent = params.acp.is_some();
+        let (agent, policy) = (params.acp.is_some(), params.policy);
         studio::learn(&params);
         let name = w.run(params)?.name;
         if agent {
             w.write(&name, "ACP session ready\n");
-            let session = json!({"id": "s1", "models": [["haiku", "Haiku"], ["opus", "Opus"]], "mode": "default", "capabilities": {"steer": true},
+            let session = json!({"id": "s1", "models": [["haiku", "Haiku"], ["opus", "Opus"]], "mode": "default", "policy": policy,
+                "capabilities": {"steer": true},
                 "modes": [["default", "Manual", ""], ["plan", "Plan", ""]],
                 "commands": [["review", "Review the changes", ""], ["compact", "Shorten the conversation", ""]]});
             let known = serde_json::from_value(session.clone());
@@ -356,6 +357,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
         let at = dir.path().to_owned();
         let filled = tokio::task::spawn_blocking(move || {
             let done = scenes::fill(&here, &at).and_then(|()| studio::fill(&here, &there.0, there.1, &at));
+            let done = done.and_then(|()| studio::own(&there.0));
             if done.is_ok() && warns {
                 studio::fills_up(&here, &there.0);
             }

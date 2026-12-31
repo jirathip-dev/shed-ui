@@ -1,6 +1,19 @@
 import ShedFFI
 import SwiftUI
 
+struct MoreThreads: View {
+    let text: String
+
+    var body: some View {
+        Text(text)
+            .font(.caption)
+            .foregroundStyle(Tone.muted)
+            .lineLimit(nil)
+            .fixedSize(horizontal: false, vertical: true)
+            .listRowBackground(Color.clear)
+    }
+}
+
 struct ThreadsView: View {
     var side = false
     var selected: Spot?
@@ -23,16 +36,11 @@ struct ThreadsView: View {
                 Section("Waiting for your computer") { ForEach(kept, id: \.id) { LetterRow(letter: $0) } }
             }
             if let steps = model.steps { FirstStepsView(steps: steps, go: begin) { open(.page($0)) } }
-            if let only = model.snapshot?.projects.first(where: { $0.id == model.project }) {
-                Button { model.project = nil } label: {
-                    HStack {
-                        Text("Only \(only.name)").foregroundStyle(Tone.fg)
-                        Spacer()
-                        Image(systemName: "xmark.circle.fill").foregroundStyle(Tone.muted)
-                    }
-                    .font(.subheadline)
-                }
-                .accessibilityHint("Shows all projects again")
+            if let only = model.computers.all.first(where: { $0.id == model.only }) {
+                filter(only.name, "Shows all computers again") { model.only = nil }
+            }
+            if let only = model.choices.first(where: { $0.id == model.project }) {
+                filter(only.name, "Shows all projects again") { model.project = nil }
             }
             ForEach(model.parts.filter { $0.kind != .group || $0.name == groups.first?.name }, id: \.key) { part in
                 switch part.kind {
@@ -55,6 +63,7 @@ struct ThreadsView: View {
                     }
                 }
             }
+            if let text = model.moreThreads { MoreThreads(text: text) }
         }
         .listStyle(.sidebar)
         .modifier(Graphite())
@@ -73,9 +82,21 @@ struct ThreadsView: View {
     @ViewBuilder private var empty: some View {
         if model.snapshot == nil {
             Unreached()
-        } else if threads.isEmpty, model.steps == nil, model.link == .online {
+        } else if threads.isEmpty, model.parts.isEmpty, model.moreThreads == nil, model.steps == nil, model.link == .online {
             ContentUnavailableView("No threads yet", systemImage: "bubble.left", description: Text("Start one with the button for a new thread."))
         }
+    }
+
+    private func filter(_ name: String, _ hint: String, clear: @escaping () -> Void) -> some View {
+        Button(action: clear) {
+            HStack {
+                Text("Only \(name)").foregroundStyle(Tone.fg)
+                Spacer()
+                Image(systemName: "xmark.circle.fill").foregroundStyle(Tone.muted)
+            }
+            .font(.subheadline)
+        }
+        .accessibilityHint(hint)
     }
 
     private var pen: some View {
@@ -94,7 +115,7 @@ struct ThreadsView: View {
     }
 
     @ToolbarContentBuilder private var tools: some ToolbarContent {
-        ToolbarItem(placement: .topBarLeading) { HostMark() }.sharedBackgroundVisibility(.hidden)
+        ToolbarItem(placement: .topBarLeading) { ComputersMark(open: open) }.sharedBackgroundVisibility(.hidden)
         ToolbarItemGroup(placement: .topBarTrailing) {
             Button("Search", systemImage: "magnifyingglass") { run(.search) }
             menu
@@ -115,7 +136,7 @@ struct ThreadsView: View {
                 .pickerStyle(.menu)
                 Picker("Show", systemImage: "line.3.horizontal.decrease", selection: $model.project) {
                     Text("All projects").tag(String?.none)
-                    ForEach(model.snapshot?.projects.filter { !$0.archived } ?? [], id: \.id) { Text($0.name).tag(String?.some($0.id)) }
+                    ForEach(model.choices, id: \.id) { Text($0.name).tag(String?.some($0.id)) }
                 }
                 .pickerStyle(.menu)
                 Button("Choose several", systemImage: "checkmark.circle") { chosen = [] }.disabled(threads.isEmpty)
@@ -199,7 +220,19 @@ struct ThreadsView: View {
     }
 
     private func rows(_ part: ListPart, inset: CGFloat = 0) -> some View {
-        ForEach(part.threads, id: \.id) { row($0, group: part.kind == .group ? nil : $0.group, line: part.kind == .control).padding(.leading, inset) }
+        ForEach(part.threads, id: \.id) { thread in
+            Group {
+                if let there = thread.elsewhere {
+                    FarRow(thread: thread, there: there) { open(.of(thread)) }
+                        .disabled(chosen != nil)
+                        .listRowBackground(ground(on: selected == .of(thread)))
+                        .accessibilityAddTraits(selected == .of(thread) ? .isSelected : [])
+                } else {
+                    row(thread, group: part.kind == .group ? nil : thread.group, line: part.kind == .control)
+                }
+            }
+            .padding(.leading, inset)
+        }
     }
 
     private func row(_ thread: Thread, group: String?, line: Bool) -> some View {

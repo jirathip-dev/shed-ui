@@ -110,6 +110,7 @@ pub struct Board {
     pub snapshot: Snapshot,
     pub raised: Vec<Thread>,
     pub need: NeedYou,
+    pub more_threads: Option<String>,
     pub steps: Option<FirstSteps>,
     pub lists: Lists,
     pub computers: Computers,

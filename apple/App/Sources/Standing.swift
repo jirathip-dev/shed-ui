@@ -158,7 +158,7 @@ struct ThreadRow: View {
     private var words: String {
         let more = repos.count - 1
         let also = more > 1 ? "\(place) +\(more)" : more == 1 ? "\(place), also \(repos[1])" : place
-        return [group, also].compactMap(\.self).joined(separator: " · ")
+        return [thread.elsewhere?.name, group, also].compactMap(\.self).joined(separator: " · ")
     }
 
     var body: some View {
@@ -196,7 +196,14 @@ struct ThreadRow: View {
             if thread.control { Image(systemName: "binoculars.fill").imageScale(.small).foregroundStyle(Tone.info).accessibilityLabel(controlName()) }
             if thread.pinned { Image(systemName: "pin.fill").imageScale(.small).foregroundStyle(Tone.faint).accessibilityLabel("Pinned") }
             Spacer(minLength: 6)
-            StatusLabel(thread: thread, short: short).labelStyle(Tight(short: short)).font(.caption.weight(.medium)).fixedSize()
+            Group {
+                if let since = thread.elsewhere?.asleep {
+                    Label("Asleep since \(clock(since))", systemImage: "moon.zzz").foregroundStyle(Tone.muted)
+                } else {
+                    StatusLabel(thread: thread, short: short)
+                }
+            }
+            .labelStyle(Tight(short: short)).font(.caption.weight(.medium)).fixedSize()
         }
     }
 
@@ -237,7 +244,7 @@ struct ThreadDetails: View {
             ForEach(pulls.prefix(6), id: \.link) { pull in
                 line("arrow.triangle.pull", "\(pull.name) \(pull.title)", [pull.state?.capitalized], color: pullColor(pull.state))
             }
-            if pulls.count > 6 { Text("and \(pulls.count - 6) more, in the menu").font(.caption).foregroundStyle(Tone.muted).padding(.leading, 31) }
+            if pulls.count > 6 { Text("and \(pulls.count - 6) more\(thread.elsewhere == nil ? ", in the menu" : "")").font(.caption).foregroundStyle(Tone.muted).padding(.leading, 31) }
         }
         .padding(18)
         .frame(width: 330, alignment: .leading)

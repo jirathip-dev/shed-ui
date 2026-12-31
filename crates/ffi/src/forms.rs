@@ -155,3 +155,11 @@ pub fn written(given: &[Arg], key: &str, value: &str) -> Vec<Arg> {
 pub fn approval_reply(approval: Approval, thread: &str, given: &[Arg]) -> PageCall {
     approval.reply(thread, given)
 }
+
+/// What goes on on a computer, in a few words. `since` is how the app writes since when it is asleep.
+#[uniffi::export]
+#[must_use]
+#[expect(clippy::needless_pass_by_value, reason = "Swift hands over what it passes")]
+pub fn station_about(station: shed_ui_core::Station, since: Option<String>) -> String {
+    station.about(since.as_deref())
+}

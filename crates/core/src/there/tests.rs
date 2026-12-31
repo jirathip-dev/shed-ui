@@ -81,6 +81,81 @@ fn shown(store: &Store, reach: &Reach) -> Vec<String> {
 }
 
 #[test]
+fn a_choice_of_projects_with_one_name_says_their_computers() {
+    let mut store = store();
+    store.snapshot.there[0].projects.push(named("far/air/r", "App"));
+    let names = |store: &Store, reach: &Reach| -> Vec<String> {
+        let all = store.snapshot.project_choices(reach);
+        all.into_iter().map(|p| p.name).collect()
+    };
+    assert_eq!(names(&store, &Reach::All), ["App", "Site", "App on Air"]);
+    assert_eq!(names(&store, &Reach::Here), ["App"]);
+    assert_eq!(store.snapshot.projects_of(&Reach::All)[2].name, "App");
+    store.snapshot.projects.clear();
+    store.snapshot.there[0].projects.pop();
+    store.snapshot.there.push(There {
+        id: "studio".into(),
+        name: "Studio".into(),
+        projects: vec![named("far/studio/s", "Site"), named("p", "App")],
+        ..There::default()
+    });
+    assert_eq!(names(&store, &Reach::All), ["App", "Site on Air", "Site on Studio"]);
+    store.snapshot.there.reverse();
+    assert_eq!(names(&store, &Reach::All), ["Site on Studio", "App", "Site on Air"]);
+    store.snapshot.projects = vec![Project {
+        id: "p".into(),
+        name: "App".into(),
+        archived: true,
+        ..Project::default()
+    }];
+    assert_eq!(names(&store, &Reach::Here), [""; 0]);
+}
+
+#[test]
+fn more_threads_counts_only_computers_in_reach_with_threads_left_out() {
+    let mut snapshot = Snapshot::default();
+    snapshot.there.push(air(vec![]));
+    assert_eq!(snapshot.more_threads(&Reach::All), None);
+    let linked = |name: &str, more| There {
+        id: name.to_lowercase(),
+        name: name.into(),
+        more,
+        ..There::default()
+    };
+    snapshot.there.insert(0, linked("Studio", 12));
+    let all = |s: &Snapshot| s.more_threads(&Reach::All);
+    assert_eq!(
+        all(&snapshot).as_deref(),
+        Some("12 more threads on Studio are not shown")
+    );
+    snapshot.there[1].more = 3;
+    assert_eq!(
+        all(&snapshot).as_deref(),
+        Some("15 more threads on Studio and Air are not shown")
+    );
+    snapshot.there.push(linked("Mini", 5));
+    assert_eq!(
+        all(&snapshot).as_deref(),
+        Some("20 more threads on 3 computers are not shown")
+    );
+    let only = Reach::Only { computer: "air".into() };
+    assert_eq!(
+        snapshot.more_threads(&only).as_deref(),
+        Some("3 more threads on Air are not shown")
+    );
+    snapshot.there[1].more = 1;
+    assert_eq!(
+        snapshot.more_threads(&only).as_deref(),
+        Some("1 more thread on Air is not shown")
+    );
+    assert_eq!(snapshot.more_threads(&Reach::Here), None);
+    for (contact, counts) in [(Contact::Asleep, true), (Contact::Old, false), (Contact::Ended, false)] {
+        snapshot.there[1].contact = contact;
+        assert_eq!(snapshot.more_threads(&only).is_some(), counts, "{contact:?}");
+    }
+}
+
+#[test]
 fn one_list_has_the_threads_of_all_computers_and_the_old_one_only_its_own() {
     let store = store();
     assert_eq!(shown(&store, &Reach::Here), ["Working: a", "Quiet: b"]);
@@ -244,11 +319,39 @@ fn what_the_store_says_of_these_computers_is_the_same_alone_and_on_the_board() {
     for (reach, count) in [(Reach::Here, 2), (Reach::All, 4), (air, 2)] {
         let board = store.board(&reach, "", None, ListOrder::State);
         assert_eq!(store.raised(&reach).len(), count);
-        assert_eq!(store.raised(&reach), board.raised);
+        assert_eq!(store.raised(&Reach::Here), board.raised);
         assert_eq!(store.need_you(&reach), board.need);
         assert_eq!(store.sections(&reach, "", None), board.lists.sections);
         assert_eq!(store.parts(&reach, "", None, ListOrder::State), board.lists.parts);
         assert_eq!(store.computers(), board.computers);
     }
     assert_eq!(store.computers().all.len(), 2);
+}
+
+#[test]
+fn a_computer_says_what_goes_on_there_and_asleep_only_since_when() {
+    let of = |light, words: &str, (works, needs), since| {
+        let station = Station {
+            light,
+            words: words.into(),
+            works,
+            needs,
+            ..Station::default()
+        };
+        station.about(since)
+    };
+    assert_eq!(of(Light::Good, "online", (0, 0), None), "online");
+    assert_eq!(of(Light::Good, "online", (6, 1), None), "1 needs you · 6 at work");
+    assert_eq!(of(Light::Good, "online", (0, 3), None), "3 need you");
+    assert_eq!(of(Light::Off, "asleep", (1, 1), Some("3m")), "asleep 3m");
+    let old = of(Light::Trouble, "has to be linked again", (1, 0), None);
+    assert_eq!(old, "has to be linked again · 1 at work");
+}
+
+#[test]
+fn one_light_for_all_shows_the_worst() {
+    let of = |all: &[Light]| Light::worst(all.iter().copied());
+    assert_eq!(of(&[Light::Good, Light::Good]), Light::Good);
+    assert_eq!(of(&[Light::Good, Light::Off]), Light::Off);
+    assert_eq!(of(&[Light::Off, Light::Trouble]), Light::Trouble);
 }

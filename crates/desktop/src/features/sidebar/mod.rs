@@ -1,4 +1,5 @@
 mod carry;
+mod computers;
 mod dialogs;
 mod folders;
 mod glance;
@@ -23,8 +24,9 @@ use gpui::{
     Window, actions, px,
 };
 use serde::{Deserialize, Serialize};
+use shed_ui_client::Link;
 use shed_ui_core::needs::NeedYou;
-use shed_ui_core::{ListOrder, ListPart, Reach, Thread};
+use shed_ui_core::{Computers, ListOrder, ListPart, Named, Project, Reach, Thread};
 use shed_ui_kit::{Field, FieldEvent, Icon, Reel};
 
 use crate::base::apart::own_window;
@@ -32,6 +34,7 @@ use crate::base::carried::Carried;
 use crate::base::feature::{Feature, Key, Offer};
 use crate::base::here::{Here, News, View};
 use crate::base::part::{Asks, Part, Slot, on, open};
+use computers::view_of;
 use groups::Renaming;
 use lines::{Folds, Line};
 use undo::Moved;
@@ -64,6 +67,7 @@ const TICK: Duration = Duration::from_secs(20);
 struct Own {
     folds: Folds,
     order: Option<ListOrder>,
+    only: Option<String>,
     #[serde(skip_serializing)]
     by_project: bool,
 }
@@ -124,6 +128,11 @@ pub struct Sidebar {
     parts: Vec<ListPart>,
     lines: Vec<Line>,
     needs: Option<NeedYou>,
+    more_threads: Option<String>,
+    computers: Computers,
+    station: Option<usize>,
+    projects: Vec<Project>,
+    choices: Vec<Named>,
     reel: Reel,
     focus: FocusHandle,
     in_list: bool,
@@ -165,6 +174,11 @@ impl Part for Sidebar {
             parts: Vec::new(),
             lines: Vec::new(),
             needs: None,
+            more_threads: None,
+            computers: Computers::default(),
+            station: None,
+            projects: Vec::new(),
+            choices: Vec::new(),
             reel: Reel::new(px(ROW)),
             focus: cx.focus_handle(),
             in_list: false,
@@ -191,7 +205,7 @@ impl Part for Sidebar {
 
     fn hear(&mut self, news: &News, window: &mut Window, cx: &mut Context<Self>) {
         match news {
-            News::Synced(synced) if synced.before.is_some() => {
+            News::Synced(synced) if synced.before.is_some() || synced.relinked => {
                 self.resection(cx);
                 self.write_name(window, cx);
             }
@@ -201,7 +215,7 @@ impl Part for Sidebar {
             News::Entered => {
                 self.unpoint(cx);
                 self.relist(cx);
-                if let Some(id) = self.here.read(cx).thread_id() {
+                if let Some(id) = self.current(cx) {
                     self.reel.reveal(&format!("thread/{id}"));
                 }
             }
@@ -269,10 +283,23 @@ impl Sidebar {
         let query = self.search.read(cx).text().to_owned();
         let order = self.order();
         let here = self.here.read(cx);
+        self.computers = Computers::of(&here.snap);
+        if here.link == Link::Online && self.computers.all.iter().all(|s| Some(&s.id) != self.own.only.as_ref()) {
+            self.own.only = None;
+        }
+        let reach = self.reach();
+        self.more_threads = here.snap.more_threads(&reach);
+        self.projects = here.snap.projects_of(&Reach::All);
+        self.choices = here.snap.project_choices(&reach);
+        let known = |id: &String| self.choices.iter().any(|p| p.id == *id);
+        if here.link == Link::Online && !here.filter.as_ref().is_none_or(known) {
+            self.here.update(cx, |here, _| here.filter = None);
+        }
+        let here = self.here.read(cx);
         let parts = here.session.as_ref().map(|session| {
             let store = session.store();
-            let parts = store.parts(&Reach::Here, &query, here.filter.as_deref(), order);
-            (parts, store.need_you(&Reach::Here))
+            let parts = store.parts(&reach, &query, here.filter.as_deref(), order);
+            (parts, store.need_you(&reach))
         });
         let (parts, needs) = parts.unzip();
         (self.parts, self.needs) = (parts.unwrap_or_default(), needs);
@@ -284,35 +311,35 @@ impl Sidebar {
         self.show(View::Draft(project), cx);
     }
 
-    fn beside(&self, down: bool, cx: &Context<Self>) -> Option<String> {
+    fn beside(&self, down: bool, cx: &Context<Self>) -> Option<View> {
         let here = self.here.read(cx);
         let all: Vec<&Thread> = self.listed().filter(|t| own_window(&t.id, cx).is_none()).collect();
-        let at = all.iter().position(|t| Some(t.id.as_str()) == here.thread_id());
+        let at = all.iter().position(|t| view_of(t) == *here.view());
         let to = match (at, down) {
             (None, _) => Some(0),
             (Some(i), true) => Some(i + 1),
             (Some(i), false) => i.checked_sub(1),
         };
-        to.and_then(|i| all.get(i)).map(|t| t.id.clone())
+        to.and_then(|i| all.get(i)).map(|t| view_of(t))
     }
 
     fn step(&self, down: bool, cx: &mut Context<Self>) {
-        if let Some(id) = self.beside(down, cx) {
-            self.show(View::Thread(id), cx);
+        if let Some(view) = self.beside(down, cx) {
+            self.show(view, cx);
         }
     }
 
     fn onward(&self, cx: &mut Context<Self>) {
         match self.beside(true, cx) {
-            Some(id) => self.show(View::Thread(id), cx),
+            Some(view) => self.show(view, cx),
             None => self.new_thread(cx),
         }
     }
 
     fn jump(&self, at: usize, cx: &mut Context<Self>) {
         let mut open = self.in_sight().filter(|t| !t.settled && t.snoozed.is_none());
-        if let Some(id) = open.nth(at).map(|t| t.id.clone()) {
-            self.show(View::Thread(id), cx);
+        if let Some(view) = open.nth(at).map(view_of) {
+            self.show(view, cx);
         }
     }
 }

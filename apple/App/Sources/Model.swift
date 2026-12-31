@@ -42,7 +42,22 @@ final class Model {
     private(set) var parts: [ListPart] = []
     private(set) var raised: [Thread] = []
     private(set) var need = NeedYou(count: 0, text: "")
+    private(set) var moreThreads: String?
     private(set) var steps: FirstSteps?
+    private(set) var computers = Computers(all: [], short: "", light: .good, spoken: "")
+    private(set) var projects: [Project] = []
+    private(set) var choices: [Named] = []
+    var only = UserDefaults.standard.string(forKey: "onlyComputer") {
+        didSet {
+            UserDefaults.standard.set(only, forKey: "onlyComputer")
+            sort()
+            if let connection {
+                let board = connection.board(reach: scope, query: query, project: project, order: order)
+                (need, moreThreads, choices) = (board.need, board.moreThreads, connection.projectChoices(reach: scope))
+                if !offers(project) { project = nil }
+            }
+        }
+    }
     private(set) var heard = UserDefaults.standard.object(forKey: "heard") as? UInt64
     var order = Model.keptOrder {
         didSet {
@@ -105,7 +120,9 @@ final class Model {
         (following, connection, service, snapshot, conversation, current) = (nil, nil, nil, nil, nil, nil)
         (link, waiting, drafts, replies, attached) = (.connecting, [], [:], [:], [:])
         (parts, raised, need, steps, heard) = ([], [], NeedYou(count: 0, text: ""), nil, nil)
+        moreThreads = nil
         (project, query, place, hits, wanted, aimed) = (nil, "", nil, [], nil, nil)
+        (computers, projects, choices, only) = (Computers(all: [], short: "", light: .good, spoken: ""), [], [], nil)
         (fresh, given, goal, settled) = (Fresh(), nil, nil, [])
         for key in ["heard", "lastThread", "warnings", "leftAtWork"] { UserDefaults.standard.removeObject(forKey: key) }
         try? FileManager.default.removeItem(at: Self.folder)
@@ -198,6 +215,7 @@ final class Model {
         hear(lost: before == .online && link != .online)
         waiting = connection.waiting()
         take(from: connection)
+        unfilter()
         if link == .online, !told, let snapshot {
             told = true
             Alerts.tell(snapshot.threads, except: UIApplication.shared.applicationState == .active ? current : nil)
@@ -209,14 +227,16 @@ final class Model {
 
     private func take(from connection: Connection) {
         guard connection.listTurn() != listed else { return }
-        let board = connection.board(reach: .here, query: query, project: project, order: order)
+        let board = connection.board(reach: scope, query: query, project: project, order: order)
         let latest = board.snapshot
         guard link == .online || !latest.host.isEmpty else { return }
         listed = board.turn
         if latest != snapshot {
             let first = snapshot == nil
             (snapshot, raised, need, steps) = (latest, board.raised, board.need, board.steps)
-            (sections, parts) = (board.lists.sections, board.lists.parts)
+            moreThreads = board.moreThreads
+            (sections, parts, computers) = (board.lists.sections, board.lists.parts, board.computers)
+            (projects, choices) = (connection.projects(reach: .all), connection.projectChoices(reach: scope))
             if first { Task { await collect() } }
             if link == .online {
                 let there = Set(latest.threads.map(\.id))
@@ -224,11 +244,20 @@ final class Model {
                 let waits = latest.threads.filter { $0.status == .approval || $0.id == current }.map { "\($0.id)/" }
                 replies = replies.filter { reply in waits.contains { reply.key.hasPrefix($0) } }
             }
-            if link == .online, let chosen = project, !latest.projects.contains(where: { $0.id == chosen && !$0.archived }) { project = nil }
             told = false
             Glance.show(latest, threads: raised)
             Progressing.shared.follow(Glance.load())
         }
+    }
+
+    private func unfilter() {
+        guard link == .online, snapshot != nil else { return }
+        if let chosen = only, !computers.all.contains(where: { $0.id == chosen }) { only = nil }
+        if !offers(project) { project = nil }
+    }
+
+    private func offers(_ chosen: String?) -> Bool {
+        chosen == nil || choices.contains { $0.id == chosen }
     }
 
     private func hear(lost: Bool = true) {
@@ -239,8 +268,10 @@ final class Model {
 
     var groups: [String] { connection?.groups() ?? [] }
 
+    private var scope: Reach { only.map { .only(computer: $0) } ?? .all }
+
     private func sort() {
-        guard let lists = connection?.lists(reach: .here, query: query, project: project, order: order) else { return }
+        guard let lists = connection?.lists(reach: scope, query: query, project: project, order: order) else { return }
         (sections, parts) = (lists.sections, lists.parts)
     }
 
@@ -511,7 +542,7 @@ final class Model {
     func writes(_ thread: String, _ text: String) { connection?.writes(thread: thread, text: text) }
 
     func repos(of thread: Thread) -> [String] {
-        threadRepositories(thread: thread, projects: snapshot?.projects ?? []).map(\.name)
+        threadRepositories(thread: thread, projects: projects).map(\.name)
     }
 
     func agent(_ id: String?) -> Agent? {

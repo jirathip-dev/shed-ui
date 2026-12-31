@@ -91,11 +91,11 @@ impl Reel {
         self.keys = keys;
     }
 
-    /// Where the last row ends in the window, when it is in sight.
+    /// Where a row ends in the window, when it is in sight.
     #[must_use]
-    pub fn end(&self) -> Option<Pixels> {
-        let last = self.keys.len().checked_sub(1)?;
-        self.state.bounds_for_item(last).map(|b| b.bottom())
+    pub fn end(&self, key: &str) -> Option<Pixels> {
+        let at = self.keys.iter().position(|k| k == key)?;
+        self.state.bounds_for_item(at).map(|b| b.bottom())
     }
 
     /// The middle of each row that is in sight, in the window.
@@ -246,11 +246,11 @@ mod tests {
     #[gpui::test]
     fn the_free_place_begins_where_the_last_row_ends(cx: &mut TestAppContext) {
         let (view, cx) = shown(cx, 4);
-        assert_eq!(view.read_with(cx, |view, _| view.reel.end()), Some(px(4. * HIGH)));
+        assert_eq!(view.read_with(cx, |view, _| view.reel.end("t3")), Some(px(4. * HIGH)));
         give(&view, cx, names(200));
-        assert_eq!(view.read_with(cx, |view, _| view.reel.end()), None);
+        assert_eq!(view.read_with(cx, |view, _| view.reel.end("t199")), None);
         give(&view, cx, Vec::new());
-        assert_eq!(view.read_with(cx, |view, _| view.reel.end()), None);
+        assert_eq!(view.read_with(cx, |view, _| view.reel.end("t3")), None);
     }
 
     #[gpui::test]

@@ -22,9 +22,10 @@ pub struct Board {
     /// The [`Store::list_turn`] of that moment.
     pub turn: u64,
     pub snapshot: Snapshot,
-    /// As in [`Store::raised`].
+    /// The threads of this computer, as in [`Store::raised`].
     pub raised: Vec<Thread>,
     pub need: NeedYou,
+    pub more_threads: Option<String>,
     pub steps: Option<FirstSteps>,
     pub lists: Lists,
     /// This computer and the linked ones; empty when none is linked.
@@ -39,8 +40,9 @@ impl Store {
         Board {
             turn: self.list_turn(),
             snapshot: self.snapshot.clone(),
-            raised: view.raised(),
+            raised: self.raised(&Reach::Here),
             need: view.calls.need_you(),
+            more_threads: self.snapshot.more_threads(reach),
             steps: self.first_steps(),
             lists: view.lists(query, project, order),
             computers: self.computers(),

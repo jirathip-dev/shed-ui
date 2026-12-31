@@ -67,16 +67,17 @@ impl Sidebar {
         let open = is_open(part, &self.own.folds);
         let id = part.project.clone();
         let known = id.as_deref().and_then(|id| self.here.read(cx).project(id));
+        let own = id.is_none() || known.is_some();
         let pinned = known.is_some_and(|p| p.pinned);
         let menu_here = format!("folder-{}", id.as_deref().unwrap_or_default());
-        let body = id.as_ref().filter(|_| self.menu(&menu_here, cx)).map(|id| {
+        let body = id.as_ref().filter(|_| own && self.menu(&menu_here, cx)).map(|id| {
             let body = Self::folder_menu(id, pinned, cx);
             popover("folder-menu", Side::BelowLeft, body, self.closer(&menu_here), cx)
         });
         let new = Self::new_here(part, cx);
         let hidden = div().absolute().right(px(4.)).invisible();
         let new = hidden.group_hover("heading", gpui::Styled::visible).child(new);
-        let side = div().group_hover("heading", gpui::Styled::invisible);
+        let side = div().when(own, |s| s.group_hover("heading", gpui::Styled::invisible));
         let base = div()
             .id(SharedString::from(key.clone()))
             .group("heading")
@@ -110,9 +111,9 @@ impl Sidebar {
             )
             .when(pinned, |s| s.child(icon(Icon::Pin, 11., t.faint)))
             .child(side.child(Self::project_side(part, open, cx)))
-            .child(new)
+            .children(own.then_some(new))
             .children(body);
-        Self::project_drag(base, part, cx)
+        if own { Self::project_drag(base, part, cx) } else { base }
     }
 
     fn project_drag(base: Stateful<Div>, part: &ListPart, cx: &Context<Self>) -> Stateful<Div> {

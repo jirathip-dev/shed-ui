@@ -6,7 +6,7 @@ use shed_ui_kit::{Field, FieldEvent, Icon, Theme, hand_on, icon, item, menu_labe
 use super::Sidebar;
 use super::lines::{Spot, What, beside, leaving, next, placeable};
 use crate::base::choosing::{Pressed, hits, pressed};
-use crate::base::here::{Here, News, View, Wish};
+use crate::base::here::{Here, News, Wish};
 use crate::base::keys::Dismiss;
 use crate::base::part::{Asks, cover};
 
@@ -84,7 +84,7 @@ impl Sidebar {
         let cursor = cursor.and_then(|key| key.strip_prefix("thread/"));
         let here = self.here.read(cx).thread_id();
         let one = cursor.or(here);
-        all(&|t| one == Some(t.id.as_str()))
+        all(&|t| t.elsewhere.is_none() && one == Some(t.id.as_str()))
     }
 
     pub(super) fn choose_place(&self, window: &Window, cx: &mut Context<Self>) {
@@ -188,12 +188,12 @@ impl Sidebar {
                 }
             }
             ("enter", Some((key, What::Row(..)))) => {
-                let id = key.strip_prefix("thread/").unwrap_or_default().to_owned();
-                self.show(View::Thread(id), cx);
+                let view = self.view_for(key.strip_prefix("thread/").unwrap_or_default());
+                self.show(view, cx);
             }
             ("space", Some((key, What::Row(..)))) => {
                 let id = key.strip_prefix("thread/").unwrap_or_default().to_owned();
-                if !self.picked.remove(&id) {
+                if !self.far(&id) && !self.picked.remove(&id) {
                     self.picked.insert(id);
                 }
             }

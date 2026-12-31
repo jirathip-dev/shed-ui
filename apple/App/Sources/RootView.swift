@@ -5,6 +5,8 @@ enum Spot: Hashable {
     case thread(String)
     case page(String)
 
+    static func of(_ thread: Thread) -> Self { thread.elsewhere.map { .page($0.page) } ?? .thread(thread.id) }
+
     var isThread: Bool { if case .thread = self { true } else { false } }
 }
 

@@ -4,6 +4,7 @@ use shed_ui_core::{Hand, ListKind, ListPart, Pulls, Status, Thread, fmt};
 use shed_ui_kit::{Icon, Side, Theme, alpha, breadth, icon, icon_button, popover};
 
 use super::Sidebar;
+use super::computers::{drags, row_menu_button, row_place};
 use super::lines::place;
 use crate::base::apart::own_window;
 use crate::base::look::{agent_marks, control_mark, marks_width, project_badge, pull_color, stand_look};
@@ -44,7 +45,10 @@ impl State {
         let age = fmt::ago(now(), since);
         let (mark, color) = stand_look(stand, t);
         let marked = |mark, color, word| (Some(mark), color, word);
+        let asleep = thread.elsewhere.as_ref().and_then(|there| there.asleep);
+        let age = asleep.map_or(age, |since| fmt::ago(now(), since));
         let (mark, color, word) = match thread.status {
+            _ if asleep.is_some() => (Some(Icon::Moon), t.muted, "Asleep"),
             Status::Approval | Status::Starting | Status::Working | Status::Failed => marked(mark, color, stand.word()),
             Status::Idle if thread.limit.is_some() => marked(Icon::Clock, t.muted, "Limited"),
             Status::Idle if thread.unread => marked(mark, color, stand.word()),
@@ -191,7 +195,13 @@ impl Rest {
 }
 
 fn described(project: &str, thread: &Thread) -> String {
-    let parts = [Some(project.to_owned()), Some(thread.goes(now())), thread.reason(now())];
+    let there = thread.elsewhere.as_ref();
+    let asleep = there
+        .and_then(|there| there.asleep)
+        .map(|since| format!("asleep {}", fmt::ago(now(), since)));
+    let goes = asleep.unwrap_or_else(|| thread.goes(now()));
+    let name = there.map(|there| there.name.clone());
+    let parts = [name, Some(project.to_owned()), Some(goes), thread.reason(now())];
     let parts = parts.into_iter().flatten().filter(|part| !part.is_empty());
     parts.collect::<Vec<_>>().join(", ")
 }
@@ -280,7 +290,7 @@ impl Sidebar {
         let more = icon_button(
             format!("thread-more-{}", thread.id),
             Icon::More,
-            "Settle, snooze, group and more",
+            row_menu_button(thread),
             cx,
         )
         .size(px(22.));
@@ -300,7 +310,9 @@ impl Sidebar {
 
     fn row_popover(&self, thread: &Thread, cx: &Context<Self>) -> Option<AnyElement> {
         let (own, pulls, groups) = (row_menu(thread), pulls_menu(thread), groups_menu(thread));
-        let (id, body) = if self.menu(&own, cx) {
+        let (id, body) = if self.menu(&own, cx) && thread.elsewhere.is_some() {
+            (own, Self::far_menu(thread, cx))
+        } else if self.menu(&own, cx) {
             (own, self.thread_menu(thread, cx))
         } else if self.menu(&pulls, cx) {
             (pulls, Self::pull_list(thread, cx))
@@ -316,14 +328,15 @@ impl Sidebar {
     pub(super) fn row(&self, part: &ListPart, thread: &Thread, cx: &Context<Self>) -> AnyElement {
         let t = Theme::of(cx);
         let (id, over) = (thread.id.clone(), thread.id.clone());
-        let on = self.here.read(cx).thread_id() == Some(&thread.id);
+        let on = self.here.read(cx).thread_id() == Some(&thread.id) || self.far_shown(thread, cx);
         let picked = self.picked.contains(&thread.id);
         let menu_here = row_menu(thread);
-        let repos = thread.repositories(&self.here.read(cx).snap.projects);
+        let repos = thread.repositories(&self.projects);
         let group = thread.group.as_deref().filter(|_| part.kind != ListKind::Group);
         let project = place(group, &repos);
         let same = part.kind == ListKind::Project && project == part.name;
-        let name = (!same && !project.is_empty()).then(|| project.clone());
+        let said = row_place(thread, if same { String::new() } else { project.clone() });
+        let name = Some(said).filter(|said| !said.is_empty());
         let first = repos.first().map_or("", |r| r.name.as_str());
         let base = div()
             .id(SharedString::from(format!("thread-{id}")))
@@ -341,6 +354,9 @@ impl Sidebar {
             .cursor_pointer()
             .hover(move |s| s.bg(t.hover))
             .when(on, move |s| s.bg(t.active))
+            .when(thread.elsewhere.as_ref().is_some_and(|e| e.asleep.is_some()), |s| {
+                s.opacity(0.6)
+            })
             .when(picked, move |s| s.bg(alpha(t.primary, 0.18)))
             .on_click(cx.listener(move |this, event: &gpui::ClickEvent, _, cx| this.press(&id, event, cx)))
             .on_hover(cx.listener(move |this, on: &bool, _, cx| this.hovered(&over, *on, cx)))
@@ -359,7 +375,7 @@ impl Sidebar {
             .child(Self::row_more(thread, cx))
             .children(self.glance(thread, &repos, cx))
             .children(self.row_popover(thread, cx));
-        let row = self.row_drag(base, part.kind, thread, cx);
+        let row = drags(thread, base, |base| self.row_drag(base, part.kind, thread, cx));
         let line = div().when(part.kind == ListKind::Group, |s| {
             s.ml(px(13.)).pl(px(4.)).border_l_1().border_color(t.border)
         });

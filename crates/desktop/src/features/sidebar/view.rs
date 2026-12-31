@@ -17,8 +17,20 @@ impl Sidebar {
             .bg(t.sidebar)
             .border_r_1()
             .border_color(t.border)
+            .on_key_down(|event, window, cx| {
+                if event.keystroke.key == "tab" {
+                    if event.keystroke.modifiers.shift {
+                        window.focus_prev(cx);
+                    } else {
+                        window.focus_next(cx);
+                    }
+                    cx.stop_propagation();
+                }
+            })
             .child(Self::brand(cx))
+            .children(self.stations(cx))
             .child(self.top(cx))
+            .children(self.only_there(cx))
             .children(self.only(cx))
             .child(self.list(cx))
             .children(self.picked_bar(cx))

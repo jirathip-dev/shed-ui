@@ -1,3 +1,4 @@
+import AVFoundation
 import PhotosUI
 import ShedFFI
 import SwiftUI
@@ -6,11 +7,23 @@ import UniformTypeIdentifiers
 struct Attached: Identifiable {
     let id = UUID()
     let name: String
-    let picture: UIImage?
+    var picture: UIImage?
     var upload: String?
-    var bytes: Data?
+    var holds: Holds?
 
-    var packed: Packed? { upload == nil ? bytes.map { Packed(name: name, bytes: $0) } : nil }
+    enum Holds {
+        case bytes(Data), film(Film)
+
+        var contents: Contents {
+            switch self {
+            case let .bytes(bytes): .bytes(bytes: bytes)
+            case let .film(film): .at(path: film.file.path(percentEncoded: false))
+            }
+        }
+    }
+
+    var waits: Bool { upload == nil && holds == nil }
+    var packed: Packed? { upload == nil ? holds.map { Packed(name: name, contents: $0.contents) } : nil }
 }
 
 @Observable
@@ -19,7 +32,7 @@ final class Attachments {
     private var closed = false
 
     var ready: [String] { items.compactMap(\.upload) }
-    var waiting: Bool { items.contains { $0.upload == nil && $0.bytes == nil } }
+    var waiting: Bool { items.contains(where: \.waits) }
 
     func remove(_ id: UUID) {
         items.removeAll { $0.id == id }
@@ -37,31 +50,79 @@ final class Attachments {
     }
 
     func add(name: String, bytes: Data, to model: Model) async {
-        let item = Attached(name: name, picture: isPicture(name: name) ? await Self.small(bytes) : nil)
-        guard !closed else { return }
+        guard let item = place(name) else { return }
+        await fill(item, bytes, to: model)
+    }
+
+    private func place(_ name: String) -> Attached? {
+        guard !closed else { return nil }
+        let item = Attached(name: name)
         items.append(item)
-        if model.link != .online {
-            if let at = items.firstIndex(where: { $0.id == item.id }) { items[at].bytes = bytes }
-        } else if let upload = await model.upload(name: name, bytes: bytes) {
-            if let at = items.firstIndex(where: { $0.id == item.id }) { items[at].upload = upload }
-        } else {
+        return item
+    }
+
+    private func fill(_ item: Attached, _ bytes: Data, to model: Model) async {
+        if isPicture(name: item.name), let small = await Self.small(bytes) { change(item.id) { $0.picture = small } }
+        await send(item, .bytes(bytes), to: model)
+    }
+
+    private func send(_ item: Attached, _ holds: Attached.Holds, to model: Model) async {
+        guard items.contains(where: { $0.id == item.id }) else { return }
+        guard model.link == .online else { return change(item.id) { $0.holds = holds } }
+        do {
+            let upload = try await model.upload(name: item.name, contents: holds.contents)
+            change(item.id) { $0.upload = upload }
+        } catch Trouble.Offline {
+            change(item.id) { $0.holds = holds }
+        } catch {
+            model.trouble = model.message(error)
             remove(item.id)
         }
     }
 
+    private func change(_ id: UUID, _ how: (inout Attached) -> Void) {
+        if let at = items.firstIndex(where: { $0.id == id }) { how(&items[at]) }
+    }
+
     func add(_ picks: [PhotosPickerItem], to model: Model) async {
-        for (index, pick) in picks.enumerated() {
-            guard let bytes = try? await pick.loadTransferable(type: Data.self) else {
-                model.trouble = "That photo could not be read"
-                continue
-            }
-            let kind = pick.supportedContentTypes.first
-            if let kind, ["png", "jpeg", "gif", "webp"].contains(kind.preferredFilenameExtension ?? "") {
-                await add(name: "Photo \(index + 1).\(kind.preferredFilenameExtension ?? "png")", bytes: bytes, to: model)
-            } else if let jpeg = UIImage(data: bytes)?.jpegData(compressionQuality: 0.9) {
-                await add(name: "Photo \(index + 1).jpg", bytes: jpeg, to: model)
+        let placed = picks.enumerated().compactMap { index, pick in
+            let film = Film.ending(pick.supportedContentTypes)
+            return place(film.map { "Video \(index + 1).\($0)" } ?? "Photo \(index + 1).\(Self.plain(pick) ?? "jpg")").map { (pick, $0, film != nil) }
+        }
+        for (pick, item, film) in placed where items.contains(where: { $0.id == item.id }) {
+            do {
+                if film { try await load(pick, film: item, to: model) } else { try await load(pick, photo: item, to: model) }
+            } catch {
+                model.trouble = "\(item.name) could not be read. \(error.localizedDescription)"
+                remove(item.id)
             }
         }
+    }
+
+    private static func plain(_ pick: PhotosPickerItem) -> String? {
+        let ending = pick.supportedContentTypes.first?.preferredFilenameExtension
+        return ending.flatMap { ["png", "jpeg", "gif", "webp"].contains($0) ? $0 : nil }
+    }
+
+    private func load(_ pick: PhotosPickerItem, photo item: Attached, to model: Model) async throws {
+        guard let bytes = try await pick.loadTransferable(type: Data.self) else { throw CocoaError(.fileReadUnknown) }
+        if Self.plain(pick) != nil { return await fill(item, bytes, to: model) }
+        guard let jpeg = UIImage(data: bytes)?.jpegData(compressionQuality: 0.9) else { throw CocoaError(.fileReadCorruptFile) }
+        await fill(item, jpeg, to: model)
+    }
+
+    private func load(_ pick: PhotosPickerItem, film item: Attached, to model: Model) async throws {
+        guard let film = try await pick.loadTransferable(type: Film.self) else { throw CocoaError(.fileReadUnknown) }
+        if let why = try tooLarge(name: item.name, bytes: film.size()) {
+            model.trouble = why
+            return remove(item.id)
+        }
+        await fill(item, film, to: model)
+    }
+
+    private func fill(_ item: Attached, _ film: Film, to model: Model) async {
+        if isVideo(name: item.name), let picture = await film.picture() { change(item.id) { $0.picture = picture } }
+        await send(item, .film(film), to: model)
     }
 
     func add(_ files: [URL], to model: Model) async {
@@ -69,7 +130,21 @@ final class Attachments {
             let open = file.startAccessingSecurityScopedResource()
             defer { if open { file.stopAccessingSecurityScopedResource() } }
             do {
-                try await add(name: file.lastPathComponent, bytes: Data(contentsOf: file), to: model)
+                let about = try file.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
+                guard about.isRegularFile == true else {
+                    model.trouble = "\(file.lastPathComponent) is a folder and cannot be sent. Compress it first."
+                    continue
+                }
+                if let why = tooLarge(name: file.lastPathComponent, bytes: UInt64(about.fileSize ?? 0)) {
+                    model.trouble = why
+                    continue
+                }
+                if isPicture(name: file.lastPathComponent) {
+                    try await add(name: file.lastPathComponent, bytes: Data(contentsOf: file), to: model)
+                } else {
+                    let own = try Film(copy: file)
+                    if let item = place(file.lastPathComponent) { await fill(item, own, to: model) }
+                }
             } catch {
                 model.trouble = error.localizedDescription
             }
@@ -87,6 +162,35 @@ final class Attachments {
     }
 }
 
+/// A video, or another file that is not a picture, in a file of its own. The file goes when nothing needs it any more.
+nonisolated final class Film: Transferable, Sendable {
+    let file: URL
+
+    init(copy given: URL) throws {
+        file = URL.temporaryDirectory.appending(path: "\(UUID().uuidString).\(given.pathExtension)")
+        try FileManager.default.copyItem(at: given, to: file)
+    }
+
+    deinit { try? FileManager.default.removeItem(at: file) }
+
+    static var transferRepresentation: some TransferRepresentation {
+        FileRepresentation(importedContentType: .movie) { try Film(copy: $0.file) }
+    }
+
+    static func ending(_ kinds: [UTType]) -> String? {
+        guard !kinds.contains(where: { $0.conforms(to: .image) || $0.conforms(to: .livePhoto) }) else { return nil }
+        return kinds.first { $0.conforms(to: .movie) }.map { $0.preferredFilenameExtension ?? "mov" }
+    }
+
+    func size() throws -> UInt64 { try UInt64(file.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0) }
+
+    func picture() async -> UIImage? {
+        let maker = AVAssetImageGenerator(asset: AVURLAsset(url: file))
+        (maker.appliesPreferredTrackTransform, maker.maximumSize) = (true, CGSize(width: 120, height: 120))
+        return (try? await maker.image(at: .zero).image).map { UIImage(cgImage: $0) }
+    }
+}
+
 struct AttachMenu: View {
     let attachments: Attachments
     @Environment(Model.self) private var model
@@ -97,7 +201,7 @@ struct AttachMenu: View {
 
     var body: some View {
         Menu("Attach", systemImage: "plus") {
-            Button("Photos", systemImage: "photo") { photos = true }
+            Button("Photos and videos", systemImage: "photo") { photos = true }
             if UIImagePickerController.isSourceTypeAvailable(.camera) {
                 Button("Camera", systemImage: "camera") { camera = true }
             }
@@ -108,7 +212,7 @@ struct AttachMenu: View {
         .fullScreenCover(isPresented: $camera) {
             CameraView { jpeg in Task { await attachments.add(name: "Photo.jpg", bytes: jpeg, to: model) } }.ignoresSafeArea()
         }
-        .photosPicker(isPresented: $photos, selection: $picks, maxSelectionCount: 10, matching: .images)
+        .photosPicker(isPresented: $photos, selection: $picks, maxSelectionCount: 10, matching: .any(of: [.images, .videos]), preferredItemEncoding: .current)
         .onChange(of: picks) {
             guard !picks.isEmpty else { return }
             let chosen = picks
@@ -165,18 +269,21 @@ struct AttachmentStrip: View {
             ScrollView(.horizontal) {
                 HStack(spacing: 8) {
                     ForEach(attachments.items) { item in
+                        let film = isVideo(name: item.name)
                         HStack(spacing: 6) {
                             LookButton(upload: item.upload) {
                                 HStack(spacing: 6) {
                                     if let picture = item.picture {
                                         Image(uiImage: picture).resizable().scaledToFill().frame(width: 30, height: 30).clipShape(.rect(cornerRadius: 6))
-                                    } else {
-                                        Image(systemName: "doc").foregroundStyle(Tone.muted)
                                     }
+                                    if item.picture == nil || film { Image(systemName: film ? "video" : "doc").foregroundStyle(Tone.muted) }
                                     Text(item.name).lineLimit(1).frame(maxWidth: 140)
                                 }
                             }
-                            if item.upload == nil, item.bytes == nil { ProgressView().controlSize(.mini) }
+                            if item.waits {
+                                ProgressView().controlSize(.mini)
+                                if film { Text("Uploading").foregroundStyle(Tone.muted) }
+                            }
                             Button("Remove \(item.name)", systemImage: "xmark") { attachments.remove(item.id) }.labelStyle(.iconOnly)
                         }
                         .font(.caption)
@@ -207,7 +314,7 @@ struct SentFile: View {
                 .accessibilityLabel(name)
             } else {
                 LookButton(upload: upload) {
-                    Label(name, systemImage: isPicture(name: name) ? "photo" : "doc")
+                    Label(name, systemImage: isPicture(name: name) ? "photo" : isVideo(name: name) ? "video" : "doc")
                         .font(.caption)
                         .padding(8)
                         .overlay { RoundedRectangle(cornerRadius: 10).stroke(Tone.border) }

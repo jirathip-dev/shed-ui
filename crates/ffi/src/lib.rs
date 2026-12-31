@@ -37,7 +37,7 @@ use shed_ui_core::{
 pub use leaf::{FileRuns, LineRun, action_on_file, action_on_line};
 pub use sheet::{Fact, Part, Sheet, Stop, stops};
 pub use spoken::Spoken;
-pub use waiting::{Packed, Waiting};
+pub use waiting::{Contents, Packed, Waiting};
 pub use webview::*;
 pub use work::*;
 
@@ -217,8 +217,8 @@ impl Connection {
     }
 
     /// Send a file for a prompt to take along. Returns what the prompt names it by.
-    pub async fn upload(&self, name: String, bytes: Vec<u8>) -> Result<String, Trouble> {
-        Ok(self.session.upload(&name, bytes).await?)
+    pub async fn upload(&self, name: String, contents: Contents) -> Result<String, Trouble> {
+        Ok(self.session.upload(&name, contents).await?)
     }
 
     /// The bytes of a sent file.
@@ -483,6 +483,19 @@ pub fn upload_name(upload: &str) -> String {
 #[must_use]
 pub fn is_picture(name: &str) -> bool {
     text::is_picture(name)
+}
+
+#[uniffi::export]
+#[must_use]
+pub fn is_video(name: &str) -> bool {
+    text::is_video(name)
+}
+
+/// Why a file is too large to go with a message.
+#[uniffi::export]
+#[must_use]
+pub fn too_large(name: &str, bytes: u64) -> Option<String> {
+    text::too_large(name, bytes)
 }
 
 /// Whether a file with this name holds text that can be read and changed.

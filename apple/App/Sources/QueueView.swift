@@ -36,7 +36,8 @@ struct QueueView: View {
                 Button("Resume") { model.tell(.thread(.resume(thread: id))) }.fontWeight(.medium)
             }
             .font(.footnote)
-            .padding(.horizontal, 10)
+            .padding(10)
+            .modifier(Pane())
         }
         ForEach(lines) { line in
             HStack {
@@ -54,7 +55,7 @@ struct QueueView: View {
             }
             .font(.footnote)
             .padding(10)
-            .background(Tone.message, in: .rect(cornerRadius: 12))
+            .modifier(Pane())
         }
     }
 
@@ -143,7 +144,7 @@ struct LetterRow: View {
         }
         .font(.footnote)
         .padding(10)
-        .background(Tone.message, in: .rect(cornerRadius: 12))
+        .modifier(Pane(hue: letter.refused == nil ? nil : Tone.bad))
     }
 }
 

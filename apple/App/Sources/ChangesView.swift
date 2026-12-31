@@ -61,6 +61,7 @@ struct ChangesView: View {
                 .padding(16)
             }
             .background(Tone.bg)
+            .modifier(Fading())
             .safeAreaInset(edge: .bottom) { if item == nil { shipBar } }
             .navigationTitle(item == nil ? model.git?.branch ?? "Changes" : "What this changed")
             .navigationBarTitleDisplayMode(.inline)
@@ -83,6 +84,7 @@ struct ChangesView: View {
         }
         .task(id: [source.hashValue, calm.hashValue]) { await load() }
         .onAppear {
+            repo = model.git?.at
             let title = model.conversation?.thread.title ?? ""
             message = title.hasSuffix("…") ? String(title.dropLast()) : title
         }
@@ -178,8 +180,7 @@ struct ChangesView: View {
     }
 
     @ViewBuilder private var shipBar: some View {
-        let one = model.git?.repos.first { $0.name == model.git?.at }
-        let done = one.map { $0.pullRequest != nil } ?? (model.conversation?.thread.pullRequest != nil)
+        let done = model.git.map { pulled($0, model.conversation?.thread) } ?? false
         if let git = model.git, git.repo, unfinished(git: git, pullRequest: done) {
             let changed = !git.files.isEmpty
             VStack(spacing: 10) {
@@ -193,9 +194,9 @@ struct ChangesView: View {
                     .disabled(writing || busy)
                 HStack {
                     if changed { Button("Commit") { ship(.commit) }.buttonStyle(.bordered) }
-                    if git.remote != nil {
+                    if git.remote != nil || git.pushesTo != nil {
                         Button(changed ? "Commit & push" : "Push") { ship(.push) }.buttonStyle(.bordered)
-                        if !done { Button("Open PR") { ship(.pullRequest) }.buttonStyle(Solid()) }
+                        if !done, git.remote != nil { Button("Open PR") { ship(.pullRequest) }.buttonStyle(Solid()) }
                     }
                     if busy { ProgressView() }
                 }

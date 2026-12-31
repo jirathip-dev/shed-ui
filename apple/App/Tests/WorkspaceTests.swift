@@ -17,6 +17,7 @@ nonisolated final class WorkspaceTests: XCTestCase {
         type(code, into: app.textFields["Pairing code"])
         shoot("1-pair")
         app.buttons["Connect"].tap()
+        earlier()
         converse()
         changes()
         filesAndTerminal()
@@ -27,7 +28,7 @@ nonisolated final class WorkspaceTests: XCTestCase {
 
     @MainActor
     private func converse() {
-        tap(app.buttons["New thread"].firstMatch)
+        tap(app.buttons["square.and.pencil"].firstMatch)
         let prompt = app.descendants(matching: .any)["Say what you want"].firstMatch
         type("Change the greeting", into: prompt)
         let folder = app.buttons["The project's folder"].firstMatch
@@ -46,6 +47,7 @@ nonisolated final class WorkspaceTests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Nothing is committed yet"].waitForExistence(timeout: 20))
         XCTAssertTrue(allow.waitForNonExistence(timeout: 5))
         shoot("4-reply")
+        table()
         let readers = app.buttons.matching(identifier: "Read aloud")
         tap(readers.element(boundBy: readers.count - 1))
         XCTAssertTrue(app.buttons["Pause"].firstMatch.waitForExistence(timeout: 5))
@@ -58,6 +60,17 @@ nonisolated final class WorkspaceTests: XCTestCase {
         XCTAssertTrue(app.staticTexts["src/main.rs"].waitForExistence(timeout: 10))
         shoot("4b-turn")
         tap(app.buttons["Close"].firstMatch)
+    }
+
+    @MainActor
+    private func table() {
+        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Git, ' AND label CONTAINS 'changed file'")).firstMatch.waitForExistence(timeout: 20))
+        let first = app.staticTexts.containing(contains("Whoever starts the program")).firstMatch.frame
+        let second = app.staticTexts.containing(contains("Nothing checks the words")).firstMatch.frame
+        XCTAssertGreaterThan(first.height, app.staticTexts["Why"].frame.height * 2)
+        XCTAssertGreaterThanOrEqual(first.minY, app.staticTexts["Why"].frame.maxY)
+        XCTAssertGreaterThanOrEqual(second.minY, first.maxY)
+        XCTAssertGreaterThanOrEqual(app.staticTexts["File"].frame.minX, app.frame.minX)
     }
 
     @MainActor
@@ -115,7 +128,9 @@ nonisolated final class WorkspaceTests: XCTestCase {
 
     @MainActor
     private func changes() {
-        tap(app.buttons.containing(NSPredicate(format: "label CONTAINS 'changed file'")).firstMatch)
+        tap(app.navigationBars.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Git, '")).firstMatch)
+        shoot("4f-git")
+        tap(app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Commit'")).firstMatch)
         tap(app.buttons["Commit & push"])
         XCTAssertTrue(app.staticTexts["No changes"].waitForExistence(timeout: 20))
         shoot("5-pushed")
@@ -142,6 +157,7 @@ nonisolated final class WorkspaceTests: XCTestCase {
         app.navigationBars.buttons.firstMatch.tap()
         tap(app.buttons["Close"].firstMatch)
 
+        tap(app.buttons["More"].firstMatch)
         tap(app.buttons["Terminal"].firstMatch)
         XCTAssertTrue(app.staticTexts.containing(contains("demo %")).firstMatch.waitForExistence(timeout: 15))
         app.typeText("ls")
@@ -176,13 +192,58 @@ nonisolated final class WorkspaceTests: XCTestCase {
     }
 
     @MainActor
+    private func earlier() {
+        XCTAssertTrue(app.buttons["square.and.pencil"].firstMatch.waitForExistence(timeout: 30))
+        tap(row("Page 0"))
+        XCTAssertTrue(app.staticTexts.containing(contains("Page 44 is read")).firstMatch.waitForExistence(timeout: 90))
+        XCTAssertTrue(app.buttons["Stop"].firstMatch.waitForNonExistence(timeout: 10))
+        let high = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.25))
+        let low = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.6))
+        let way = low.screenPoint.y - high.screenPoint.y
+        let joined = app.staticTexts["Page 25"].firstMatch
+        var was = texts()
+        for _ in 0 ..< 24 where !(joined.exists && joined.isHittable) {
+            high.press(forDuration: 0.02, thenDragTo: low, withVelocity: .slow, thenHoldForDuration: 0.5)
+            let now = texts()
+            let steps = was.compactMap { text, y in now[text].map { $0 - y } }
+            XCTAssertFalse(steps.isEmpty, "the page jumped")
+            for step in steps { XCTAssertEqual(step, way - 10, accuracy: 10) }
+            was = now
+        }
+        XCTAssertTrue(joined.isHittable)
+        shoot("9a-earlier")
+        back()
+    }
+
+    /// A thread that was read may be folded under "Quiet".
+    @MainActor
+    private func row(_ title: String) -> XCUIElement {
+        let row = app.buttons.containing(contains(title)).firstMatch
+        if !row.waitForExistence(timeout: 5) { tap(app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Quiet'")).firstMatch) }
+        XCTAssertTrue(row.waitForExistence(timeout: 5))
+        return row
+    }
+
+    @MainActor
+    private func texts() -> [String: CGFloat] {
+        guard let tree = try? app.snapshot() else { return [:] }
+        var (found, left): ([String: CGFloat], [any XCUIElementSnapshot]) = ([:], [tree])
+        while let one = left.popLast() {
+            if one.elementType == .staticText, one.label.hasPrefix("Page "), one.label != "Page 0", app.frame.intersects(one.frame) { found[one.label] = one.frame.minY }
+            left += one.children
+        }
+        return found
+    }
+
+    @MainActor
     private func pages() {
         XCTAssertFalse(app.tabBars.firstMatch.exists)
         shoot("9b-threads")
-        app.buttons.containing(contains("Change the greeting")).firstMatch.press(forDuration: 1)
+        row("Change the greeting").press(forDuration: 1)
         XCTAssertTrue(app.buttons["Copy link"].waitForExistence(timeout: 5))
         shoot("9c-held")
-        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.05)).tap()
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.04, dy: 0.6)).tap()
+        XCTAssertTrue(app.buttons["Copy link"].waitForNonExistence(timeout: 5))
         visit("Pull requests")
         tap(app.buttons.containing(contains("Greet by name")).firstMatch)
         XCTAssertTrue(app.staticTexts["Looks good"].waitForExistence(timeout: 10))
@@ -211,12 +272,11 @@ nonisolated final class WorkspaceTests: XCTestCase {
     private func settings() {
         tap(app.buttons["Menu"].firstMatch)
         shoot("12b-menu")
-        tap(app.buttons["Settings"].firstMatch)
+        tap(app.collectionViews.buttons["Settings"].firstMatch)
         shoot("13-settings")
         open("Machines")
         shoot("13b-machines")
         back()
-        tap(app.segmentedControls.buttons["Dark"])
         open("Projects")
         shoot("14-Projects")
         tap(app.buttons["Add a folder"].firstMatch)
@@ -234,6 +294,9 @@ nonisolated final class WorkspaceTests: XCTestCase {
             shoot("16-\(name)")
             back()
         }
+        let dark = app.segmentedControls.buttons["Dark"]
+        for _ in 0 ..< 4 where !(dark.exists && dark.isHittable) { app.swipeUp() }
+        tap(dark)
         tap(app.buttons["Close"].firstMatch)
         shoot("17-dark")
     }
@@ -244,7 +307,7 @@ nonisolated final class WorkspaceTests: XCTestCase {
 
     @MainActor
     private func visit(_ name: String) {
-        tap(app.buttons["Search"].firstMatch)
+        tap(app.navigationBars.buttons["Search"].firstMatch)
         tap(app.buttons[name].firstMatch)
     }
 

@@ -11,8 +11,6 @@ use crate::fold::steer_name;
 use crate::hub::Hub;
 use crate::{Error, fail};
 
-/// The largest file a prompt can carry.
-pub const LIMIT: usize = 50 << 20;
 const CHUNK: usize = 256 << 10;
 
 fn at(data: &Path, upload: &str) -> Result<PathBuf, Error> {

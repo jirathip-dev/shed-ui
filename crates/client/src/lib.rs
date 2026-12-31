@@ -1,3 +1,4 @@
+mod contents;
 mod disk;
 mod error;
 mod kept;
@@ -22,6 +23,7 @@ use shed_ui_core::{Arg, Command, Event, PageCall, Reply, Snapshot, Store, Termin
 use tokio::runtime::Runtime;
 use tokio::sync::Notify;
 
+pub use contents::Contents;
 pub use error::Error;
 use kept::Kept;
 pub use letter::{Letter, Packed};
@@ -257,12 +259,12 @@ impl Session {
     }
 
     /// Send a file for a prompt to take along. Returns what the prompt names it by.
-    pub async fn upload(&self, name: &str, bytes: Vec<u8>) -> Result<String, Error> {
+    pub async fn upload(&self, name: &str, contents: impl Into<Contents>) -> Result<String, Error> {
         let Some(runtime) = &self.runtime else {
             return Err(Error::Offline(String::new()));
         };
-        let (shared, name) = (Arc::clone(&self.shared), name.to_owned());
-        let work = runtime.spawn(async move { shared.upload(&name, bytes).await });
+        let (shared, name, contents) = (Arc::clone(&self.shared), name.to_owned(), contents.into());
+        let work = runtime.spawn(async move { shared.upload(&name, contents).await });
         work.await.map_err(|e| Error::Offline(e.to_string()))?
     }
 
@@ -435,18 +437,6 @@ impl Shared {
             }
             Err(Error::Refused(_)) => Ok(false),
             Err(why) => Err(why),
-        }
-    }
-
-    async fn upload(&self, name: &str, bytes: Vec<u8>) -> Result<String, Error> {
-        let mut url = Url::parse(&self.at("upload")).map_err(|_| Error::Offline(String::new()))?;
-        if let Ok(mut parts) = url.path_segments_mut() {
-            parts.push(name);
-        }
-        let request = self.http.post(url).bearer_auth(&self.token).body(bytes);
-        match answer(request.timeout(Duration::from_mins(5))).await? {
-            Reply::Text { text } => Ok(text),
-            _ => Err(Error::Refused("The upload went nowhere".into())),
         }
     }
 

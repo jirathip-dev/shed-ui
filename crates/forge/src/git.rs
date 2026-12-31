@@ -3,7 +3,7 @@ use std::process::Command;
 
 use shed_ui_core::{Changed, Git};
 
-use crate::{Error, fail};
+use crate::{Error, fail, history};
 
 const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 
@@ -106,14 +106,18 @@ pub fn branch(dir: &Path) -> Option<String> {
 /// The branch that others are made from, as `main` or `origin/main`, unless that is `current`.
 #[must_use]
 pub fn base(dir: &Path, current: &str) -> Option<String> {
-    if let Some(head) = line(dir, &["symbolic-ref", "--short", "-q", "refs/remotes/origin/HEAD"]) {
-        return Some(head);
-    }
-    ["origin/main", "origin/master", "main", "master"]
-        .into_iter()
-        .filter(|b| *b != current)
-        .find(|b| line(dir, &["rev-parse", "--verify", "-q", b]).is_some())
-        .map(str::to_owned)
+    let mut own = ["main", "master"].into_iter().filter(|b| *b != current);
+    trunk(dir, "origin").or_else(|| own.find(|b| there(dir, b)).map(str::to_owned))
+}
+
+fn there(dir: &Path, name: &str) -> bool {
+    line(dir, &["rev-parse", "--verify", "-q", name]).is_some()
+}
+
+pub(crate) fn trunk(dir: &Path, remote: &str) -> Option<String> {
+    let head = format!("refs/remotes/{remote}/HEAD");
+    let mut usual = ["main", "master"].map(|b| format!("{remote}/{b}")).into_iter();
+    line(dir, &["symbolic-ref", "--short", "-q", &head]).or_else(|| usual.find(|b| there(dir, b)))
 }
 
 pub(crate) fn head(dir: &Path) -> String {
@@ -245,16 +249,15 @@ pub fn status(dir: &Path) -> Git {
     }));
     files.sort_by(|a, b| a.path.cmp(&b.path));
     let upstream = line(dir, &["rev-parse", "--abbrev-ref", "-q", "@{upstream}"]);
-    let base = base(dir, &branch);
+    let (base, commits) = history::ground(dir, &branch);
+    let remote = remote(dir).map(|r| plain(&r));
+    let goal = history::goal(dir).map(|(_, to)| plain(&to));
+    let adrift = goal.is_none();
     let against = upstream.as_ref().or(base.as_ref());
     let range = against.map(|b| format!("{b}...HEAD"));
     let behind_ahead = range
         .and_then(|r| line(dir, &["rev-list", "--left-right", "--count", &r]))
         .unwrap_or_default();
-    let commits = base
-        .as_ref()
-        .and_then(|b| line(dir, &["rev-list", "--count", &format!("{b}..HEAD")]))
-        .map_or(0, |n| n.parse().unwrap_or(0));
     let mut numbers = behind_ahead.split_whitespace().map(|n| n.parse().unwrap_or(0));
     Git {
         repo: true,
@@ -262,7 +265,9 @@ pub fn status(dir: &Path) -> Git {
         behind: numbers.next().unwrap_or(0),
         ahead: numbers.next().unwrap_or(0),
         upstream: upstream.is_some(),
-        remote: remote(dir).map(|r| plain(&r)),
+        pushes_to: goal.filter(|to| to != "origin" || remote.is_some()),
+        remote,
+        adrift,
         additions: files.iter().map(|f| f.additions).fold(0, u32::saturating_add),
         deletions: files.iter().map(|f| f.deletions).fold(0, u32::saturating_add),
         branch,
@@ -383,11 +388,10 @@ pub fn add_all(dir: &Path, leave: &[String], env: &[(&str, &str)]) -> Result<(),
 }
 
 pub fn push(dir: &Path) -> Result<(), Error> {
-    let Some(branch) = line(dir, &["symbolic-ref", "--short", "-q", "HEAD"]) else {
+    let Some((branch, to)) = history::goal(dir) else {
         return fail("Check out a branch before pushing");
     };
-    let own = line(dir, &["config", &format!("branch.{branch}.remote")]).filter(|r| r != ".");
-    git(dir, &["push", "-u", own.as_deref().unwrap_or("origin"), &branch]).map(drop)
+    git(dir, &["push", "-u", &to, &branch]).map(drop)
 }
 
 /// Fetch one ref from the origin and check it out as `branch`, keeping what a branch of that name already holds.

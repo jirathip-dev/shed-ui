@@ -406,6 +406,7 @@ struct ReposView: View {
                 if on { taken.insert(name) } else { taken.remove(name) }
             })
         }
+        .modifier(Fading())
         .navigationTitle("Repositories")
         .safeAreaInset(edge: .bottom) {
             Text("The new worktree has these, each on the thread's branch.").font(.footnote).foregroundStyle(Tone.muted).padding()
@@ -427,6 +428,7 @@ struct AlsoView: View {
                 }
             }
         }
+        .modifier(Fading())
         .navigationTitle("Also ask")
         .safeAreaInset(edge: .bottom) {
             Text("Each model gets the prompt in its own thread and worktree.").font(.footnote).foregroundStyle(Tone.muted).padding()

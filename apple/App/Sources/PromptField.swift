@@ -54,7 +54,7 @@ struct PromptField: View {
                             VStack(alignment: .leading) {
                                 Text(offer.name).font(.footnote.weight(.medium)).lineLimit(1)
                                 if offer.about != offer.name, !offer.about.isEmpty {
-                                    Text(offer.about).font(.caption2).foregroundStyle(Tone.faint).lineLimit(1).truncationMode(.middle)
+                                    Text(offer.about).font(.caption2).foregroundStyle(Tone.muted).lineLimit(1).truncationMode(.middle)
                                 }
                             }
                         }

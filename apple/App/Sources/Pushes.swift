@@ -47,6 +47,11 @@ final class Pushes: NSObject, UIApplicationDelegate {
         #endif
     }()
 
+    func application(_: UIApplication, didFinishLaunchingWithOptions _: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
+        Alerts.shared.start()
+        return true
+    }
+
     func application(_: UIApplication, didRegisterForRemoteNotificationsWithDeviceToken given: Data) {
         UserDefaults.standard.removeObject(forKey: Self.wrong)
         Self.token = given.map { String(format: "%02x", $0) }.joined()

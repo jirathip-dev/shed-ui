@@ -2,8 +2,8 @@ use shed_ui_core::control;
 use shed_ui_core::repos::TINTS;
 use shed_ui_core::store::{Board, Lists};
 use shed_ui_core::{
-    Action, Agent, Defaults, Git, Hand, Linked, ListKind, ListOrder, Project, Pull, Pulls, RepoTag, Script, Stand,
-    Status, Thread, fmt as text, place,
+    Action, Agent, Defaults, Git, Hand, Linked, ListKind, ListOrder, NextStep, Project, Pull, Pulls, RepoTag, Script,
+    Stand, Status, Thread, fmt as text, place,
 };
 
 use crate::Connection;
@@ -93,6 +93,22 @@ pub fn repository_tints() -> u32 {
 #[expect(clippy::needless_pass_by_value, reason = "Swift hands over what it passes")]
 pub fn unfinished(git: Git, pull_request: bool) -> bool {
     git.unfinished(pull_request)
+}
+
+/// How a branch stands, such as `Clean` or `3 changed files +10 -2`.
+#[uniffi::export]
+#[must_use]
+#[expect(clippy::needless_pass_by_value, reason = "Swift hands over what it passes")]
+pub fn git_state(git: Git) -> String {
+    git.state()
+}
+
+/// What to do next with a branch, given whether there is a pull request.
+#[uniffi::export]
+#[must_use]
+#[expect(clippy::needless_pass_by_value, reason = "Swift hands over what it passes")]
+pub fn git_next(git: Git, pull_request: bool) -> NextStep {
+    git.next(pull_request)
 }
 
 /// The id of one repository of a thread or project.

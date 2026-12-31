@@ -1,6 +1,6 @@
 use shed_ui_core::call::{Commit, DiffScope};
 use shed_ui_core::diff::{File, Kind, Line};
-use shed_ui_core::{Changed, Git, GitCall, Repo};
+use shed_ui_core::{Changed, Git, GitCall, NextStep, Repo};
 
 #[uniffi::remote(Enum)]
 pub enum GitCall {
@@ -93,11 +93,21 @@ pub struct Git {
     pub behind: u32,
     pub upstream: bool,
     pub remote: Option<String>,
+    pub pushes_to: Option<String>,
+    pub adrift: bool,
     pub additions: u32,
     pub deletions: u32,
     pub files: Vec<Changed>,
     pub at: Option<String>,
     pub repos: Vec<Repo>,
+}
+
+#[uniffi::remote(Record)]
+pub struct NextStep {
+    pub name: String,
+    pub about: String,
+    pub ready: bool,
+    pub loose: bool,
 }
 
 #[uniffi::remote(Record)]

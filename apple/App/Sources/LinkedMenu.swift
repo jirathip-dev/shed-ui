@@ -9,7 +9,7 @@ struct LinkedMenu: View {
 
     var body: some View {
         Menu("Links", systemImage: "link") {
-            ForEach(thread.linked, id: \.link) { item in
+            ForEach(thread.linked.filter { $0.kind != .pull }, id: \.link) { item in
                 Menu(linkedName(item: item), systemImage: glyph(item.kind)) {
                     if let state = item.state { Text(state.capitalized) }
                     if let link = safeLink(item.link) {

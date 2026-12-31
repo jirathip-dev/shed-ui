@@ -7,7 +7,8 @@ use std::process::Stdio;
 use shed_ui_core::call::DiffScope;
 use shed_ui_core::diff::{CUT, LEFT, parse};
 
-use crate::git::{apart, base, branch, git, head, is_repo, line, tool};
+use crate::git::{apart, branch, git, head, is_repo, line, tool};
+use crate::history::ground;
 use crate::patched::quoted;
 use crate::{Error, fail};
 
@@ -185,7 +186,8 @@ pub fn diff(dir: &Path, scope: DiffScope, leave: &[String], path: Option<&str>) 
     }
     let against = match scope {
         DiffScope::Working => head(dir),
-        DiffScope::Branch => base(dir, &branch(dir).unwrap_or_default())
+        DiffScope::Branch => ground(dir, &branch(dir).unwrap_or_default())
+            .0
             .and_then(|b| line(dir, &["merge-base", &b, "HEAD"]))
             .unwrap_or_else(|| head(dir)),
     };

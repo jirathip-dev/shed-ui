@@ -137,7 +137,7 @@ struct ReaderBar: View {
         .foregroundStyle(Tone.muted)
         .padding(.horizontal, 14)
         .padding(.vertical, 9)
-        .modifier(Raised())
+        .modifier(Pane())
         .onChange(of: pace) { reader.change(rate: pace) }
     }
 }

@@ -1,46 +1,108 @@
 import ShedFFI
 import SwiftUI
 
+extension Team {
+    var asks: Bool { running.contains { $0.stand == .needsYou } }
+}
+
+/// A symbol in the top bar with a mark on its corner. The bar keeps only the bare symbol of a label or an image, so both
+/// stand in a stack of their own.
+struct Marked<Mark: View>: View {
+    let symbol: String
+    var ink = Tone.fg
+    @ViewBuilder let mark: Mark
+
+    var body: some View {
+        ZStack(alignment: .topTrailing) {
+            Image(systemName: symbol).foregroundStyle(ink)
+            mark
+        }
+    }
+}
+
+/// The agents button at the top of a thread, with how many run.
+struct TeamButton: View {
+    let team: Team
+    let left: Bool
+    let open: () -> Void
+
+    private var asks: Bool { team.asks || left }
+
+    var body: some View {
+        Button(action: open) {
+            Marked(symbol: "person.2", ink: asks ? Tone.need : Tone.fg) {
+                if !team.running.isEmpty {
+                    Text("\(team.running.count)")
+                        .font(.system(size: 10, weight: .bold).monospacedDigit())
+                        .foregroundStyle(Tone.bg)
+                        .padding(.horizontal, 4)
+                        .frame(minWidth: 15, minHeight: 15)
+                        .background(asks ? Tone.need : Tone.fg, in: .capsule)
+                        .offset(x: 8, y: -7)
+                }
+            }
+        }
+        .accessibilityShowsLargeContentViewer { Label("Agents", systemImage: "person.2") }
+        .accessibilityLabel("Agents")
+        .accessibilityValue([team.count, asks ? "Needs your answer" : ""].filter { !$0.isEmpty }.joined(separator: ", "))
+        .accessibilityHint("Shows the agents that work for this thread")
+    }
+}
+
+/// The agents above the message box, only while one of them waits for an answer, or after a stop that left them at work.
 struct TeamRow: View {
     let team: Team
+    let left: Bool
     let open: () -> Void
+    let keep: () -> Void
 
     @Environment(\.dynamicTypeSize) private var size
 
-    private var title: some View { Text(team.running.count == 1 ? team.running[0].title : "Agents") }
-
-    private var state: some View {
-        Text(asks ? "Needs your answer" : team.count).foregroundStyle(asks ? Tone.need : Tone.muted)
+    private var title: some View {
+        let asking = team.running.filter { $0.stand == .needsYou }
+        if !team.asks { return Text("Agents still work") }
+        return Text(asking.count == 1 ? asking[0].title : "Agents")
     }
 
-    private var asks: Bool { team.running.contains { $0.stand == .needsYou } }
+    private var state: some View { Text(team.asks ? "Needs your answer" : "Stop them?").foregroundStyle(Tone.need) }
 
     var body: some View {
-        if !team.running.isEmpty || !team.offers.isEmpty {
-            Button(action: open) {
-                HStack(spacing: 8) {
-                    Image(systemName: "person.2")
-                    if size.isAccessibilitySize {
-                        VStack(alignment: .leading, spacing: 2) {
-                            title
-                            state
-                        }
-                        Spacer(minLength: 0)
-                    } else {
-                        title.lineLimit(1)
-                        Spacer()
-                        state.fixedSize()
-                    }
-                    Image(systemName: "chevron.right").imageScale(.small)
-                }
-                .font(.caption)
-                .foregroundStyle(Tone.muted)
-                .padding(.horizontal, 4)
-                .contentShape(.rect)
+        if team.asks {
+            line
+        } else if left {
+            HStack(spacing: 4) {
+                line
+                Button("Let them work", systemImage: "xmark", action: keep)
+                    .labelStyle(Reachable())
+                    .padding(-10)
+                    .foregroundStyle(Tone.muted)
             }
-            .buttonStyle(.plain)
-            .accessibilityHint("Shows the agents that work for this thread")
         }
+    }
+
+    private var line: some View {
+        Button(action: open) {
+            HStack(spacing: 8) {
+                Image(systemName: "person.2")
+                if size.isAccessibilitySize {
+                    VStack(alignment: .leading, spacing: 2) {
+                        title
+                        state
+                    }
+                    Spacer(minLength: 0)
+                } else {
+                    title.lineLimit(1)
+                    Spacer()
+                    state.fixedSize()
+                }
+                Image(systemName: "chevron.right").imageScale(.small)
+            }
+            .font(.caption)
+            .foregroundStyle(Tone.muted)
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .accessibilityHint("Shows the agents that work for this thread")
     }
 }
 

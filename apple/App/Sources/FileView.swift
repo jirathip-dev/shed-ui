@@ -56,7 +56,7 @@ struct FileView: View {
         } else if let look, !plain, line == nil {
             LookView(file: look).ignoresSafeArea(edges: .bottom)
         } else if let text, prose, !plain, line == nil {
-            ScrollView { MessageView(text: text).padding(16) }
+            ScrollView { MessageView(text: text).padding(16) }.modifier(Fading())
         } else {
             code
         }
@@ -87,6 +87,7 @@ struct FileView: View {
             .padding(.trailing, 16)
         }
         .defaultScrollAnchor(.topLeading)
+        .modifier(Fading())
     }
 
     @ToolbarContentBuilder private var tools: some ToolbarContent {

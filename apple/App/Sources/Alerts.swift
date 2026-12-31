@@ -6,7 +6,15 @@ import UserNotifications
 final class Alerts: NSObject, UNUserNotificationCenterDelegate {
     static let shared = Alerts()
     static let look = "com.jirathip.shedui.look"
-    var open: (String) -> Void = { _ in }
+    /// A tap can come before anybody can open its thread, when it started the app. It waits here.
+    private var early: String?
+    var open: ((String) -> Void)? {
+        didSet {
+            guard let open, let thread = early else { return }
+            early = nil
+            open(thread)
+        }
+    }
 
     static var done: Bool { UserDefaults.standard.bool(forKey: "tellDone") }
     static var asks: Bool { UserDefaults.standard.bool(forKey: "tellAsks") }
@@ -71,16 +79,27 @@ final class Alerts: NSObject, UNUserNotificationCenterDelegate {
         statuses.indices.contains(code) ? statuses[code] : nil
     }
 
+    /// iOS wants its answer on the main thread. The async form of these two gives it on another one, which ends the app.
     nonisolated func userNotificationCenter(
-        _: UNUserNotificationCenter, willPresent given: UNNotification
-    ) async -> UNNotificationPresentationOptions {
+        _: UNUserNotificationCenter, willPresent given: UNNotification,
+        withCompletionHandler done: @escaping (UNNotificationPresentationOptions) -> Void
+    ) {
         let pushed = given.request.trigger is UNPushNotificationTrigger
-        return pushed && given.request.content.userInfo["thread"] as? String != "test" ? [] : [.banner, .sound]
+        let known = pushed && given.request.content.userInfo["thread"] as? String != "test"
+        nonisolated(unsafe) let done = done
+        DispatchQueue.main.async { done(known ? [] : [.banner, .sound]) }
     }
 
-    nonisolated func userNotificationCenter(_: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {
-        if let thread = response.notification.request.content.userInfo["thread"] as? String, thread != "test" {
-            await MainActor.run { open(thread) }
+    nonisolated func userNotificationCenter(
+        _: UNUserNotificationCenter, didReceive response: UNNotificationResponse, withCompletionHandler done: @escaping () -> Void
+    ) {
+        let thread = response.notification.request.content.userInfo["thread"] as? String
+        nonisolated(unsafe) let done = done
+        DispatchQueue.main.async {
+            if let thread, thread != "test" {
+                if let open = self.open { open(thread) } else { self.early = thread }
+            }
+            done()
         }
     }
 }

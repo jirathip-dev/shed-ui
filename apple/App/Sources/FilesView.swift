@@ -20,6 +20,7 @@ struct FilesView: View {
                         NavigationLink(value: entry) { Label(entry.path, systemImage: "doc.text").lineLimit(1).truncationMode(.head) }
                     }
                     .overlay { if found.isEmpty { ContentUnavailableView.search(text: query) } }
+                    .modifier(Fading())
                     .navigationTitle("Files")
                     .navigationBarTitleDisplayMode(.inline)
                 }
@@ -76,6 +77,7 @@ struct FolderView: View {
             }
         }
         .overlay { if entries == nil { ProgressView() } }
+        .modifier(Fading())
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
         .task {

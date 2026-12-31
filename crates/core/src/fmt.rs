@@ -85,6 +85,28 @@ pub fn is_picture(name: &str) -> bool {
     ends_in(name, &["png", "jpg", "jpeg", "gif", "webp", "bmp", "svg"])
 }
 
+/// Whether a file is shown as a video.
+#[must_use]
+pub fn is_video(name: &str) -> bool {
+    ends_in(name, &["mov", "mp4", "m4v", "webm", "mkv", "avi"])
+}
+
+/// The largest file a message can carry.
+pub const UPLOAD_LIMIT: usize = 50 << 20;
+
+/// Why a file is too large to go with a message.
+#[must_use]
+pub fn too_large(name: &str, bytes: u64) -> Option<String> {
+    let fits = usize::try_from(bytes).is_ok_and(|bytes| bytes <= UPLOAD_LIMIT);
+    (!fits).then(|| {
+        format!(
+            "{name} is too large: {}. A message can take files of up to {} MB",
+            size(bytes),
+            UPLOAD_LIMIT >> 20
+        )
+    })
+}
+
 /// Whether a file is shown as a written document.
 #[must_use]
 pub fn is_prose(name: &str) -> bool {
@@ -222,6 +244,16 @@ mod tests {
     fn a_file_is_known_by_its_ending() {
         assert!(is_picture("a/Shot.PNG") && !is_picture("notes.txt") && !is_picture("png"));
         assert!(is_prose("README.md") && !is_prose("md"));
+        assert!(is_video("Video 1.MOV") && !is_video("mov") && !is_video("a.png"));
+    }
+
+    #[test]
+    fn a_file_over_the_limit_is_told_with_its_size() {
+        assert_eq!(too_large("a.mov", 50 << 20), None);
+        assert_eq!(
+            too_large("a.mov", 180_000_000).unwrap(),
+            "a.mov is too large: 180 MB. A message can take files of up to 50 MB"
+        );
     }
 
     #[test]

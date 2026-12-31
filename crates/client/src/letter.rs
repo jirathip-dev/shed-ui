@@ -1,11 +1,13 @@
 use serde::{Deserialize, Serialize};
 use shed_ui_core::{Command, ThreadCall};
 
-/// A file that goes with a message: already sent, or its bytes.
+use crate::Contents;
+
+/// A file that goes with a message.
 #[derive(Debug, Clone)]
 pub struct Packed {
     pub name: String,
-    pub bytes: Vec<u8>,
+    pub contents: Contents,
 }
 
 /// Something asked for while the service was away, sent once it is back.

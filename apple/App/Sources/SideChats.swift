@@ -43,7 +43,6 @@ struct SideChats: View {
             }
             .font(.caption)
             .foregroundStyle(Tone.muted)
-            .padding(.horizontal, 4)
             .contentShape(.rect)
         }
         .buttonStyle(.plain)

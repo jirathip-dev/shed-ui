@@ -16,6 +16,27 @@ struct Raised: ViewModifier {
     }
 }
 
+/// See-through glass for what floats over the conversation. It is solid when the person asks for less transparency or more contrast.
+struct Pane: ViewModifier {
+    var round: CGFloat = 16
+    var hue: Color?
+    /// Too faint to see, but enough to keep a tap from what lies behind.
+    private static let touchable = 0.001
+    @Environment(\.accessibilityReduceTransparency) private var opaque
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: round)
+        let ground = hue.map { Tone.card.mix(with: $0, by: 0.14) } ?? Tone.card
+        let strong = contrast == .increased
+        let solid = opaque || strong
+        content
+            .background(ground.opacity(solid ? 1 : Self.touchable), in: shape)
+            .glassEffect(solid ? .identity : .regular.tint(hue?.opacity(0.14)), in: shape)
+            .overlay { shape.strokeBorder(hue?.opacity(strong ? 1 : 0.45) ?? (strong ? Tone.muted : Tone.border)) }
+    }
+}
+
 struct Sunk: ViewModifier {
     var round: CGFloat = 12
 
@@ -24,9 +45,34 @@ struct Sunk: ViewModifier {
     }
 }
 
+/// What scrolls gets soft and pale under the bar at the top, without a line.
+struct Fading: ViewModifier {
+    var edges: Edge.Set = .top
+
+    func body(content: Content) -> some View {
+        content.scrollEdgeEffectStyle(.soft, for: edges)
+    }
+}
+
+/// The page's own colour, thin, over what lies behind the title. The system's fade alone leaves a ghost of the words between its two lines.
+struct Veil: ViewModifier {
+    func body(content: Content) -> some View {
+        content.overlay(alignment: .top) {
+            LinearGradient(
+                stops: [.init(color: Tone.bg.opacity(0.65), location: 0), .init(color: Tone.bg.opacity(0.65), location: 0.8), .init(color: Tone.bg.opacity(0), location: 1)],
+                startPoint: .top, endPoint: .bottom
+            )
+            .ignoresSafeArea(edges: .top)
+            .frame(height: 0)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+        }
+    }
+}
+
 struct Graphite: ViewModifier {
     func body(content: Content) -> some View {
-        content.scrollContentBackground(.hidden).background(Tone.bg)
+        content.scrollContentBackground(.hidden).background(Tone.bg).modifier(Fading())
     }
 }
 

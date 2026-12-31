@@ -200,6 +200,34 @@ pub fn started(hub: &Arc<Hub>, project: Option<String>, title: &str, agent: &str
     Ok(thread.id)
 }
 
+pub fn pages(hub: &Arc<Hub>, count: usize) -> Outcome<()> {
+    let start = StartThread {
+        text: "Page 0".into(),
+        agent: "claude-acp".into(),
+        ..StartThread::default()
+    };
+    let Reply::Thread { thread } = hub.call(ThreadCall::Start(start), "local")? else {
+        return Err("no thread".into());
+    };
+    for n in 1..count {
+        wait(hub, &thread.id, |t| {
+            matches!(t.status, Status::Idle) && t.finished.is_some()
+        })?;
+        let (text, id) = (format!("Page {n}"), thread.id.clone());
+        hub.call(
+            ThreadCall::Send {
+                thread: id,
+                text,
+                files: Vec::new(),
+                now: false,
+            },
+            "local",
+        )?;
+        wait(hub, &thread.id, |t| matches!(t.status, Status::Working))?;
+    }
+    Ok(())
+}
+
 const fn shows(act: &Act, thread: &Thread) -> bool {
     match act {
         Act::End(_) => matches!(thread.status, Status::Idle) && thread.finished.is_some(),

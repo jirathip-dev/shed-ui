@@ -17,6 +17,6 @@ struct MovedCard: View {
         .font(.footnote)
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(10)
-        .background(Tone.primary.opacity(0.09), in: .rect(cornerRadius: 12))
+        .modifier(Pane())
     }
 }

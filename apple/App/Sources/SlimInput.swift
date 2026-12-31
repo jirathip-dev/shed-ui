@@ -43,7 +43,7 @@ struct SlimInput<Choices: View, Send: View>: View {
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 6)
-        .modifier(Raised(round: 24))
+        .modifier(Pane(round: 24))
     }
 }
 

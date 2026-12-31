@@ -92,7 +92,7 @@ impl Kept {
         let own = folder.join(&letter.id);
         let kept = std::fs::create_dir_all(&own).and_then(|()| {
             let mut all = files.iter().enumerate();
-            all.try_for_each(|(at, file)| std::fs::write(own.join(at.to_string()), &file.bytes))
+            all.try_for_each(|(at, file)| file.contents.save(&own.join(at.to_string())))
         });
         let kept = kept.map_err(|e| Error::Unsure(format!("This device cannot keep it: {e}")));
         let all = self.letters.iter().cloned().chain([letter]).collect();
@@ -212,6 +212,7 @@ mod tests {
     use shed_ui_core::{DeviceCall, ThreadCall};
 
     use super::*;
+    use crate::Contents;
 
     fn send(text: &str) -> Command {
         ThreadCall::Send {
@@ -233,7 +234,7 @@ mod tests {
         };
         let file = Packed {
             name: "a.txt".into(),
-            bytes: b"one".to_vec(),
+            contents: b"one".to_vec().into(),
         };
         kept.put("1a".into(), send("Fix it"), &[file]).unwrap();
         let again: Vec<Letter> = disk::read(&dir.join(LETTERS));
@@ -247,6 +248,13 @@ mod tests {
         assert!(kept.put("2b".into(), send("No room"), &[]).is_err() && !dir.join("2b").exists());
         assert_eq!((&again, &disk::read(&dir.join(LETTERS))), (&kept.letters, &again));
         std::fs::remove_dir(full).unwrap();
+        let video = Packed {
+            name: "a.mov".into(),
+            contents: Contents::At(place.clone()),
+        };
+        kept.put("3c".into(), send("And this"), &[video]).unwrap();
+        assert_eq!(std::fs::read(kept.place("3c", 0).unwrap()).unwrap(), b"one");
+        assert!(kept.remove("3c").unwrap().is_some());
         assert!(kept.remove(&again[0].id).unwrap().is_some() && !place.exists());
         assert_eq!(disk::read::<Vec<Letter>>(&dir.join(LETTERS)), Vec::<Letter>::new());
         std::fs::remove_dir_all(dir).unwrap();
@@ -424,7 +432,7 @@ mod tests {
         kept.put("1".into(), send("x"), &[]).unwrap();
         let file = Packed {
             name: "a".into(),
-            bytes: Vec::new(),
+            contents: Vec::new().into(),
         };
         assert!(kept.put("2".into(), send("y"), &[file]).is_err());
         assert!(kept.goes("1", false).unwrap() && kept.remove("1").is_err());

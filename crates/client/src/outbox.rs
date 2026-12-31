@@ -1,4 +1,3 @@
-use std::io::ErrorKind;
 use std::path::Path;
 use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -10,7 +9,7 @@ use shed_ui_core::{Command, Reply, Snapshot};
 use crate::disk;
 use crate::kept::{AGAIN, Kept, UNKEPT};
 use crate::letter::{Letter, Packed};
-use crate::{Error, Link, Session, Shared, lock};
+use crate::{Contents, Error, Link, Session, Shared, lock};
 
 const SEEN: &str = "seen.json";
 const MAYBE: &str = "The answer was lost, so it may have arrived. Look in the thread before you send it again";
@@ -124,7 +123,7 @@ impl Shared {
             begun: false,
         };
         for (at, file) in files.into_iter().enumerate() {
-            let sent = self.file_up(&letter.id, at, &file.name, || Ok(file.bytes)).await;
+            let sent = self.file_up(&letter.id, at, &file.name, file.contents).await;
             letter.enclose(sent.map_err(|_| Error::Unsure(UNKEPT.into()))?);
         }
         let asked = lock(&self.store).asks();
@@ -219,18 +218,12 @@ impl Shared {
         }
     }
 
-    async fn file_up(
-        &self,
-        letter: &str,
-        at: usize,
-        name: &str,
-        bytes: impl FnOnce() -> Result<Vec<u8>, Error>,
-    ) -> Result<String, Error> {
+    async fn file_up(&self, letter: &str, at: usize, name: &str, contents: Contents) -> Result<String, Error> {
         let known = lock(&self.kept).tried.get(letter).and_then(|t| t.up.get(&at).cloned());
         if let Some(upload) = known {
             return Ok(upload);
         }
-        let upload = self.upload(name, bytes()?).await?;
+        let upload = self.upload(name, contents).await?;
         let mut kept = lock(&self.kept);
         let tried = kept.tried.entry(letter.to_owned()).or_default();
         tried.up.insert(at, upload.clone());
@@ -240,11 +233,8 @@ impl Shared {
     async fn files_up(&self, letter: &mut Letter) -> Result<(), Error> {
         for (at, name) in std::mem::take(&mut letter.files).iter().enumerate() {
             let place = lock(&self.kept).place(&letter.id, at);
-            let bytes = || {
-                let bytes = place.map_or_else(|| Err(ErrorKind::NotFound.into()), std::fs::read);
-                bytes.map_err(|e| Error::Refused(format!("Not sent, since {name} cannot be read: {e}")))
-            };
-            let upload = self.file_up(&letter.id, at, name, bytes).await?;
+            let contents = Contents::At(place.unwrap_or_default());
+            let upload = self.file_up(&letter.id, at, name, contents).await?;
             letter.enclose(upload);
         }
         Ok(())

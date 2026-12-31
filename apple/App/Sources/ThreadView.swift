@@ -34,7 +34,10 @@ struct ThreadView: View {
             .toolbar {
                 ToolbarItem(placement: .principal) { heading }
                 ToolbarItemGroup(placement: .topBarTrailing) {
-                    Button("Terminal", systemImage: "terminal") { panel = .terminal }
+                    TeamButton(team: model.team(of: id), left: model.leftAtWork(id)) { panel = .team }
+                    if hasGit, let thread = conversation?.thread {
+                        GitMenu(thread: thread, git: model.git) { panel = .changes } open: { panel = .pull($0) } publish: { publish($0) }
+                    }
                     more
                 }
             }
@@ -83,17 +86,16 @@ struct ThreadView: View {
         model.conversation?.thread.id == id ? model.conversation : nil
     }
 
+    private var hasGit: Bool { model.git?.repo ?? (conversation?.thread.branch != nil) }
+
     private var more: some View {
         Menu("More", systemImage: "ellipsis") {
-            if model.git?.repo != false {
-                Button("Changes", systemImage: "plus.forwardslash.minus") { panel = .changes }
-            }
+            Button("Terminal", systemImage: "terminal") { panel = .terminal }
             Button("Files", systemImage: "folder") { panel = .files }
             Button("Browser", systemImage: "globe") { panel = .browser }
             if conversation?.thread.glass != nil {
                 Button("Live screen", systemImage: "eye") { panel = .glass }
             }
-            Button("Agents", systemImage: "person.2") { panel = .team }
             Button("Simulators and phones", systemImage: "iphone") { panel = .pull("phones/\(id)") }
             Button("New side chat", systemImage: "bubble.left") { side = Side(thread: id) }
             Menu("Session", systemImage: "arrow.triangle.branch") {
@@ -101,18 +103,10 @@ struct ThreadView: View {
                 Button("Restart the agent") { model.tell(.thread(.restart(thread: id))) }
             }
             if let thread = conversation?.thread {
-                if let place = pullPlace(thread: thread, git: model.git) {
-                    Button("Pull request", systemImage: "arrow.triangle.pull") { panel = .pull(place) }
-                }
-                if let link = safeLink(thread.pullRequest) {
-                    SwiftUI.Link(destination: link) { Label("Open on the web", systemImage: "arrow.up.right") }
-                }
+                if !hasGit { PullItems(thread: thread, git: nil) { panel = .pull($0) } }
                 LinkedMenu(thread: thread) { linking = true }
-                if let git = model.git, git.repo, git.remote == nil, git.at == nil, let project = thread.project {
-                    Button("Publish repository", systemImage: "arrow.up.circle") { publish(project) }
-                }
                 Divider()
-                ThreadMenu(thread: thread, rename: { renaming = thread }, delete: { deleting = thread }, group: { grouping = [thread] }, nap: { napping = thread }, use: { using = thread }, open: { panel = .pull($0) }, ask: { asking = Asked(action: $0) })
+                ThreadMenu(thread: thread, inside: true, rename: { renaming = thread }, delete: { deleting = thread }, group: { grouping = [thread] }, nap: { napping = thread }, use: { using = thread }, open: { panel = .pull($0) }, ask: { asking = Asked(action: $0) })
             }
         }
     }
@@ -131,72 +125,42 @@ struct ThreadView: View {
 
     @ViewBuilder private var content: some View {
         if let conversation {
-            ScrollViewReader { place in
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 14) {
-                        ForEach(conversation.rows, id: \.key) { row in
-                            RowView(row: row, cwd: conversation.thread.cwd) { model.toggle($0) }.equatable()
+            TalkView(conversation: conversation, reader: reader)
+            .modifier(Fading(edges: [.top, .bottom]))
+            .modifier(Veil())
+            .safeAreaBar(edge: .bottom, spacing: 0) {
+                GlassEffectContainer(spacing: 0) {
+                    VStack(spacing: 8) {
+                        if let why = conversation.thread.error { FailureCard(text: why) }
+                        if let limit = conversation.thread.limit { LimitCard(thread: conversation.thread, limit: limit) }
+                        ForEach(model.waiting.filter { $0.thread == id && $0.text != nil }, id: \.id) { LetterRow(letter: $0) }
+                        QueueView(conversation: conversation, attachments: attachments)
+                        if let approval = conversation.approval { ApprovalCard(thread: id, approval: approval) { panel = .pull($0) } }
+                        SlimRows {
+                            LinkRow()
+                            working(conversation.thread)
+                            TeamRow(team: model.team(of: id), left: model.leftAtWork(id)) { panel = .team } keep: { model.letWork(id) }
+                            SideChats(thread: conversation.thread)
                         }
-                    }
-                    .padding(16)
-                    .frame(maxWidth: 752)
-                    .frame(maxWidth: .infinity)
-                }
-                .modifier(GoAlong(reader: reader, place: place))
-                .task(id: Search(goal: model.goal, all: conversation.live)) { await go(to: model.goal, in: place) }
-            }
-            .defaultScrollAnchor(.bottom)
-            .defaultScrollAnchor(.bottom, for: .sizeChanges)
-            .scrollDismissesKeyboard(.interactively)
-            .safeAreaInset(edge: .bottom, spacing: 0) {
-                VStack(spacing: 8) {
-                    if model.link != .online { LinkRow().font(.footnote) }
-                    working(conversation.thread)
-                    if let why = conversation.thread.error { FailureCard(text: why) }
-                    if let limit = conversation.thread.limit { LimitCard(thread: conversation.thread, limit: limit) }
-                    ForEach(model.waiting.filter { $0.thread == id && $0.text != nil }, id: \.id) { LetterRow(letter: $0) }
-                    QueueView(conversation: conversation, attachments: attachments)
-                    if let approval = conversation.approval { ApprovalCard(thread: id, approval: approval) { panel = .pull($0) } }
-                    if let git = model.git, git.repo { gitRow(git, conversation.thread) }
-                    pullRow(conversation.thread)
-                    TeamRow(team: model.team(of: id)) { panel = .team }
-                    SideChats(thread: conversation.thread)
-                    if let name = conversation.thread.glass { GlassCard(name: name) { panel = .glass } }
-                    if reader.item != nil { ReaderBar(reader: reader) }
-                    if let moved = conversation.thread.moved {
-                        MovedCard(moved: moved) { panel = .pull(moved.place) } more: { panel = .pull("move/\(id)") }
-                    } else {
-                        ComposerView(conversation: conversation, attachments: attachments) { side = Side(thread: id, text: $0) }
+                        if let name = conversation.thread.glass { GlassCard(name: name) { panel = .glass } }
+                        if reader.item != nil { ReaderBar(reader: reader) }
+                        if let moved = conversation.thread.moved {
+                            MovedCard(moved: moved) { panel = .pull(moved.place) } more: { panel = .pull("move/\(id)") }
+                        } else {
+                            ComposerView(conversation: conversation, attachments: attachments) { side = Side(thread: id, text: $0) }
+                        }
                     }
                 }
                 .padding(.horizontal, 12)
                 .padding(.bottom, 8)
                 .frame(maxWidth: 776)
                 .frame(maxWidth: .infinity)
-                .background(Tone.bg.opacity(0.94))
             }
         } else if model.link == .offline {
             ContentUnavailableView("This thread is not kept on this device", systemImage: "wifi.slash")
         } else {
             ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-    }
-
-    private struct Search: Equatable {
-        let goal: Goal?
-        let all: Bool
-    }
-
-    private func go(to goal: Goal?, in place: ScrollViewProxy) async {
-        guard let goal, goal.thread == id else { return }
-        let all = conversation?.live == true
-        let key = await model.find(goal)
-        guard !Task.isCancelled else { return }
-        if let key {
-            guard (try? await Task.sleep(for: .milliseconds(200))) != nil else { return }
-            withAnimation { place.scrollTo(key, anchor: .top) }
-        }
-        if key != nil || all, model.goal == goal { model.goal = nil }
     }
 
     @ViewBuilder private func working(_ thread: Thread) -> some View {
@@ -214,44 +178,7 @@ struct ThreadView: View {
             }
             .font(.caption)
             .foregroundStyle(Tone.muted)
-            .padding(.horizontal, 4)
         }
-    }
-
-    @ViewBuilder private func pullRow(_ thread: Thread) -> some View {
-        if let place = pullPlace(thread: thread, git: model.git), let number = place.split(separator: "/").last {
-            HStack(spacing: 8) {
-                pullButton(thread, place, String(number))
-                if thread.pullState ?? "open" == "open", thread.parent == nil { watchButton(thread) }
-            }
-        }
-    }
-
-    private func watchButton(_ thread: Thread) -> some View {
-        Button(thread.watched ? "Stop watching" : "Watch", systemImage: thread.watched ? "eye.fill" : "eye") {
-            model.tell(.git(.watch(thread: thread.id, on: !thread.watched)))
-        }
-        .labelStyle(Reachable())
-        .padding(-10)
-        .foregroundStyle(thread.watched ? Tone.primary : Tone.muted)
-        .accessibilityHint("The agent hears of checks, comments and conflicts")
-    }
-
-    private func pullButton(_ thread: Thread, _ place: String, _ number: String) -> some View {
-            Button { panel = .pull(place) } label: {
-                HStack(spacing: 8) {
-                    Image(systemName: "arrow.triangle.pull").foregroundStyle(pullColor(thread.pullState ?? "open"))
-                    Text("Pull request #\(number)")
-                    Spacer()
-                    Text(thread.pullState?.lowercased() ?? "open")
-                    Image(systemName: "chevron.right").imageScale(.small)
-                }
-                .font(.caption)
-                .foregroundStyle(Tone.muted)
-                .padding(.horizontal, 4)
-                .contentShape(.rect)
-            }
-            .buttonStyle(.plain)
     }
 
     private func publish(_ project: String) {
@@ -260,26 +187,23 @@ struct ThreadView: View {
             asked = page.actions.first { $0.act == "project.publish" }.map { Asked(action: $0) }
         }
     }
+}
 
-    @ViewBuilder private func gitRow(_ git: Git, _ thread: Thread) -> some View {
-        if unfinished(git: git, pullRequest: thread.pullRequest != nil) {
-            Button { panel = .changes } label: {
-                HStack(spacing: 8) {
-                    Image(systemName: "plus.forwardslash.minus")
-                    Text(git.files.isEmpty ? "Push & PR" : git.files.count == 1 ? "1 changed file" : "\(git.files.count) changed files")
-                    Spacer()
-                    if !git.files.isEmpty {
-                        Text("+\(git.additions)").foregroundStyle(Tone.plus)
-                        Text("-\(git.deletions)").foregroundStyle(Tone.minus)
-                    }
-                    Image(systemName: "chevron.right").imageScale(.small)
+/// The lines above the message box, together on one pane like it.
+struct SlimRows<Rows: View>: View {
+    @ViewBuilder let rows: Rows
+
+    var body: some View {
+        Group(subviews: rows) { all in
+            if !all.isEmpty {
+                VStack(alignment: .leading, spacing: 0) {
+                    ForEach(all) { $0.frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 5) }
                 }
                 .font(.caption)
-                .foregroundStyle(Tone.muted)
-                .padding(.horizontal, 4)
-                .contentShape(.rect)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 4)
+                .modifier(Pane())
             }
-            .buttonStyle(.plain)
         }
     }
 }
@@ -307,7 +231,7 @@ struct FailureCard: View {
             .foregroundStyle(Tone.bad)
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(10)
-            .background(Tone.removed, in: .rect(cornerRadius: 12))
+            .modifier(Pane(hue: Tone.bad))
     }
 }
 
@@ -339,18 +263,19 @@ struct ApprovalCard: View {
             }
             layout {
                 ForEach(answers.options, id: \.id) { option in
-                    let color = option.kind.hasPrefix("reject") ? Tone.bad : option.kind == "allow_once" ? Tone.primary : Tone.fg
+                    let main = option.kind == "allow_once"
                     Button { answer(option.id) } label: {
                         Text(option.name).font(.subheadline.weight(.medium)).lineLimit(1).minimumScaleFactor(0.7).frame(maxWidth: .infinity)
+                            .foregroundStyle(main ? Tone.onPrimary : Tone.fg)
                     }
-                    .modifier(Prominent(on: option.kind == "allow_once"))
-                    .tint(color)
+                    .modifier(Prominent(on: main))
+                    .tint(option.kind.hasPrefix("reject") ? Tone.bad : main ? Tone.primary : Tone.fg)
                 }
             }
             .disabled(sent)
         }
         .padding(14)
-        .modifier(Raised(edge: Tone.need.opacity(0.45)))
+        .modifier(Pane(hue: Tone.need))
         .onChange(of: approval.id) { (sent, asking) = (false, nil) }
         .sheet(item: $asking) { form in
             AskView(asked: form) { outcome in

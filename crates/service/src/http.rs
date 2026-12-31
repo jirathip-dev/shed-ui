@@ -14,6 +14,7 @@ use axum::routing::{get, post};
 use axum::{Extension, Json, Router};
 use futures_util::{Stream, stream};
 use shed_ui_core::call::{APP, Failure, PairRequest, Paired};
+use shed_ui_core::fmt::UPLOAD_LIMIT;
 use shed_ui_core::{Command, Event, Reply};
 use tokio::sync::broadcast::error::RecvError;
 
@@ -21,7 +22,6 @@ use crate::Error;
 use crate::gone::WithHome;
 use crate::health::Level;
 use crate::hub::Hub;
-use crate::uploads::LIMIT;
 
 #[derive(Clone)]
 struct Who(String);
@@ -46,7 +46,7 @@ pub fn router(hub: Arc<Hub>) -> Router {
         .route("/api/v1/stream", get(events))
         .route(
             "/api/v1/upload/{name}",
-            post(upload).layer(DefaultBodyLimit::max(LIMIT)),
+            post(upload).layer(DefaultBodyLimit::max(UPLOAD_LIMIT)),
         )
         .route("/api/v1/upload/{id}/{name}", get(uploaded))
         .route("/api/v1/file/{thread}/{*path}", get(file))
@@ -58,7 +58,7 @@ pub fn router(hub: Arc<Hub>) -> Router {
         .merge(outside())
         .route(
             "/relay/{thread}/{server}",
-            post(crate::relay::serve).layer(DefaultBodyLimit::max(LIMIT)),
+            post(crate::relay::serve).layer(DefaultBodyLimit::max(UPLOAD_LIMIT)),
         )
         .route(
             "/hook/{key}",

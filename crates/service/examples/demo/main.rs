@@ -18,8 +18,11 @@ use shed_client::proto::{ErrorCode, Input, Method, RpcError, RunParams};
 use shed_ui_core::{DeviceCall, ProjectCall, Reply};
 use shed_ui_service::{Config, Hub, router};
 
-const REPLY: &str = "The greeting now says **Hello, shed**.\n\n| File | Change |\n|---|---|\n| `src/main.rs` | \
-                     greeting and a farewell |\n\n```rust\nfn main() {\n    println!(\"Hello, shed\"); // new\n}\n```\n\n\
+const REPLY: &str = "The greeting now says **Hello, shed**.\n\n| File | Change | Why |\n|---|---|---|\n| `src/main.rs` | \
+                     greeting and a farewell | Whoever starts the program sees at once that it works, and a farewell says \
+                     that it has ended and nothing is left to do |\n| The tests | none yet | Nothing checks the words so far, \
+                     so a later change of the greeting would go unseen until somebody reads it |\n\n\
+                     ```rust\nfn main() {\n    println!(\"Hello, shed\"); // new\n}\n```\n\n\
                      - It builds\n- Nothing is committed yet";
 
 const GH: &str = r#"#!/bin/sh
@@ -115,6 +118,13 @@ fn begin(shed: &Shared, name: &str, prompt: &str, cwd: &Path) {
     if scenes::play(shed, name) {
         return;
     }
+    if prompt.starts_with("Page ") {
+        let text = format!(
+            "{prompt} is read. It is one of many, so this thread is longer than what the app lays out at first."
+        );
+        say(shed, name, json!({"event": "text", "text": text}), 300);
+        return end(shed, name, &text, "end_turn");
+    }
     if prompt.contains("side question") {
         let text = "It is in `src/main.rs`, and **only** there. No test covers it.";
         say(shed, name, json!({"event": "text", "text": text}), 300);
@@ -129,6 +139,19 @@ fn begin(shed: &Shared, name: &str, prompt: &str, cwd: &Path) {
     say(shed, name, read, 300);
     say(shed, name, plan, 300);
     say(shed, name, ask, 0);
+}
+
+fn hear(shed: &Shared, name: &str, prompt: &str, cwd: &Path, sent: &Value) {
+    if let Some(id) = sent.get("id").filter(|id| id.is_string()) {
+        let outcome = if busy(|b| b.contains(name)) {
+            "joined"
+        } else {
+            "new_turn"
+        };
+        let steer = json!({"event": "steer", "prompt": prompt, "id": id, "outcome": outcome});
+        say(shed, name, steer, 0);
+    }
+    begin(shed, name, prompt, cwd);
 }
 
 fn finish(shed: &Shared, name: &str, option: &str, cwd: &Path) {
@@ -146,10 +169,11 @@ fn finish(shed: &Shared, name: &str, option: &str, cwd: &Path) {
     if let Ok(text) = std::fs::read_to_string(&file) {
         std::fs::write(&file, text.replace(before, after)).ok();
     }
-    let helper = json!({"event": "tool_call", "id": call("a1"), "title": "Check the wording", "kind": "think",
+    let top = call("a1");
+    let helper = json!({"event": "tool_call", "id": top, "title": "Check the wording", "kind": "think",
         "status": "completed"});
     let inner = json!({"event": "tool_call", "id": call("a2"), "title": "Read README.md", "kind": "read", "status": "completed",
-        "parent_call": call("a1"), "locations": [cwd.join("README.md")]});
+        "parent_call": top, "locations": [cwd.join("README.md")]});
     say(shed, name, helper, 100);
     say(shed, name, inner, 100);
     let edit = json!({"event": "tool_call", "id": call("e1"), "title": "Edit src/main.rs", "kind": "edit",
@@ -242,7 +266,7 @@ fn script(shed: &Server, full: bool) {
         };
         let shared = shared.clone();
         match serde_json::from_str(framed) {
-            Ok(Input::Prompt(prompt)) => drop(std::thread::spawn(move || begin(&shared, &name, &prompt, &cwd))),
+            Ok(Input::Prompt(prompt)) => drop(std::thread::spawn(move || hear(&shared, &name, &prompt, &cwd, &p))),
             Ok(Input::Approve { option, .. }) => {
                 drop(std::thread::spawn(move || finish(&shared, &name, &option, &cwd)));
             }
@@ -339,6 +363,13 @@ async fn main() -> Result<(), Box<dyn Error>> {
         });
         filled.await??;
         others.push(studio);
+    } else {
+        let hub = Arc::clone(hub);
+        tokio::task::spawn_blocking(move || {
+            if let Err(trouble) = scenes::pages(&hub, 45) {
+                println!("no long thread: {trouble}");
+            }
+        });
     }
     println!(
         "address http://127.0.0.1:{port}\ncode {code}\ndata {}",

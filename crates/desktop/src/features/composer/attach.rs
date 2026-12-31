@@ -6,7 +6,7 @@ use gpui::{
     AnyElement, ClipboardEntry, Context, Div, Image, ImageFormat, ImageSource, ObjectFit, PathPromptOptions, Stateful,
     Window, div, img, px,
 };
-use shed_ui_core::fmt::is_picture;
+use shed_ui_core::fmt::{is_picture, too_large};
 use shed_ui_core::mention::pasted_name;
 use shed_ui_kit::{Icon, Kind, Theme, button, icon, icon_button, spinner};
 
@@ -17,7 +17,6 @@ use crate::base::here::{News, fresh};
 use crate::base::part::Asks;
 use crate::base::uploads::picture;
 
-const LIMIT: u64 = 50 << 20;
 const LATE: &str = "It did not get there before the app was closed";
 const GONE: &str = "It is not there any more";
 
@@ -113,14 +112,12 @@ const fn ending(format: ImageFormat) -> &'static str {
 }
 
 fn read(path: &Path) -> Result<Vec<u8>, String> {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
     let about = std::fs::metadata(path).map_err(|e| match e.kind() {
         std::io::ErrorKind::NotFound => GONE.to_owned(),
         _ => e.to_string(),
     })?;
-    if about.len() > LIMIT {
-        return Err("That file is larger than 50 MB".into());
-    }
-    std::fs::read(path).map_err(|e| e.to_string())
+    too_large(&name, about.len()).map_or_else(|| std::fs::read(path).map_err(|e| e.to_string()), Err)
 }
 
 impl Composer {

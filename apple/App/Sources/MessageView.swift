@@ -82,7 +82,7 @@ struct BlockView: View {
 
     private func cells(_ row: [[Span]], _ number: Int) -> some View {
         ForEach(Array(row.enumerated()), id: \.offset) { at, spans in
-            read(spans, "\(place)-\(number)-\(at)").frame(maxWidth: 220, alignment: .leading).fixedSize(horizontal: false, vertical: true)
+            UpTo(most: 220) { read(spans, "\(place)-\(number)-\(at)") }
         }
     }
 }

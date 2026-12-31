@@ -19,7 +19,7 @@ struct LimitCard: View {
             .font(.footnote)
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(10)
-            .background(Tone.message, in: .rect(cornerRadius: 12))
+            .modifier(Pane())
         }
     }
 

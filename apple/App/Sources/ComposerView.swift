@@ -23,7 +23,7 @@ struct ComposerView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            if !busy, text.isEmpty, let next = thread.next { suggestion(next).padding(.horizontal, 12) }
+            if !busy, text.isEmpty, let next = thread.next { suggestion(next) }
             SlimInput(
                 name: "Message", hint: "Message", text: Binding { text } set: { text = $0 }, place: thread.id, commands: commands,
                 attachments: attachments, agent: thread.agent, access: thread.access, dictation: dictation, waiting: $waiting, go: { send() }
@@ -43,6 +43,9 @@ struct ComposerView: View {
         .font(.subheadline)
         .foregroundStyle(Tone.muted)
         .buttonStyle(.plain)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .modifier(Pane())
     }
 
     private var sendButton: some View {

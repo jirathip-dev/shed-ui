@@ -403,6 +403,8 @@ struct Shown: Identifiable {
 
 struct ThreadMenu: View {
     let thread: Thread
+    /// Whether the thread is open, which shows its pull requests elsewhere.
+    var inside = false
     let rename: () -> Void
     let delete: () -> Void
     let group: () -> Void
@@ -429,7 +431,7 @@ struct ThreadMenu: View {
         Button("Use in…", systemImage: "text.append", action: use)
         GroupMenu(thread: thread, create: group)
         HomeMenu(thread: thread)
-        pulls
+        if !inside { pulls }
         Button("Archive", systemImage: "archivebox") { model.tell(.thread(.archive(thread: thread.id, archived: true))) }
         Button("Continue on another computer", systemImage: "desktopcomputer.and.arrow.down") { open("move/\(thread.id)") }
         Button("Rename", systemImage: "pencil", action: rename)

@@ -195,6 +195,7 @@ struct PastView: View {
             }
             .defaultScrollAnchor(.bottom)
             .background(Tone.bg)
+            .modifier(Fading())
             .navigationTitle("Earlier output")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

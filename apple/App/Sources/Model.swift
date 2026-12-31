@@ -53,6 +53,7 @@ final class Model {
     var place: String??
     var trouble: String?
     var notice: String?
+    private var settled = UserDefaults.standard.stringArray(forKey: "leftAtWork") ?? []
     var wanted: String?
     var aimed: Aimed?
     var goal: Goal?
@@ -84,7 +85,6 @@ final class Model {
 
     init() {
         Alerts.shared.open = { [weak self] in self?.wanted = $0 }
-        Alerts.shared.start()
         Pushes.look = { [weak self] in await self?.look() }
         Pushes.ask = { [weak self] in try? await self?.attempt($0) }
         if let saved = Service.load() {
@@ -105,8 +105,8 @@ final class Model {
         (link, waiting, drafts, attached) = (.connecting, [], [:], [:])
         (parts, raised, need, steps, heard) = ([], [], NeedYou(count: 0, text: ""), nil, nil)
         (project, query, place, hits, wanted, aimed) = (nil, "", nil, [], nil, nil)
-        (fresh, given, goal) = (Fresh(), nil, nil)
-        for key in ["heard", "lastThread", "warnings"] { UserDefaults.standard.removeObject(forKey: key) }
+        (fresh, given, goal, settled) = (Fresh(), nil, nil, [])
+        for key in ["heard", "lastThread", "warnings", "leftAtWork"] { UserDefaults.standard.removeObject(forKey: key) }
         try? FileManager.default.removeItem(at: Self.folder)
         Glance.show(nil)
         Progressing.shared.follow(nil)
@@ -150,7 +150,7 @@ final class Model {
             }
             let send = Command.thread(.send(thread: thread, text: given.note.text, files: [], now: false))
             do {
-                _ = try await connection.post(command: send, files: given.files.map { Packed(name: $0.name, bytes: $0.bytes) }, once: given.id)
+                _ = try await connection.post(command: send, files: given.files.map { Packed(name: $0.name, contents: .bytes(bytes: $0.bytes)) }, once: given.id)
                 given.forget()
             } catch Trouble.Refused(let message) {
                 guard self.connection === connection else { return }
@@ -319,7 +319,12 @@ final class Model {
     }
 
     func upload(name: String, bytes: Data) async -> String? {
-        await reach { try await $0.upload(name: name, bytes: bytes) }
+        await reach { try await $0.upload(name: name, contents: .bytes(bytes: bytes)) }
+    }
+
+    func upload(name: String, contents: Contents) async throws -> String {
+        guard let connection else { throw Trouble.Offline(message: "Not connected") }
+        return try await connection.upload(name: name, contents: contents)
     }
 
     func download(_ upload: String) async -> Data? {
@@ -431,6 +436,22 @@ final class Model {
     func team(of thread: String) -> Team {
         let known = snapshot == nil ? nil : connection?.team(thread: thread)
         return known ?? Team(count: "", running: [], previous: [], offers: [])
+    }
+
+    /// The agents that a stop left at work, each with the turn it is in.
+    private func offered(_ thread: String) -> [String] {
+        let turns = team(of: thread).offers.flatMap(\.args).filter { $0.key == "turns" }
+        return turns.flatMap { $0.value.split(separator: " ").map(String.init) }
+    }
+
+    /// Whether agents still work after their thread was stopped, and nobody said yet what to do with them.
+    func leftAtWork(_ thread: String) -> Bool {
+        !offered(thread).allSatisfy(settled.contains)
+    }
+
+    func letWork(_ thread: String) {
+        settled = Array((settled + offered(thread)).suffix(200))
+        UserDefaults.standard.set(settled, forKey: "leftAtWork")
     }
 
     func toggle(_ row: UInt64) {

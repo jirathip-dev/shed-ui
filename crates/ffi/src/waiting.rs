@@ -6,14 +6,30 @@ use crate::{Connection, Trouble};
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct Packed {
     pub name: String,
-    pub bytes: Vec<u8>,
+    pub contents: Contents,
+}
+
+/// What a file to send holds: its bytes, or the path on this device where they are.
+#[derive(Debug, Clone, uniffi::Enum)]
+pub enum Contents {
+    Bytes { bytes: Vec<u8> },
+    At { path: String },
+}
+
+impl From<Contents> for shed_ui_client::Contents {
+    fn from(contents: Contents) -> Self {
+        match contents {
+            Contents::Bytes { bytes } => Self::Bytes(bytes),
+            Contents::At { path } => Self::At(path.into()),
+        }
+    }
 }
 
 impl From<Packed> for shed_ui_client::Packed {
     fn from(file: Packed) -> Self {
         Self {
             name: file.name,
-            bytes: file.bytes,
+            contents: file.contents.into(),
         }
     }
 }

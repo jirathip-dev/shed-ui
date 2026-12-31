@@ -18,12 +18,13 @@ struct HostMark: View {
     }
 }
 
-private struct UpTo: SwiftUI.Layout {
+struct UpTo: SwiftUI.Layout {
     let most: CGFloat
 
     func sizeThatFits(proposal _: ProposedViewSize, subviews: Subviews, cache _: inout ()) -> CGSize {
-        let whole = subviews.first?.sizeThatFits(.unspecified) ?? .zero
-        return CGSize(width: min(whole.width, most), height: whole.height)
+        guard let content = subviews.first else { return .zero }
+        let width = min(content.sizeThatFits(.unspecified).width, most)
+        return CGSize(width: width, height: content.sizeThatFits(ProposedViewSize(width: width, height: nil)).height)
     }
 
     func placeSubviews(in bounds: CGRect, proposal _: ProposedViewSize, subviews: Subviews, cache _: inout ()) {

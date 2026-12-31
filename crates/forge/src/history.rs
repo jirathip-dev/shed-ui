@@ -2,7 +2,7 @@ use std::path::Path;
 
 use shed_ui_core::call::Commit;
 
-use crate::git::{base, branch, changed, git, is_repo, line};
+use crate::git::{base, branch, changed, git, is_repo, line, trunk};
 use crate::{Error, fail};
 
 const COMMITS: usize = 100;
@@ -46,6 +46,24 @@ pub fn commit_diff(dir: &Path, id: &str) -> Result<String, Error> {
         "--",
     ];
     git(dir, &args)
+}
+
+pub(crate) fn goal(dir: &Path) -> Option<(String, String)> {
+    let branch = line(dir, &["symbolic-ref", "--short", "-q", "HEAD"])?;
+    let own = line(dir, &["config", &format!("branch.{branch}.remote")]).filter(|r| r != ".");
+    Some((branch, own.unwrap_or_else(|| "origin".into())))
+}
+
+pub(crate) fn ground(dir: &Path, current: &str) -> (Option<String>, u32) {
+    let first = base(dir, current);
+    let own = goal(dir).map(|(_, to)| to).filter(|to| to != "origin");
+    let own = own.and_then(|to| trunk(dir, &to));
+    let more = |b: &String| line(dir, &["rev-list", "--count", &format!("{b}..HEAD")])?.parse().ok();
+    let both = [first.clone(), own].into_iter().flatten();
+    let near = both
+        .filter_map(|b| Some((more(&b)?, b)))
+        .min_by_key(|(count, _)| *count);
+    near.map_or((first, 0), |(count, b)| (Some(b), count))
 }
 
 fn upstream(dir: &Path) -> Option<String> {
@@ -96,9 +114,65 @@ pub fn catch_up(dir: &Path) -> Result<bool, Error> {
 
 #[cfg(test)]
 mod tests {
+    use shed_ui_core::call::DiffScope;
+
     use super::*;
-    use crate::git::commit;
+    use crate::changes::diff;
     use crate::git::tests::repo;
+    use crate::git::{commit, push, status};
+
+    #[test]
+    fn a_branch_that_follows_another_remote_is_not_measured_by_an_old_origin() {
+        let (dir, away) = (repo(), tempfile::tempdir().unwrap());
+        let at = dir.path();
+        let run = |args: &[&str]| git(at, args).unwrap();
+        commit(at, "first", &[]).unwrap();
+        for name in ["origin", "github"] {
+            let place = away.path().join(name).display().to_string();
+            run(&["init", "-q", "--bare", "-b", "main", &place]);
+            run(&["remote", "add", name, &place]);
+        }
+        run(&["push", "-q", "origin", "main"]);
+        std::fs::write(at.join("b.txt"), "b\n").unwrap();
+        commit(at, "second", &[]).unwrap();
+        assert_eq!(
+            (status(at).commits, status(at).pushes_to.as_deref()),
+            (1, Some("origin"))
+        );
+        run(&["push", "-q", "-u", "github", "main"]);
+        let now = status(at);
+        assert_eq!(
+            (now.commits, now.ahead, now.base.as_deref()),
+            (0, 0, Some("github/main"))
+        );
+        assert_eq!(now.pushes_to.as_deref(), Some("github"));
+        assert!(!now.unfinished(false) && !now.next(false).ready);
+        assert_eq!(diff(at, DiffScope::Branch, &[], None).unwrap(), "");
+        std::fs::write(at.join("c.txt"), "c\n").unwrap();
+        commit(at, "third", &[]).unwrap();
+        assert_eq!((status(at).commits, status(at).ahead), (1, 1));
+        push(at).unwrap();
+        assert_eq!(status(at).ahead, 0);
+        assert_eq!(line(at, &["rev-list", "--count", "origin/main"]).as_deref(), Some("1"));
+        run(&["checkout", "-q", "-b", "work", "--no-track"]);
+        assert_eq!(status(at).pushes_to.as_deref(), Some("origin"));
+        run(&["push", "-q", "origin", "main"]);
+        run(&["push", "-q", "-u", "github", "work"]);
+        run(&["update-ref", "refs/remotes/github/main", "HEAD~2"]);
+        std::fs::write(at.join("d.txt"), "d\n").unwrap();
+        commit(at, "fourth", &[]).unwrap();
+        assert_eq!(
+            (status(at).commits, status(at).base.as_deref()),
+            (1, Some("origin/main"))
+        );
+        push(at).unwrap();
+        let next = status(at).next(false);
+        assert_eq!((next.name.as_str(), next.ready), ("Open a pull request", true));
+        assert_eq!(next.about, "On origin, into main");
+        assert!(!status(at).adrift);
+        run(&["checkout", "-q", "--detach"]);
+        assert_eq!((status(at).adrift, status(at).pushes_to), (true, None));
+    }
 
     #[test]
     fn a_clean_default_branch_catches_up_and_work_is_left_alone() {

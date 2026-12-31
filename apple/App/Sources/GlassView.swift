@@ -13,7 +13,7 @@ struct GlassCard: View {
         }
         .font(.footnote)
         .padding(10)
-        .background(Tone.primary.opacity(0.09), in: .rect(cornerRadius: 12))
+        .modifier(Pane())
     }
 }
 

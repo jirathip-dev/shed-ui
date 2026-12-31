@@ -65,7 +65,7 @@ fn what_was_read_and_written_while_away_is_there_after_a_restart_and_sent_once_b
     };
     let file = Packed {
         name: "lamp.txt".into(),
-        bytes: b"lamp".to_vec(),
+        contents: b"lamp".to_vec().into(),
     };
     assert_eq!(write(&phone, send(&thread, "And the hall"), vec![file]), None);
     assert_eq!(write(&phone, send("nowhere", "Lost"), Vec::new()), None);
@@ -119,7 +119,7 @@ pub fn quiet(rig: &Rig) -> String {
 pub fn packed(name: &str, bytes: &[u8]) -> Packed {
     Packed {
         name: name.into(),
-        bytes: bytes.to_vec(),
+        contents: bytes.to_vec().into(),
     }
 }
 

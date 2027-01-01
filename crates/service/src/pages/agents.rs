@@ -30,7 +30,7 @@ fn name(agent: &AgentInfo) -> String {
 }
 
 fn listed(agent: &AgentInfo, installing: bool, first: Option<&String>) -> Row {
-    let mut row = Row::new(Glyph::Agent, name(agent)).to(format!("agent/{}", agent.id));
+    let mut row = Row::of(&agent.id, name(agent)).to(format!("agent/{}", agent.id));
     row = match &agent.installed {
         Some(at) => row.about(format!("Version {}", at.version)).tone(Tone::Good),
         None => row.about("Not installed"),

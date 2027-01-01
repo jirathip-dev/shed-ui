@@ -40,7 +40,7 @@ fn lacks(agent: &AgentInfo, accounts: &[Account], installing: bool) -> Lacks {
 
 fn step(agent: &AgentInfo, lacks: Lacks) -> Row {
     let name = agent.name.clone().unwrap_or_else(|| fmt::agent_name(&agent.id));
-    let row = Row::new(Glyph::Agent, name).to(format!("agent/{}", agent.id));
+    let row = Row::of(&agent.id, name).to(format!("agent/{}", agent.id));
     match lacks {
         Lacks::Program => row
             .about("Not installed")

@@ -11,7 +11,7 @@ use super::bars::bars_card;
 use super::{Pages, Spot};
 use crate::base::charts::chart_card;
 use crate::base::here::View;
-use crate::base::look::{WIDE, color};
+use crate::base::look::{WIDE, agent_mark, color};
 use crate::base::part::Asks;
 use crate::base::stops::glyph_icon;
 use crate::base::text::{code_words, copy_button, message, plain, safe};
@@ -275,7 +275,10 @@ impl Pages {
             .bg(t.card)
             .when(ends.0, |s| s.border_t_1().rounded_t(px(ROUND)))
             .when(ends.1, |s| s.rounded_b(px(ROUND)).shadow(t.drop(24.)))
-            .children(glyph_icon(row.glyph).map(|g| icon(g, 16., tone)))
+            .children(match &row.agent {
+                Some(agent) => Some(agent_mark(agent, 16., cx).into_any_element()),
+                None => glyph_icon(row.glyph).map(|g| icon(g, 16., tone).into_any_element()),
+            })
             .child(words)
             .when(!row.side.is_empty(), |s| {
                 s.child(

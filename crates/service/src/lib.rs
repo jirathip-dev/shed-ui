@@ -24,6 +24,7 @@ mod health;
 mod hooks;
 mod http;
 mod hub;
+mod icons;
 mod left;
 mod linked;
 mod marks;

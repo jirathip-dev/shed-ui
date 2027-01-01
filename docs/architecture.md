@@ -141,6 +141,9 @@ app that started it. The key of a Chromium browser comes from the keychain, so m
 - The line that says why a row needs you may hold words of an agent. It is one line of plain text, never Markdown, without
   signs that turn the direction of writing.
 - A site's access token is sent over https or loopback only, never to another host, and no page shows it.
+- An agent's icon is foreign content. The service reads it from the https address, file or data that shed names, without
+  following a redirect, up to 128 KB and 10 seconds. It draws it into a small PNG and keeps that, so no app loads anything.
+  An SVG may only hold plain shapes: nothing that runs, loads, or repeats other parts without end.
 - Reading and writing files stays inside the thread's folder. Links in messages open only when they are web addresses.
 
 ## The kit

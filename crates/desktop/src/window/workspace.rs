@@ -10,6 +10,7 @@ use shed_ui_kit::{Theme, ends_with};
 
 use super::apart::{into, show_in, tell_in};
 use crate::base::apart::main_window;
+use crate::base::faces::keep;
 use crate::base::here::{Dialog, Here, News, Open, Synced, View, Wish, fresh};
 use crate::base::paper::Paper;
 use crate::base::part::Asks;
@@ -164,6 +165,11 @@ impl Workspace {
         let Some(synced) = self.here.update(cx, |here, _| take(here)) else {
             return;
         };
+        let agents = &self.here.read(cx).snap.agents;
+        if synced.before.as_ref().is_some_and(|before| before.agents != *agents) {
+            let agents = agents.clone();
+            keep(&agents, cx);
+        }
         if synced.relinked && self.here.read(cx).link == Link::Online {
             hurry(cx);
         }

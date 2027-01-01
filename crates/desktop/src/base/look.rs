@@ -1,10 +1,13 @@
 use gpui::prelude::*;
-use gpui::{App, ClickEvent, Div, Entity, Focusable as _, FontWeight, Hsla, SharedString, Stateful, Window, div, px};
+use gpui::{
+    App, ClickEvent, Div, Entity, Focusable as _, FontWeight, Hsla, SharedString, Stateful, Window, div, img, px,
+};
 use shed_ui_client::Letter;
 use shed_ui_core::control::NAME;
 use shed_ui_core::{Hand, Stand, Tone, fmt};
 use shed_ui_kit::{Field, Hold, Icon, Kind, ROUND, Relief, Theme, badge, button, icon, icon_button, tip};
 
+use crate::base::faces::face;
 use crate::base::here::{Here, News, Wish};
 
 pub(crate) const COLUMN: f32 = 752.;
@@ -240,24 +243,31 @@ pub(crate) fn marks_width(count: usize) -> f32 {
     f32::from(more).mul_add(MARK - LAP, MARK)
 }
 
+pub(crate) fn agent_mark(agent: &str, size: f32, cx: &App) -> Div {
+    let spot = div().flex().flex_none().items_center().justify_center().size(px(size));
+    if let Some(own) = face(agent, cx) {
+        return spot.child(img(own).size_full());
+    }
+    let name = fmt::agent_name(agent);
+    let color = Theme::of(cx).fg;
+    match name.as_str() {
+        "Claude" => spot.child(icon(Icon::Star, size, color)),
+        "Codex" => spot.child(icon(Icon::Hexagon, size, color)),
+        _ => spot
+            .text_size(px(size * 0.73))
+            .line_height(px(size))
+            .font_weight(FontWeight::BOLD)
+            .text_color(color)
+            .child(name.chars().take(1).collect::<String>()),
+    }
+}
+
 pub(crate) fn agent_marks(crew: &[Hand], cx: &App) -> Div {
     let t = Theme::of(cx);
     let from = crew.len().saturating_sub(MARKS);
     let shown = crew.get(from..).unwrap_or_default();
     let mark = |(i, hand): (usize, &Hand)| {
-        let name = fmt::agent_name(&hand.agent);
-        let color = if i + 1 == shown.len() { t.fg } else { t.faint };
-        let own = match name.as_str() {
-            "Claude" => icon(Icon::Star, 13., color).into_any_element(),
-            "Codex" => icon(Icon::Hexagon, 13., color).into_any_element(),
-            _ => div()
-                .text_size(px(9.5))
-                .line_height(px(13.))
-                .font_weight(FontWeight::BOLD)
-                .text_color(color)
-                .child(name.chars().take(1).collect::<String>())
-                .into_any_element(),
-        };
+        let last = i + 1 == shown.len();
         div()
             .flex()
             .flex_none()
@@ -269,7 +279,7 @@ pub(crate) fn agent_marks(crew: &[Hand], cx: &App) -> Div {
             .border_1()
             .border_color(t.border)
             .bg(t.sidebar)
-            .child(own)
+            .child(agent_mark(&hand.agent, 13., cx).when(!last, |s| s.opacity(0.6)))
     };
     div()
         .flex()

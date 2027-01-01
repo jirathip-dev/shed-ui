@@ -1,5 +1,5 @@
 use crate::outbox::quiet;
-use crate::rig::{kept, rig, ring, rows, serve, texts, until};
+use crate::rig::{kept, rig, ring, rows, serve, takes, takes_all, texts, until};
 use serde_json::json;
 use shed_client::proto::Method;
 use shed_ui_client::Link;
@@ -186,6 +186,39 @@ fn asking_first_holds_whatever_mode_the_agent_starts_in() {
     });
     until("the resumed prompt", || rig.prompts().get(1).cloned());
     assert_eq!(modes(), ["default", "auto"]);
+}
+
+#[test]
+fn a_changed_mode_is_told_even_when_the_agent_sends_no_event() {
+    let rig = rig();
+    takes_all(&rig.shed);
+    let id = rig.start(&rig.project(false), false).id;
+    until("the prompt", || rig.prompts().first().cloned());
+    rig.turn(&id, "Fix the login page", "Done");
+    until("idle", || (rig.detail(&id).thread.status == Status::Idle).then_some(()));
+    let mut events = rig.hub.listen();
+    let mut told = |call| {
+        rig.call(call);
+        let told = std::iter::from_fn(|| events.try_recv().ok()).filter_map(|(_, event)| match event {
+            Event::Offers { mode, .. } => mode,
+            _ => None,
+        });
+        told.last()
+    };
+    for silent in [false, true] {
+        if silent {
+            rig.shed.handle(Method::Set, |w, p| {
+                let session = w.terminal(p["name"].as_str().unwrap())?.session.as_mut();
+                session.unwrap().mode = Some("default".into());
+                takes(w, &p, "live")
+            });
+        }
+        let (thread, mode) = (id.clone(), "auto".into());
+        assert_eq!(told(ThreadCall::SetMode { thread, mode }).as_deref(), Some("auto"));
+        let (thread, access) = (id.clone(), Access::Ask);
+        let now = told(ThreadCall::SetAccess { thread, access });
+        assert_eq!(now.as_deref(), Some("default"), "{silent}");
+    }
 }
 
 #[test]

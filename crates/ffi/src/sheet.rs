@@ -62,6 +62,8 @@ pub struct Fact {
     pub thread: Option<String>,
     pub link: Option<String>,
     pub meter: Option<u32>,
+    /// The agent it is about, whose icon stands instead of the glyph.
+    pub agent: Option<String>,
     pub actions: Vec<Action>,
 }
 
@@ -101,6 +103,7 @@ impl From<page::Row> for Fact {
             thread: row.thread,
             link: row.link,
             meter: row.meter,
+            agent: row.agent,
             actions: row.actions,
         }
     }

@@ -1,4 +1,4 @@
-use shed_ui_core::{Action, Glyph, Outcome, Page, Row};
+use shed_ui_core::{Action, Outcome, Page, Row};
 
 use super::{Args, Doors, done, line, pick, switch, text as area, unknown};
 use crate::Error;
@@ -55,7 +55,7 @@ impl Hub {
                 "Who writes titles, commit messages and suggestions. A small model of your agent does, on its account."
                     .into(),
             blocks: vec![
-                Row::new(Glyph::Agent, by).about(about).act(set).into(),
+                Row::of_any(writer.agent.as_deref(), by).about(about).act(set).into(),
                 self.pen_row().into(),
             ],
             ..Page::default()

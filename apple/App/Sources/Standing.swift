@@ -94,21 +94,47 @@ private struct Tight: LabelStyle {
     }
 }
 
+/// An agent's own icon, for light and for dark ground.
+struct Face {
+    let day: UIImage
+    let night: UIImage
+
+    init?(_ icon: Emblem?) {
+        guard let icon, let data = Data(base64Encoded: icon.day), let day = UIImage(data: data) else { return nil }
+        self.day = day
+        night = icon.night.flatMap { Data(base64Encoded: $0) }.flatMap(UIImage.init(data:)) ?? day
+    }
+
+    static func all(_ agents: [Agent]) -> [String: Face] {
+        Dictionary(agents.compactMap { agent in Face(agent.icon).map { (agent.id, $0) } }) { $1 }
+    }
+}
+
 struct AgentMark: View {
     let agent: String
+    var size: CGFloat = 18
 
-    private var symbol: String? {
-        if agent.contains("claude") { return "sparkle" }
-        return agent.contains("codex") ? "hexagon" : nil
-    }
+    @Environment(Model.self) private var model: Model?
+    @Environment(\.colorScheme) private var scheme
 
     var body: some View {
         Group {
-            if let symbol { Image(systemName: symbol) } else { Text(agentName(id: agent).prefix(1)) }
+            if let face = model?.faces[agent] {
+                Image(uiImage: scheme == .dark ? face.night : face.day)
+                    .resizable()
+                    .interpolation(.high)
+                    .frame(width: size * 0.64, height: size * 0.64)
+            } else if agent.contains("claude") {
+                Image(systemName: "sparkle")
+            } else if agent.contains("codex") {
+                Image(systemName: "hexagon")
+            } else {
+                Text(agentName(id: agent).prefix(1))
+            }
         }
-        .font(.system(size: 9, weight: .semibold))
+        .font(.system(size: size / 2, weight: .semibold))
         .foregroundStyle(Tone.fg)
-        .frame(width: 18, height: 18)
+        .frame(width: size, height: size)
         .background(Tone.message, in: .circle)
         .overlay { Circle().strokeBorder(Tone.card, lineWidth: 1.5) }
     }

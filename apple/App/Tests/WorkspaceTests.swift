@@ -104,11 +104,39 @@ nonisolated final class WorkspaceTests: XCTestCase {
         tap(app.buttons["Stop reading"].firstMatch)
         dictate()
         sideChat()
+        chooseModel()
         tap(app.buttons["Message"].firstMatch)
         tap(app.buttons["What this changed"].firstMatch)
         XCTAssertTrue(app.staticTexts["src/main.rs"].waitForExistence(timeout: 10))
         shoot("4b-turn")
         tap(app.buttons["Close"].firstMatch)
+    }
+
+    @MainActor
+    private func chooseModel() {
+        tap(app.buttons["Agent, model and access"].firstMatch)
+        let opus = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Opus'")).firstMatch
+        tap(opus)
+        XCTAssertTrue(opus.wait(for: \.isSelected, toEqual: true, timeout: 5))
+        XCTAssertTrue(opus.wait(for: \.isEnabled, toEqual: true, timeout: 5))
+        XCTAssertTrue(app.buttons["Access"].exists)
+        let effort = app.buttons["Reasoning"].firstMatch
+        for _ in 0 ..< 2 {
+            tap(effort)
+            tap(app.buttons["high"].firstMatch)
+            XCTAssertTrue(effort.wait(for: \.isEnabled, toEqual: true, timeout: 5))
+            XCTAssertEqual(effort.value as? String, "high")
+        }
+        shoot("4f-model")
+        type("hai", into: app.textFields["Find a model"])
+        XCTAssertTrue(opus.waitForNonExistence(timeout: 5))
+        let haiku = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Haiku'")).firstMatch
+        tap(haiku)
+        XCTAssertTrue(haiku.wait(for: \.isSelected, toEqual: true, timeout: 5))
+        XCTAssertTrue(haiku.wait(for: \.isEnabled, toEqual: true, timeout: 5))
+        shoot("4g-found")
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.15)).tap()
+        XCTAssertTrue(app.textFields["Find a model"].waitForNonExistence(timeout: 5))
     }
 
     @MainActor

@@ -17,6 +17,7 @@ objc2-foundation = "strings, addresses and requests of the web view in crates/we
 objc2-web-kit = "WKWebView for the embedded browser in crates/web, the one crate allowed unsafe code for it (#3)"
 pulldown-cmark = "Markdown event parser shared by both apps, without HTML output"
 reqwest = "HTTP and event stream transport in crates/client, and the web APIs of the sites in crates/forge (native-tls)"
+resvg = "draws the icons of agents, which are SVG files, in crates/service (gpui already brings it)"
 rusqlite = "the service's bundled SQLite database"
 serde = "typed serialization of the wire models"
 serde_json = "JSON encoding of the API, the stream and stored records"

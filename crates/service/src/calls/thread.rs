@@ -241,7 +241,7 @@ impl Hub {
         }
         let session = self.shed().get(&name)?.session.unwrap_or_default();
         self.confirmed(&name, session, |s| s.mode.as_ref() == Some(&mode))?;
-        self.world().live(thread)?.hear_mode(Some(&mode));
+        self.hears_mode(thread, Some(&mode))?;
         self.edit(thread, |r| {
             r.never_told(&was);
             (r.told.mode, r.told.found, r.mode) = (None, None, Some(mode));

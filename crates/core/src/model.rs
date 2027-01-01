@@ -358,6 +358,8 @@ pub struct Agent {
     /// None of its accounts is signed in, as far as the service knows.
     #[serde(default)]
     pub signed_out: bool,
+    #[serde(default)]
+    pub icon: Option<crate::Emblem>,
 }
 
 /// A paired client.

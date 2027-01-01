@@ -11,7 +11,9 @@ pub struct Aimed {
     pub line: Option<u32>,
 }
 
-fn unescaped(text: &str) -> String {
+/// Text without the percent signs of an address.
+#[must_use]
+pub fn unescaped(text: &str) -> String {
     let mut out = Vec::new();
     let mut rest = text.as_bytes();
     while let Some((first, after)) = rest.split_first() {

@@ -124,7 +124,13 @@ fn totals(used: &[UsageDay], from: jiff::civil::Date, count: i64) -> Vec<Block> 
     }
     blocks.push(section("By agent", ""));
     let by_agent = grouped(used, |d| d.agent.clone());
-    let row = |(id, sum): &(String, Sum)| sum.row(Glyph::Agent, &fmt::agent_name(id)).into();
+    let row = |(id, sum): &(String, Sum)| {
+        let row = sum.row(Glyph::Agent, &fmt::agent_name(id));
+        Block::from(Row {
+            agent: Some(id.clone()),
+            ..row
+        })
+    };
     blocks.extend(by_agent.iter().map(row));
     blocks.push(section("By account", ""));
     let by_account = grouped(used, |d| format!("{} · {}", fmt::agent_name(&d.provider), d.account));

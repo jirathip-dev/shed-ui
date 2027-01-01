@@ -458,6 +458,17 @@ impl Hub {
         self.goes_by(id, name, session, (record.thread.access, record.mode.as_ref()))
     }
 
+    pub(super) fn hears_mode(&self, id: &str, mode: Option<&str>) -> Result<(), Error> {
+        let mut world = self.world();
+        let live = world.live(id)?;
+        let was = live.mode.clone();
+        live.hear_mode(mode);
+        if live.mode != was {
+            self.emit(live.offers(id));
+        }
+        Ok(())
+    }
+
     pub(super) fn goes_by(
         &self,
         id: &str,
@@ -465,14 +476,14 @@ impl Hub {
         session: &AcpSession,
         (access, picked): (Access, Option<&String>),
     ) -> Result<(), Error> {
-        self.world().live(id)?.hear_mode(session.mode.as_deref());
+        self.hears_mode(id, session.mode.as_deref())?;
         let mode = asking(access, picked, &session.modes);
         if let Some(mode) = mode
             && session.mode.as_deref() != Some(mode)
         {
             self.shed().mode(name, mode)?;
             self.confirmed(name, session.clone(), |s| s.mode.as_deref() == Some(mode))?;
-            self.world().live(id)?.hear_mode(Some(mode));
+            self.hears_mode(id, Some(mode))?;
         }
         Ok(())
     }

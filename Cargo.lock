@@ -4272,6 +4272,7 @@ dependencies = [
  "jiff",
  "nix",
  "reqwest",
+ "resvg",
  "rusqlite",
  "serde",
  "serde_json",

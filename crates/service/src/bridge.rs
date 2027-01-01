@@ -9,7 +9,7 @@ use crate::db::Record;
 use crate::early::Start;
 use crate::hub::{Hub, Live, SOURCE};
 use crate::pages::accounts::signed_out;
-use crate::{Error, fail};
+use crate::{Error, fail, icons};
 
 /// The label that ties a shed terminal to its thread.
 pub const THREAD: &str = "shed-ui-thread";
@@ -22,6 +22,13 @@ const PATIENCE: Duration = Duration::from_secs(5);
 impl Hub {
     /// Follow shed for as long as the service runs.
     pub fn follow(self: Arc<Self>) {
+        let hub = Arc::clone(&self);
+        std::thread::spawn(move || {
+            loop {
+                hub.draw_icons().ok();
+                std::thread::sleep(Duration::from_mins(1));
+            }
+        });
         let hub = Arc::clone(&self);
         std::thread::spawn(move || {
             loop {
@@ -280,8 +287,9 @@ impl Hub {
         let shed = self.shed();
         let seen = shed.models(&shed_client::proto::ModelsParams::default())?;
         let accounts = shed.accounts(None).unwrap_or_default();
-        let mut agents: Vec<Agent> = shed
-            .agents()?
+        let given = shed.agents()?;
+        let named: Vec<Option<String>> = given.iter().map(|a| a.icon.clone()).collect();
+        let mut agents: Vec<Agent> = given
             .into_iter()
             .map(|a| {
                 let listed = seen.iter().filter(|s| s.agent == a.id && s.account == "default");
@@ -300,13 +308,16 @@ impl Hub {
                     efforts: given,
                     modes: Vec::new(),
                     signed_out,
+                    icon: None,
                     id: a.id,
                 }
             })
             .collect();
         let mut world = self.world();
         let mut kept = world.known_modes()?;
-        for agent in &mut agents {
+        let icons = icons::kept(&world.db);
+        for (agent, from) in agents.iter_mut().zip(named) {
+            agent.icon = icons.of(&agent.id, from.as_deref());
             agent.modes = kept.remove(&agent.id).unwrap_or_default();
         }
         if world.agents != agents {

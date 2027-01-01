@@ -1,7 +1,7 @@
 import ShedFFI
 import SwiftUI
 
-struct SlimInput<Choices: View, Send: View>: View {
+struct SlimInput<Send: View>: View {
     let name: String
     let hint: String
     @Binding var text: String
@@ -13,7 +13,7 @@ struct SlimInput<Choices: View, Send: View>: View {
     let dictation: Dictation
     @Binding var waiting: Bool
     let go: () -> Void
-    @ViewBuilder let choices: Choices
+    let choose: () -> Void
     @ViewBuilder let send: Send
     @AppStorage("dictation") private var dictates = true
 
@@ -25,7 +25,7 @@ struct SlimInput<Choices: View, Send: View>: View {
                 AttachMenu(attachments: attachments).foregroundStyle(Tone.muted)
                 PromptField(name: name, label: hint, text: $text, place: place, commands: commands, attachments: attachments, lines: 1 ... 8)
                     .padding(.vertical, 7)
-                Menu { choices } label: {
+                Button(action: choose) {
                     HStack(spacing: 2) {
                         AgentMark(agent: agent ?? "")
                         if access == .full { Image(systemName: "lock.open").font(.caption.weight(.medium)).foregroundStyle(Tone.fg) }
@@ -34,7 +34,7 @@ struct SlimInput<Choices: View, Send: View>: View {
                     .frame(minWidth: 36, minHeight: 36)
                     .contentShape(.rect)
                 }
-                .menuOrder(.fixed)
+                .buttonStyle(.plain)
                 .accessibilityLabel("Agent, model and access")
                 .accessibilityValue(access == .full ? "Full access" : "Asks first")
                 if dictates { Microphone(dictation: dictation, attachments: attachments, text: $text, waiting: $waiting, send: go) }

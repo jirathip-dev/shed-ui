@@ -302,7 +302,9 @@ struct FactView: View {
 
     private var words: some View {
         HStack(spacing: 12) {
-            if let symbol = fact.glyph.symbol {
+            if let agent = fact.agent {
+                AgentMark(agent: agent, size: 22)
+            } else if let symbol = fact.glyph.symbol {
                 Image(systemName: symbol).foregroundStyle(fact.tone.color ?? Tone.muted).frame(width: 22)
             }
             VStack(alignment: .leading, spacing: 3) {

@@ -18,9 +18,9 @@ mod write;
 use shed_ui_client::Link;
 use shed_ui_core::aim::Aimed;
 use shed_ui_core::{
-    Agent, AppletCall, BrowserCall, Command, Defaults, DeviceCall, FilesCall, Fleet, GitCall, GlassCall, LimitCall,
-    Named, PageCall, Project, ProjectCall, ShelfCall, Snapshot, Strain, TerminalCall, There, Thread, ThreadCall,
-    Warning, WriteCall,
+    Agent, AppletCall, BrowserCall, Command, Defaults, DeviceCall, Emblem, FilesCall, Fleet, GitCall, GlassCall,
+    LimitCall, Named, PageCall, Project, ProjectCall, ShelfCall, Snapshot, Strain, TerminalCall, There, Thread,
+    ThreadCall, Warning, WriteCall,
 };
 
 #[uniffi::remote(Enum)]
@@ -93,6 +93,13 @@ pub struct Agent {
     pub efforts: Vec<String>,
     pub modes: Vec<Named>,
     pub signed_out: bool,
+    pub icon: Option<Emblem>,
+}
+
+#[uniffi::remote(Record)]
+pub struct Emblem {
+    pub day: String,
+    pub night: Option<String>,
 }
 
 #[uniffi::remote(Record)]

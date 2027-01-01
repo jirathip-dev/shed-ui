@@ -42,6 +42,7 @@ mod helpers;
 mod holds;
 mod home;
 mod hooks;
+mod icons;
 mod ignored;
 mod itself;
 mod keys;

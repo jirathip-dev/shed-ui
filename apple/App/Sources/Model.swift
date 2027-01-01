@@ -31,6 +31,9 @@ final class Model {
     private(set) var service: Service?
     private(set) var link = Link.connecting
     private(set) var snapshot: Snapshot?
+    /// The agents' own icons, by the agent's id.
+    private(set) var faces: [String: Face] = [:]
+    private(set) var changing: Set<String> = []
     private(set) var sections = Sections(open: [], working: [], settled: [], snoozed: [])
     private(set) var conversation: Conversation?
     private(set) var screen: Screen?
@@ -118,6 +121,7 @@ final class Model {
     func disconnect() {
         following?.cancel()
         (following, connection, service, snapshot, conversation, current) = (nil, nil, nil, nil, nil, nil)
+        faces = [:]
         (link, waiting, drafts, replies, attached) = (.connecting, [], [:], [:], [:])
         (parts, raised, need, steps, heard) = ([], [], NeedYou(count: 0, text: ""), nil, nil)
         moreThreads = nil
@@ -233,6 +237,7 @@ final class Model {
         listed = board.turn
         if latest != snapshot {
             let first = snapshot == nil
+            if snapshot?.agents != latest.agents { faces = Face.all(latest.agents) }
             (snapshot, raised, need, steps) = (latest, board.raised, board.need, board.steps)
             moreThreads = board.moreThreads
             (sections, parts, computers) = (board.lists.sections, board.lists.parts, board.computers)
@@ -438,6 +443,16 @@ final class Model {
         await collect()
         await measure()
         keep()
+    }
+
+    func change(_ call: ThreadCall, in id: String) {
+        guard let connection, changing.insert(id).inserted else { return }
+        Task {
+            defer { changing.remove(id) }
+            guard self.connection === connection, await ask(.thread(call)) != nil,
+                  self.connection === connection, current == id else { return }
+            await read()
+        }
     }
 
     func tell(_ command: Command) {

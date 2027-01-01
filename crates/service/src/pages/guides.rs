@@ -189,7 +189,7 @@ impl Hub {
             title: "Review guides".into(),
             about: "An agent puts a pull request in order for you to read. Choose which one, and what it should mind."
                 .into(),
-            blocks: vec![Row::new(Glyph::Agent, by).about(about).act(set).into()],
+            blocks: vec![Row::of_any(rules.agent.as_deref(), by).about(about).act(set).into()],
             ..Page::default()
         }
     }

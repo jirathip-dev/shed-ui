@@ -110,10 +110,27 @@ pub struct Row {
     pub link: Option<String>,
     /// How full something is, in percent.
     pub meter: Option<u32>,
+    /// The agent it is about, whose icon stands instead of the glyph.
+    #[serde(default)]
+    pub agent: Option<String>,
     pub actions: Vec<Action>,
 }
 
 impl Row {
+    #[must_use]
+    pub fn of(agent: &str, title: impl Into<String>) -> Self {
+        Self::of_any(Some(agent), title)
+    }
+
+    /// The same, when an agent was chosen.
+    #[must_use]
+    pub fn of_any(agent: Option<&str>, title: impl Into<String>) -> Self {
+        Self {
+            agent: agent.map(str::to_owned),
+            ..Self::new(Glyph::Agent, title)
+        }
+    }
+
     #[must_use]
     pub fn new(glyph: Glyph, title: impl Into<String>) -> Self {
         Self {

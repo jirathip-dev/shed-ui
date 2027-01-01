@@ -8,6 +8,7 @@ struct ComposerView: View {
     @Environment(Model.self) private var model
     @State private var dictation = Dictation()
     @State private var waiting = false
+    @State private var choosing = false
     @AppStorage("follow") private var follow = Follow.steer
 
     private var thread: Thread { conversation.thread }
@@ -26,9 +27,10 @@ struct ComposerView: View {
             if !busy, text.isEmpty, let next = thread.next { suggestion(next) }
             SlimInput(
                 name: "Message", hint: "Message", text: Binding { text } set: { text = $0 }, place: thread.id, commands: commands,
-                attachments: attachments, agent: thread.agent, access: thread.access, dictation: dictation, waiting: $waiting, go: { send() }
-            ) { pickers } send: { sendButton }
+                attachments: attachments, agent: thread.agent, access: thread.access, dictation: dictation, waiting: $waiting, go: { send() }, choose: { choosing = true }
+            ) { sendButton }
         }
+        .sheet(isPresented: $choosing) { sheet }
     }
 
     private func suggestion(_ next: String) -> some View {
@@ -125,98 +127,24 @@ struct ComposerView: View {
         }
     }
 
-    @ViewBuilder private var pickers: some View {
-        let agent = model.agent(thread.agent)
-        ModelMenu(thread: thread)
-        if let efforts = agent?.efforts, !efforts.isEmpty {
-            PickerMenu(
-                label: effortName(thread.effort), symbol: "gauge.medium", options: efforts.map { Named(id: $0, name: $0) }, chosen: thread.effort
-            ) {
-                model.tell(.thread(.setEffort(thread: thread.id, effort: $0)))
+    private var sheet: some View {
+        ModelSheet(
+            now: Defaults(agent: thread.agent, model: thread.model, effort: thread.effort, access: thread.access, worktree: false),
+            modes: conversation.modes, mode: conversation.mode, goesOn: true
+        ) { pick in
+            let id = thread.id
+            let call: ThreadCall
+            switch pick {
+            case let .model(agent, chosen) where agent != thread.agent: call = .setAgent(thread: id, agent: agent, model: chosen)
+            case let .model(_, chosen?): call = .setModel(thread: id, model: chosen)
+            case let .effort(effort?): call = .setEffort(thread: id, effort: effort)
+            case let .access(access): call = .setAccess(thread: id, access: access)
+            case let .mode(mode?): call = .setMode(thread: id, mode: mode)
+            default: return
             }
+            model.change(call, in: id)
         }
-        AccessMenu(access: thread.access) { model.tell(.thread(.setAccess(thread: thread.id, access: $0))) }
-        if conversation.modes.count > 1 {
-            PickerMenu(
-                label: conversation.modes.first { $0.id == conversation.mode }?.name ?? "Mode",
-                symbol: "hand.raised",
-                options: conversation.modes,
-                chosen: conversation.mode
-            ) { model.tell(.thread(.setMode(thread: thread.id, mode: $0))) }
-        }
-    }
-}
-
-func effortName(_ effort: String?) -> String {
-    effort.flatMap { $0 == "default" ? nil : $0 } ?? "Default effort"
-}
-
-struct ModelMenu: View {
-    let thread: Thread
-    @Environment(Model.self) private var model
-
-    var body: some View {
-        let own = model.agent(thread.agent)?.models ?? []
-        let others = model.snapshot?.agents.filter { $0.installed && $0.id != thread.agent } ?? []
-        Menu {
-            if own.isEmpty { Text("Models show after the first turn") }
-            ForEach(own, id: \.id) { option in
-                Toggle(option.name, isOn: Binding { option.id == thread.model } set: { _ in
-                    model.tell(.thread(.setModel(thread: thread.id, model: option.id)))
-                })
-            }
-            if !others.isEmpty {
-                Section("Go on with another agent") {
-                    ForEach(others, id: \.id) { agent in
-                        Menu(agentName(id: agent.id)) {
-                            Button("Default model") { change(to: agent.id, nil) }
-                            ForEach(agent.models, id: \.id) { option in
-                                Button(option.name) { change(to: agent.id, option.id) }
-                            }
-                        }
-                    }
-                }
-            }
-        } label: {
-            MenuLabel(text: "\(agentName(id: thread.agent)) · \(model.modelName(thread.agent, thread.model))", symbol: "sparkle")
-        }
-    }
-
-    private func change(to agent: String, _ chosen: String?) {
-        model.tell(.thread(.setAgent(thread: thread.id, agent: agent, model: chosen)))
-    }
-}
-
-struct PickerMenu: View {
-    let label: String
-    var symbol: String?
-    let options: [Named]
-    let chosen: String?
-    let choose: (String) -> Void
-
-    var body: some View {
-        Menu {
-            if options.isEmpty { Text("Models show after the first turn") }
-            ForEach(options, id: \.id) { option in
-                Toggle(option.name, isOn: Binding { option.id == chosen } set: { _ in choose(option.id) })
-            }
-        } label: {
-            MenuLabel(text: label, symbol: symbol)
-        }
-    }
-}
-
-struct AccessMenu: View {
-    let access: Access
-    let choose: (Access) -> Void
-
-    var body: some View {
-        Menu {
-            Toggle("Ask before commands and edits", systemImage: "lock", isOn: Binding { access == .ask } set: { _ in choose(.ask) })
-            Toggle("Full access: never ask", systemImage: "lock.open", isOn: Binding { access == .full } set: { _ in choose(.full) })
-        } label: {
-            MenuLabel(text: access == .ask ? "Ask first" : "Full access", symbol: access == .ask ? "lock" : "lock.open")
-        }
+        .disabled(model.changing.contains(thread.id))
     }
 }
 

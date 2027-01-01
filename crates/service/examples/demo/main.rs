@@ -191,6 +191,10 @@ fn quiet(shed: &Server) {
     for method in [Method::AccountLs, Method::Doctor, Method::SecretLs, Method::MachineLs] {
         shed.answer(method, json!([]));
     }
+    for method in [Method::Mode, Method::Model, Method::Resize] {
+        shed.answer(method, json!({}));
+    }
+    shed.answer(Method::Set, json!("live"));
     let today = jiff::Zoned::now().date().to_string();
     shed.answer(
         Method::AccountUsage,
@@ -209,10 +213,9 @@ fn quiet(shed: &Server) {
 }
 
 fn agents(shed: &Server, full: bool) {
-    let mut agents = vec![
-        json!({"id": "claude-acp", "name": "Claude Agent", "source": "built-in", "provider": null,
-        "installed": {"id": "claude-acp", "version": "1.0.0", "distribution": "binary", "cmd": ["claude"], "name": "Claude Agent"}}),
-    ];
+    let mut agents = vec![json!({"id": "claude-acp", "name": "Claude Agent", "source": "built-in",
+        "provider": {"id": "claude-acp", "agent": "claude", "efforts": ["low", "medium", "high"]},
+        "installed": {"id": "claude-acp", "version": "1.0.0", "distribution": "binary", "cmd": ["claude"], "name": "Claude Agent"}})];
     if full {
         agents.push(json!({"id": "codex-acp", "name": "Codex", "source": "built-in", "provider": null,
             "installed": {"id": "codex-acp", "version": "1.0.0", "distribution": "binary", "cmd": ["codex"], "name": "Codex"}}));
@@ -229,8 +232,6 @@ fn script(shed: &Server, full: bool) {
     );
     shed.answer(Method::SessionsLs, json!([]));
     quiet(shed);
-    shed.answer(Method::Mode, json!({}));
-    shed.answer(Method::Resize, json!({}));
     shed.handle(Method::Run, |w, p| {
         let params: RunParams = serde_json::from_value(p).unwrap_or_default();
         let (agent, policy) = (params.acp.is_some(), params.policy);

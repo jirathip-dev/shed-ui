@@ -5,6 +5,7 @@ pub mod charts;
 pub mod choosing;
 pub mod diffs;
 pub mod disk;
+pub mod faces;
 pub mod feature;
 pub mod formula;
 pub mod helper;

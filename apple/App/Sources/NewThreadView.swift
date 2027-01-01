@@ -32,6 +32,7 @@ struct NewThreadView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var adding = false
     @State private var placing = false
+    @State private var choosing = false
     @AppStorage("lastProject") private var lastProject = "-"
     @AppStorage("lastPlace") private var lastPlace = "-"
     @State private var deeper: Deeper?
@@ -93,6 +94,7 @@ struct NewThreadView: View {
         .sheet(isPresented: $placing) {
             PlaceView(places: places, goal: bound(\.goal)).presentationDetents([.medium, .large])
         }
+        .sheet(isPresented: $choosing) { sheet }
         .sheet(isPresented: $adding) { AddProjectView { fresh.project = $0.id }.modifier(SheetTrouble()) }
         .onAppear(perform: prepare)
         .onChange(of: model.given?.id, initial: true) { unpack() }
@@ -190,8 +192,8 @@ struct NewThreadView: View {
     private var input: some View {
         SlimInput(
             name: "Say what you want", hint: "Say what you want", text: bound(\.text), place: fresh.project ?? "", attachments: attachments,
-            agent: fresh.choice.agent, access: fresh.choice.access, dictation: dictation, waiting: $waiting, go: start
-        ) { choices } send: {
+            agent: fresh.choice.agent, access: fresh.choice.access, dictation: dictation, waiting: $waiting, go: start, choose: { choosing = true }
+        ) {
             Button("Start", systemImage: "arrow.up", action: press)
                 .labelStyle(.iconOnly)
                 .fontWeight(.semibold)
@@ -202,39 +204,17 @@ struct NewThreadView: View {
         .focused($typing)
     }
 
-    @ViewBuilder private var choices: some View {
-        let agent = model.agent(fresh.choice.agent)
-        Picker("Agent", selection: bound(\.choice.agent)) {
-            ForEach(agents, id: \.id) { Text(agentName(id: $0.id)).tag(String?.some($0.id)) }
-        }
-        if let agent, !agent.models.isEmpty {
-            Picker("Model", selection: bound(\.choice.model)) {
-                Text("Default model").tag(String?.none)
-                ForEach(agent.models, id: \.id) { Text($0.name).tag(String?.some($0.id)) }
+    private var sheet: some View {
+        ModelSheet(
+            now: fresh.choice, modes: model.agent(fresh.choice.agent)?.modes ?? [], mode: fresh.mode, goesOn: false,
+            also: fresh.branches.isEmpty ? nil : (fresh.also.count, { (choosing, deeper) = (false, .also) })
+        ) { pick in
+            switch pick {
+            case let .model(agent, chosen): (fresh.choice.agent, fresh.choice.model) = (agent, chosen)
+            case let .effort(effort): fresh.choice.effort = effort
+            case let .access(access): fresh.choice.access = access
+            case let .mode(mode): fresh.mode = mode
             }
-            .pickerStyle(.menu)
-        }
-        if let agent, !agent.efforts.isEmpty {
-            Picker("Effort", selection: bound(\.choice.effort)) {
-                Text("Default effort").tag(String?.none)
-                ForEach(agent.efforts, id: \.self) { Text($0).tag(String?.some($0)) }
-            }
-            .pickerStyle(.menu)
-        }
-        if let agent, agent.modes.count > 1 {
-            Picker("Mode", selection: bound(\.mode)) {
-                Text("By the access").tag(String?.none)
-                ForEach(agent.modes, id: \.id) { Text($0.name).tag(String?.some($0.id)) }
-            }
-            .pickerStyle(.menu)
-        }
-        Picker("Access", selection: bound(\.choice.access)) {
-            Label("Ask first", systemImage: "lock").tag(Access.ask)
-            Label("Full access", systemImage: "lock.open").tag(Access.full)
-        }
-        .pickerStyle(.menu)
-        if !fresh.branches.isEmpty {
-            Button(fresh.also.isEmpty ? "Also ask other models" : "Also asks \(fresh.also.count) more", systemImage: "person.2") { deeper = .also }
         }
     }
 

@@ -265,3 +265,14 @@ fn an_agent_asks_for_a_link_and_hears_of_it() {
     });
     until("no card", || here.detail(&id).approval.is_none().then_some(()));
 }
+
+pub(super) fn retry_after_sleep(here: &Rig, there: &Rig, road: &crate::astray::Road, page: &shed_ui_core::Page) {
+    let other = rig();
+    road.leads_to(&other.url);
+    here.act(&page.actions[0].act, &[]).unwrap();
+    let refused = here.page(&page.place);
+    assert_eq!(refused.actions, page.actions);
+    assert!(matches!(refused.blocks.as_slice(), [Block::Empty { text }] if text.contains("Link that computer again")));
+    road.leads_to(&there.url);
+    here.act(&refused.actions[0].act, &[]).unwrap();
+}

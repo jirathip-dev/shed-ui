@@ -321,6 +321,16 @@ fn a_computer_that_goes_away_leaves_its_rows_also_after_a_restart_and_comes_back
         let board = here.session.store().board(&Reach::All, "", None, ListOrder::State);
         (board.computers.all.get(1)?.light == Light::Off).then_some(())
     });
+    let page = here.page(&format!("far/{far}/{id}"));
+    let since = jiff::Timestamp::from_second(i64::try_from(list.since).unwrap()).unwrap();
+    let local = since.to_zoned(jiff::tz::TimeZone::system());
+    let time = local.strftime("%H:%M");
+    let name = &list.name;
+    let text = format!("{name} is asleep since {time}. It opens again when {name} is back.");
+    assert_eq!(page.title, there.hub.world().thread(&id).unwrap().title);
+    assert_eq!(page.blocks, [shed_ui_core::Block::Empty { text }]);
+    let retry = shed_ui_core::Action::new("Try again", "far.again");
+    assert!(page.refresh > 0 && page.actions == [retry]);
     here.hub.mind_lists();
     let data = kept(&here);
     let (hub, _, session, _runtime) = serve(&here.shed, &data);
@@ -330,6 +340,8 @@ fn a_computer_that_goes_away_leaves_its_rows_also_after_a_restart_and_comes_back
         settled: true,
     });
     road.shut.store(false, Ordering::SeqCst);
+    crate::computers::retry_after_sleep(&here, &there, &road, &page);
+    assert_ne!(here.page(&page.place).blocks, page.blocks);
     hub.look_at_list(&far, 0);
     let list = hub.world().there[&far].clone();
     assert_eq!((list.contact, list.threads.len()), (Contact::Online, 1));

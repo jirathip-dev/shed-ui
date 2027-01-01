@@ -9,9 +9,19 @@ use crate::outside::Level;
 use crate::{Error, now};
 
 pub(super) const ENTRY: Doors = Doors {
-    shows: &[("far", |hub, rest| hub.far_page(rest))],
+    shows: &[("far", |hub, rest| Ok(hub.far_page(rest).unwrap_or_else(unavailable)))],
     acts: &[("far", |hub, verb, args| hub.far_act(verb, args))],
 };
+
+fn unavailable(no: Error) -> Page {
+    Page {
+        title: "Thread unavailable".into(),
+        back: Some("machines".into()),
+        blocks: vec![empty(no.0)],
+        actions: vec![Action::new("Try again", "far.again")],
+        ..Page::default()
+    }
+}
 
 fn state(thread: &Value) -> (&'static str, Tone) {
     match at(thread, "/status").as_str() {
@@ -160,10 +170,48 @@ impl Seen {
 }
 
 impl Hub {
+    fn sleeping_page(&self, computer: &Computer, thread: &str) -> Option<Page> {
+        let world = self.world();
+        let list = world.there.get(&computer.id)?;
+        if list.contact != shed_ui_core::Contact::Asleep || !world.still_links(computer) {
+            return None;
+        }
+        let id = format!("far/{}/{thread}", computer.id);
+        let row = list.threads.iter().find(|t| t.id == id)?;
+        let title = row.title.clone();
+        let since = jiff::Timestamp::from_second(i64::try_from(list.since).ok()?).ok()?;
+        drop(world);
+        let time = since
+            .to_zoned(jiff::tz::TimeZone::system())
+            .strftime("%H:%M")
+            .to_string();
+        let name = &computer.name;
+        Some(Page {
+            title,
+            back: Some(format!("computer/{}", computer.id)),
+            blocks: vec![empty(format!(
+                "{name} is asleep since {time}. It opens again when {name} is back."
+            ))],
+            actions: vec![Action::new("Try again", "far.again")],
+            refresh: 2,
+            ..Page::default()
+        })
+    }
+
     fn far_page(&self, place: &str) -> Result<Page, Error> {
         let (id, thread) = place.split_once('/').unwrap_or((place, ""));
         let computer = self.computer(id)?;
-        let told = computer.have("thread_read", &json!({"thread": thread, "messages": 40, "seen": true}))?;
+        let read = computer.have("thread_read", &json!({"thread": thread, "messages": 40, "seen": true}));
+        let told = match read {
+            Err(no)
+                if no
+                    .0
+                    .starts_with(&format!("{}: {} ", computer.name, crate::outside::SILENT)) =>
+            {
+                return self.sleeping_page(&computer, thread).ok_or(no);
+            }
+            other => other?,
+        };
         let seen = Seen {
             told: told.get("structuredContent").cloned().unwrap_or_default(),
             thread: thread.to_owned(),
@@ -222,6 +270,9 @@ impl Hub {
     }
 
     fn far_act(&self, verb: &str, args: &Args) -> Result<Outcome, Error> {
+        if verb == "again" {
+            return Ok(Outcome::default());
+        }
         let computer = self.computer(args.need("computer")?)?;
         let thread = args.get("thread");
         match verb {
